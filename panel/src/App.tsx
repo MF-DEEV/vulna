@@ -60,6 +60,7 @@ export function App() {
           selected={selected()}
           onSelect={select}
           reducedMotion={reducedMotion}
+          live={live.connection() === "open"}
         />
         <div class="split" id="log" tabIndex={-1}>
           <Log events={live.events()} selected={selected()} onSelect={select} />

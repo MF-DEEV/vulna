@@ -15,6 +15,8 @@ interface Props {
   selected: RequestEvent | null;
   onSelect: (event: RequestEvent, by: "pointer") => void;
   reducedMotion: boolean;
+  /** False while disconnected: the time axis then stops at the last update. */
+  live: boolean;
 }
 
 function token(name: string, fallback: string): string {
@@ -55,7 +57,13 @@ export function Scope(props: Props) {
       .sort((a, b) => a.started_at_ms - b.started_at_ms);
   });
 
-  const nowS = () => Date.now() / 1000;
+  // While disconnected, time stands still on the chart, like on the readouts.
+  let frozenAt: number | null = null;
+  const nowS = () => {
+    if (props.live) frozenAt = null;
+    else frozenAt ??= Date.now();
+    return (frozenAt ?? Date.now()) / 1000;
+  };
 
   onMount(() => {
     const fg = token("--fg", "#ededed");
@@ -205,7 +213,7 @@ export function Scope(props: Props) {
     let frame = 0;
     let interval: ReturnType<typeof setInterval> | undefined;
     const tick = () => {
-      u.setScale("x", { min: nowS() - WINDOW_S, max: nowS() });
+      if (props.live) u.setScale("x", { min: nowS() - WINDOW_S, max: nowS() });
     };
     if (props.reducedMotion) {
       interval = setInterval(tick, 1000);

@@ -107,7 +107,9 @@ export function Log(props: Props) {
 
   const onKeyDown = (ev: KeyboardEvent) => {
     const page = Math.max(1, Math.floor(scroller.clientHeight / ROW_HEIGHT) - 1);
-    const current = activeIndex();
+    // With nothing selected yet, the first move selects the active (top) row.
+    const selected = rows()[activeIndex()]?.seq === props.selected?.seq;
+    const current = selected ? activeIndex() : activeIndex() - (ev.key === "ArrowDown" ? 1 : 0);
     switch (ev.key) {
       case "ArrowDown":
         goTo(current + 1);
