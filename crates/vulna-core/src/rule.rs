@@ -5,10 +5,12 @@ use std::{fmt, sync::Arc, time::Duration};
 use globset::{GlobBuilder, GlobMatcher};
 use http::{HeaderMap, HeaderName, HeaderValue, Method, Request, StatusCode};
 use serde::{Deserialize, Serialize};
+use ts_rs::TS;
 
 /// A probability expressed in percent, `0.0..=100.0`.
-#[derive(Clone, Copy, Debug, PartialEq, PartialOrd, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, PartialOrd, Serialize, Deserialize, TS)]
 #[serde(try_from = "f64", into = "f64")]
+#[ts(export)]
 pub struct Percent(f64);
 
 impl Percent {
@@ -56,17 +58,20 @@ impl From<Percent> for f64 {
 }
 
 /// Matches a request header by name and, optionally, by exact value.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(deny_unknown_fields)]
+#[ts(export)]
 pub struct HeaderMatch {
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
     pub value: Option<String>,
 }
 
 /// What a rule does once it fires.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(tag = "module", rename_all = "snake_case")]
+#[ts(export)]
 pub enum Module {
     /// Holds the response for `delay_ms ± jitter_ms` before passing it on.
     Latency {
@@ -78,6 +83,7 @@ pub enum Module {
     Error {
         status: u16,
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
         body: Option<String>,
     },
 }
@@ -92,8 +98,9 @@ impl Module {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
+#[ts(export)]
 pub enum ModuleKind {
     Latency,
     Error,
@@ -118,22 +125,24 @@ impl fmt::Display for ModuleKind {
 /// A rule as it appears in `vulna.toml` and in the control API.
 ///
 /// Module parameters sit next to the common fields (`module = "latency"`,
-/// `delay_ms = 1200`). Deserialization goes through [`RawRule`] so that unknown or
-/// misplaced keys are rejected, which `#[serde(flatten)]` alone cannot do.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+/// `delay_ms = 1200`). Unknown keys and parameters of another module are rejected.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[serde(try_from = "RawRule")]
+#[ts(export)]
 pub struct RuleConfig {
     pub id: String,
     #[serde(default = "enabled_by_default")]
     pub enabled: bool,
     /// HTTP method to match; any method when absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
     pub method: Option<String>,
     /// Glob over the request path (query excluded). `*` stays within one segment,
     /// `**` crosses segments.
     #[serde(default = "match_all_paths")]
     pub path: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
     pub header: Option<HeaderMatch>,
     #[serde(default)]
     pub probability: Percent,
@@ -213,6 +222,10 @@ impl TryFrom<RawRule> for RuleConfig {
     }
 }
 
+/// Upper bound for `delay_ms` and `jitter_ms`. Longer holds belong to a timeout
+/// module, and the bound keeps values exact as JavaScript numbers in the panel.
+pub const MAX_DELAY_MS: u64 = 3_600_000;
+
 fn enabled_by_default() -> bool {
     true
 }
@@ -227,6 +240,8 @@ pub enum RuleError {
     Probability(f64),
     #[error("rule id must not be empty")]
     EmptyId,
+    #[error("rule id `{0}` may only use letters, digits, `-`, `_`, `.` and `:` (at most 64)")]
+    InvalidId(String),
     #[error("duplicate rule id `{0}`")]
     DuplicateId(String),
     #[error("rule `{id}`: invalid method `{method}`")]
@@ -239,6 +254,12 @@ pub enum RuleError {
     },
     #[error("rule `{id}`: invalid header matcher: {reason}")]
     Header { id: String, reason: String },
+    #[error("rule `{id}`: {field} must be at most {MAX_DELAY_MS} ms (one hour), got {value}")]
+    Delay {
+        id: String,
+        field: &'static str,
+        value: u64,
+    },
     #[error("rule `{id}`: error status must be within 400..=599, got {status}")]
     Status { id: String, status: u16 },
 }
@@ -295,10 +316,8 @@ pub(crate) enum CompiledModule {
 
 impl Rule {
     pub fn compile(config: &RuleConfig) -> Result<Self, RuleError> {
-        let id = config.id.trim();
-        if id.is_empty() {
-            return Err(RuleError::EmptyId);
-        }
+        let id = config.id.as_str();
+        validate_id(id)?;
 
         let method = config
             .method
@@ -351,29 +370,7 @@ impl Rule {
             })
             .transpose()?;
 
-        let module = match &config.module {
-            &Module::Latency {
-                delay_ms,
-                jitter_ms,
-            } => CompiledModule::Latency {
-                delay: Duration::from_millis(delay_ms),
-                jitter: Duration::from_millis(jitter_ms),
-            },
-            Module::Error { status, body } => {
-                let code = StatusCode::from_u16(*status)
-                    .ok()
-                    .filter(|s| s.is_client_error() || s.is_server_error())
-                    .ok_or_else(|| RuleError::Status {
-                        id: id.to_owned(),
-                        status: *status,
-                    })?;
-                let body = body.clone().unwrap_or_else(|| default_error_body(code));
-                CompiledModule::Error {
-                    status: code,
-                    body: body.into(),
-                }
-            }
-        };
+        let module = compile_module(id, &config.module)?;
 
         Ok(Self {
             id: id.into(),
@@ -420,6 +417,62 @@ impl Rule {
         self.matcher
             .matches(req.method(), req.uri().path(), req.headers())
     }
+}
+
+fn validate_id(id: &str) -> Result<(), RuleError> {
+    if id.is_empty() {
+        return Err(RuleError::EmptyId);
+    }
+    // Ids end up in URLs (`/api/rules/{id}`) and in the terminal log, so they are
+    // kept to a plain, printable set.
+    let plain = id.len() <= 64
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b':'))
+        && id != "."
+        && id != "..";
+    if plain {
+        Ok(())
+    } else {
+        Err(RuleError::InvalidId(id.to_owned()))
+    }
+}
+
+fn compile_module(id: &str, module: &Module) -> Result<CompiledModule, RuleError> {
+    Ok(match module {
+        &Module::Latency {
+            delay_ms,
+            jitter_ms,
+        } => {
+            for (field, value) in [("delay_ms", delay_ms), ("jitter_ms", jitter_ms)] {
+                if value > MAX_DELAY_MS {
+                    return Err(RuleError::Delay {
+                        id: id.to_owned(),
+                        field,
+                        value,
+                    });
+                }
+            }
+            CompiledModule::Latency {
+                delay: Duration::from_millis(delay_ms),
+                jitter: Duration::from_millis(jitter_ms),
+            }
+        }
+        Module::Error { status, body } => {
+            let code = StatusCode::from_u16(*status)
+                .ok()
+                .filter(|s| s.is_client_error() || s.is_server_error())
+                .ok_or_else(|| RuleError::Status {
+                    id: id.to_owned(),
+                    status: *status,
+                })?;
+            let body = body.clone().unwrap_or_else(|| default_error_body(code));
+            CompiledModule::Error {
+                status: code,
+                body: body.into(),
+            }
+        }
+    })
 }
 
 fn default_error_body(status: StatusCode) -> String {
@@ -587,8 +640,44 @@ mod tests {
         ));
 
         let mut cfg = rule("**");
-        cfg.id = "  ".into();
+        cfg.module = Module::Latency {
+            delay_ms: MAX_DELAY_MS + 1,
+            jitter_ms: 0,
+        };
+        assert!(matches!(
+            Rule::compile(&cfg),
+            Err(RuleError::Delay {
+                field: "delay_ms",
+                ..
+            })
+        ));
+        cfg.module = Module::Latency {
+            delay_ms: MAX_DELAY_MS,
+            jitter_ms: MAX_DELAY_MS,
+        };
+        assert!(Rule::compile(&cfg).is_ok());
+
+        for bad in [
+            "  ",
+            " sp ",
+            "a/b",
+            "..",
+            ".",
+            "x\u{1b}[2J",
+            &"x".repeat(65),
+        ] {
+            let mut cfg = rule("**");
+            cfg.id = bad.into();
+            assert!(
+                matches!(Rule::compile(&cfg), Err(RuleError::InvalidId(_))),
+                "{bad:?}"
+            );
+        }
+        let mut cfg = rule("**");
+        cfg.id = String::new();
         assert_eq!(Rule::compile(&cfg).unwrap_err(), RuleError::EmptyId);
+        cfg.id = "LAT-01:feed_v2.1".into();
+        assert!(Rule::compile(&cfg).is_ok());
     }
 
     #[test]

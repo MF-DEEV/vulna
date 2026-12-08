@@ -1,13 +1,15 @@
 mod cli;
 mod log;
 
-use std::sync::Arc;
+use std::{net::SocketAddr, sync::Arc};
 
 use anyhow::Context as _;
 use clap::Parser as _;
 use tokio::net::TcpListener;
+use tokio_util::sync::CancellationToken;
 use tracing_subscriber::EnvFilter;
-use vulna_core::{Engine, EventSink};
+use vulna_api::{AppState, DEFAULT_EVENT_CAPACITY, ProxyInfo, UpstreamInfo};
+use vulna_core::{Engine, EventSink, Tee};
 use vulna_proxy::{Proxy, Upstreams};
 
 use crate::cli::Cli;
@@ -22,11 +24,25 @@ fn main() -> anyhow::Result<()> {
         .with_ansi(std::io::IsTerminal::is_terminal(&std::io::stderr()))
         .init();
 
-    tokio::runtime::Builder::new_multi_thread()
+    let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
-        .context("failed to start the async runtime")?
-        .block_on(run(cli))
+        .context("failed to start the async runtime")?;
+    let result = runtime.block_on(run(cli));
+    // A save stuck on a slow filesystem must not keep the process alive forever.
+    runtime.shutdown_timeout(std::time::Duration::from_secs(5));
+    result
+}
+
+/// How long open panel requests get to finish after Ctrl-C.
+const PANEL_DRAIN: std::time::Duration = std::time::Duration::from_secs(5);
+
+async fn bind(addr: SocketAddr, what: &str) -> anyhow::Result<(TcpListener, SocketAddr)> {
+    let listener = TcpListener::bind(addr)
+        .await
+        .with_context(|| format!("failed to bind the {what} to {addr}"))?;
+    let local = listener.local_addr()?;
+    Ok((listener, local))
 }
 
 async fn run(cli: Cli) -> anyhow::Result<()> {
@@ -43,20 +59,72 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
     engine.set_armed(config.armed);
     let proxy = Proxy::new(Arc::clone(&engine), upstreams);
 
-    let listen = config.proxy.listen;
-    let listener = TcpListener::bind(listen)
-        .await
-        .with_context(|| format!("failed to bind the proxy to {listen}"))?;
-    let listen = listener.local_addr()?;
+    let (proxy_listener, proxy_addr) = bind(config.proxy.listen, "proxy").await?;
+    let (panel_listener, panel_addr) = bind(config.panel.listen, "panel").await?;
 
-    log::banner(&listen, proxy.upstreams(), &engine, cli.config_source());
+    let shutdown = CancellationToken::new();
+    let state = AppState::new(
+        Arc::clone(&engine),
+        ProxyInfo {
+            proxy_url: format!("http://{}", log::display_addr(&proxy_addr)),
+            upstreams: proxy
+                .upstreams()
+                .iter()
+                .map(|u| UpstreamInfo {
+                    name: u.name().to_string(),
+                    url: u.url(),
+                    prefix: u.prefix().to_owned(),
+                })
+                .collect(),
+        },
+        cli.save_path(),
+        DEFAULT_EVENT_CAPACITY,
+        shutdown.clone(),
+    );
 
-    let sink: Arc<dyn EventSink> = if cli.quiet {
-        Arc::new(vulna_core::event::NoopSink)
-    } else {
-        Arc::new(log::TerminalLog::spawn())
+    log::banner(&log::Banner {
+        proxy: &proxy_addr,
+        panel: &panel_addr,
+        upstreams: proxy.upstreams(),
+        engine: &engine,
+        config: cli.config_source(),
+        save: cli.save_path().as_deref(),
+    });
+
+    let mut sinks: Vec<Arc<dyn EventSink>> = vec![state.event_sink()];
+    if !cli.quiet {
+        sinks.push(Arc::new(log::TerminalLog::spawn()));
+    }
+    let sink: Arc<dyn EventSink> = Arc::new(Tee(sinks));
+
+    let panel = tokio::spawn(vulna_api::serve(
+        panel_listener,
+        vulna_api::router(state),
+        shutdown.clone().cancelled_owned(),
+    ));
+    let signal = {
+        let shutdown = shutdown.clone();
+        tokio::spawn(async move {
+            shutdown_signal().await;
+            shutdown.cancel();
+        })
     };
-    proxy.serve(listener, sink, shutdown_signal()).await?;
+
+    let proxy_result = proxy
+        .serve(proxy_listener, sink, shutdown.clone().cancelled_owned())
+        .await;
+    // The proxy only returns early on an error; make sure the panel stops too.
+    shutdown.cancel();
+    signal.abort();
+    // A request stuck on a slow save would hold the panel's graceful shutdown.
+    let panel_result = if let Ok(joined) = tokio::time::timeout(PANEL_DRAIN, panel).await {
+        joined.context("panel task failed")?
+    } else {
+        tracing::warn!("panel did not stop in time, closing it");
+        Ok(())
+    };
+    proxy_result.context("proxy failed")?;
+    panel_result.context("panel failed")?;
     eprintln!("vulna: stopped");
     Ok(())
 }

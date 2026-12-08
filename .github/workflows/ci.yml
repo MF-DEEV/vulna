@@ -32,7 +32,18 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      # Regenerate the TypeScript bindings from scratch so removed types show up too.
+      - run: rm -rf panel/src/bindings
+        shell: bash
       - run: cargo test --workspace --locked
+      - name: TypeScript bindings are up to date
+        shell: bash
+        run: |
+          if [ -n "$(git status --porcelain -- panel/src/bindings)" ]; then
+            git status --porcelain -- panel/src/bindings
+            echo "::error::panel/src/bindings is stale; run cargo test and commit the result"
+            exit 1
+          fi
 
   panel:
     name: Panel (${{ matrix.os }})

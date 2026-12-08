@@ -30,10 +30,25 @@ pub(crate) struct Cli {
     #[arg(short, long, value_name = "PORT", env = "VULNA_PORT")]
     pub(crate) port: Option<u16>,
 
-    /// Address the proxy binds to [default: 127.0.0.1, or the address in vulna.toml].
-    /// Use 0.0.0.0 to reach it from another device on the network.
+    /// Address the proxy binds to [default: 127.0.0.1, or the address in
+    /// vulna.toml]. Use 0.0.0.0 to reach it from another device.
     #[arg(long, value_name = "IP", env = "VULNA_HOST")]
     pub(crate) host: Option<IpAddr>,
+
+    /// Address the panel and control API bind to [default: 127.0.0.1, or the
+    /// address in vulna.toml]. The API has no authentication; only expose it on
+    /// a network you trust.
+    #[arg(long, value_name = "IP", env = "VULNA_PANEL_HOST")]
+    pub(crate) panel_host: Option<IpAddr>,
+
+    /// Panel and control API port [default: 8090, or the port in vulna.toml].
+    #[arg(long, value_name = "PORT", env = "VULNA_PANEL_PORT")]
+    pub(crate) panel_port: Option<u16>,
+
+    /// Keep rule edits made in the panel in memory instead of saving them to the
+    /// config file.
+    #[arg(long)]
+    pub(crate) no_save: bool,
 
     /// Seed for rule probabilities, for reproducible runs.
     #[arg(long, value_name = "N", env = "VULNA_SEED")]
@@ -59,6 +74,18 @@ impl Cli {
         }
     }
 
+    /// Where rule edits are saved: the loaded config file, or `./vulna.toml`, which
+    /// is created on the first edit. `None` with `--no-save`.
+    pub(crate) fn save_path(&self) -> Option<PathBuf> {
+        if self.no_save {
+            return None;
+        }
+        Some(
+            self.config_source()
+                .map_or_else(|| PathBuf::from(DEFAULT_CONFIG), Path::to_path_buf),
+        )
+    }
+
     /// Loads the config file (if any) and applies command-line overrides.
     pub(crate) fn resolve_config(&self) -> anyhow::Result<Config> {
         let mut config = match self.config_source() {
@@ -69,6 +96,7 @@ impl Cli {
         };
         self.apply(&mut config);
         config.validate()?;
+        check_listeners(&config)?;
         Ok(config)
     }
 
@@ -100,8 +128,14 @@ impl Cli {
         if let Some(host) = self.host {
             config.proxy.listen.set_ip(host);
         }
+        if let Some(host) = self.panel_host {
+            config.panel.listen.set_ip(host);
+        }
         if let Some(port) = self.port {
             config.proxy.listen.set_port(port);
+        }
+        if let Some(port) = self.panel_port {
+            config.panel.listen.set_port(port);
         }
         if self.seed.is_some() {
             config.seed = self.seed;
@@ -112,6 +146,24 @@ impl Cli {
     }
 }
 
+/// Rejects a proxy and a panel on the same port with overlapping addresses. Some
+/// platforms let `0.0.0.0:p` and `127.0.0.1:p` both bind, and local requests then
+/// silently reach the wrong one.
+fn check_listeners(config: &Config) -> anyhow::Result<()> {
+    let (proxy, panel) = (config.proxy.listen, config.panel.listen);
+    let overlap = proxy.ip() == panel.ip()
+        || proxy.ip().is_unspecified()
+        || panel.ip().is_unspecified()
+        // `localhost` resolves to both families.
+        || (proxy.ip().is_loopback() && panel.ip().is_loopback());
+    if proxy.port() != 0 && proxy.port() == panel.port() && overlap {
+        anyhow::bail!(
+            "the proxy ({proxy}) and the panel ({panel}) would share a port; pick another --panel-port"
+        );
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use clap::CommandFactory;
@@ -120,6 +172,42 @@ mod tests {
 
     fn parse(args: &[&str]) -> Cli {
         Cli::try_parse_from(std::iter::once("vulna").chain(args.iter().copied())).unwrap()
+    }
+
+    #[test]
+    fn rejects_overlapping_listeners() {
+        let mut config = Config::default();
+        parse(&["--host", "0.0.0.0", "-p", "9000", "--panel-port", "9000"]).apply(&mut config);
+        assert!(check_listeners(&config).is_err());
+
+        let mut config = Config::default();
+        parse(&["--host", "::1", "-p", "9000", "--panel-port", "9000"]).apply(&mut config);
+        assert!(check_listeners(&config).is_err());
+
+        let mut config = Config::default();
+        parse(&[
+            "--panel-host",
+            "192.168.1.2",
+            "-p",
+            "9000",
+            "--panel-port",
+            "9000",
+        ])
+        .apply(&mut config);
+        assert!(check_listeners(&config).is_ok());
+
+        let mut config = Config::default();
+        parse(&["-p", "0", "--panel-port", "0"]).apply(&mut config);
+        assert!(check_listeners(&config).is_ok());
+    }
+
+    #[test]
+    fn save_path_defaults_to_vulna_toml() {
+        assert_eq!(
+            parse(&["-c", "team.toml"]).save_path(),
+            Some(PathBuf::from("team.toml"))
+        );
+        assert_eq!(parse(&["-c", "team.toml", "--no-save"]).save_path(), None);
     }
 
     #[test]
@@ -182,6 +270,7 @@ prefix = "/auth"
         .unwrap();
         parse(&["-t", "http://new", "--host", "0.0.0.0"]).apply(&mut config);
         assert_eq!(config.upstreams.len(), 2);
+        assert_eq!(config.panel.listen, "127.0.0.1:8090".parse().unwrap());
         assert_eq!(config.upstreams[0].url, "http://new");
         assert_eq!(config.upstreams[1].url, "http://auth");
         assert_eq!(config.proxy.listen, "0.0.0.0:8080".parse().unwrap());

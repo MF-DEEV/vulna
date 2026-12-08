@@ -91,6 +91,7 @@ where
             .unwrap_or_default();
         let event = RequestEvent {
             id: self.layer.next_id.fetch_add(1, Ordering::Relaxed),
+            seq: 0,
             started_at_ms: SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX)),

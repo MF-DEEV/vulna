@@ -1,0 +1,4 @@
+[env]
+# `cargo test` regenerates the panel's TypeScript bindings from the Rust types.
+TS_RS_EXPORT_DIR = { value = "panel/src/bindings", relative = true }
+TS_RS_LARGE_INT = "number"

@@ -20,8 +20,8 @@ pub mod layer;
 pub mod rule;
 
 pub use body::{BoxError, ProxyBody};
-pub use config::{Config, ConfigError, ProxyConfig, UpstreamConfig};
+pub use config::{Config, ConfigError, PanelConfig, ProxyConfig, UpstreamConfig};
 pub use engine::{Applied, Decision, Effect, Engine};
-pub use event::{AppliedModule, EventSink, RequestEvent, UpstreamOutcome};
+pub use event::{AppliedModule, EventSink, NoopSink, RequestEvent, Tee, UpstreamOutcome};
 pub use layer::{Pipeline, pipeline};
 pub use rule::{HeaderMatch, Module, ModuleKind, Percent, Rule, RuleConfig, RuleError, RuleSet};

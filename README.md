@@ -15,6 +15,9 @@ armed = false             # same as --arm when true
 [proxy]
 listen = "127.0.0.1:8080" # the default
 
+[panel]
+listen = "127.0.0.1:8090" # panel and control API, the default
+
 [[upstream]]
 name = "api"
 url = "http://localhost:3000"
@@ -48,7 +51,32 @@ Vulna starts in SAFE mode and passes traffic through untouched. Start it with `-
 
 WebSockets and server-sent events are passed through. Run `vulna --help` for the rest of the flags.
 
-The web panel is not there yet; it is the next milestone.
+## Control API
+
+The control API runs next to the proxy, on `http://localhost:8090/api` by default. The web panel will be served from the same port.
+
+| Method | Path | |
+|---|---|---|
+| GET | `/api/status` | version, ARM state, proxy and upstream addresses |
+| PUT | `/api/arm` | `{"armed": true}` or `false` |
+| GET, POST, PUT | `/api/rules` | list rules, add one (same fields as `[[rule]]`, as JSON), replace the whole list to reorder |
+| GET, PUT, DELETE | `/api/rules/{id}` | read, replace (the body may rename it), delete |
+| GET | `/api/events?limit=N&after=SEQ` | the newest requests, oldest first; with `after`, the next page after that `seq` (every event carries one) |
+| GET | `/api/ws` | WebSocket feed: a `hello` snapshot, then `event`, `rules` and `armed` messages; a client that falls behind gets `lagged` followed by a fresh `hello` |
+
+```
+curl -X PUT localhost:8090/api/arm -H 'content-type: application/json' -d '{"armed":true}'
+curl -X POST localhost:8090/api/rules -H 'content-type: application/json' \
+  -d '{"id":"slow-feed","module":"latency","path":"/api/feed","delay_ms":800}'
+```
+
+A rule change is checked first, then written to `vulna.toml`, and only then applied to the running proxy. If any step fails, nothing changes. Saving touches only the `[[rule]]` tables. Comments and other sections stay as they are, and so do rules you didn't change, comments included. A rule you edit is rewritten in full. If the rules in the file were changed by hand while Vulna was running, the edit is refused with a 409 rather than overwriting them; restart Vulna to load the file. Without a config file, the first edit creates `./vulna.toml`. Pass `--no-save` to keep edits in memory. The ARM switch is never saved.
+
+Rule ids may use letters, digits, `-`, `_`, `.` and `:`, up to 64 characters.
+
+The API has no authentication. It only answers requests whose `Host` is `localhost` or an IP address, and it rejects requests with a non-local `Origin`, so a web page open in your browser can't drive it. It listens on `127.0.0.1` unless you pass `--panel-host` or set `[panel] listen`. `--host` only moves the proxy.
+
+The TypeScript types for the API are generated from the Rust types into `panel/src/bindings` whenever `cargo test` runs. Commit them with the Rust change; CI fails when they are out of date.
 
 ## Status
 
