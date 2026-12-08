@@ -1,0 +1,242 @@
+//! `vulna.toml`.
+
+use std::{
+    net::{Ipv4Addr, SocketAddr},
+    path::Path,
+};
+
+use serde::{Deserialize, Serialize};
+
+use crate::rule::{RuleConfig, RuleError, RuleSet};
+
+pub const DEFAULT_PROXY_PORT: u16 = 8080;
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Config {
+    /// Start with the ARM switch on.
+    #[serde(default)]
+    pub armed: bool,
+    /// Seed for the random source, for reproducible runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seed: Option<u64>,
+    #[serde(default)]
+    pub proxy: ProxyConfig,
+    #[serde(default, rename = "upstream", skip_serializing_if = "Vec::is_empty")]
+    pub upstreams: Vec<UpstreamConfig>,
+    #[serde(default, rename = "rule", skip_serializing_if = "Vec::is_empty")]
+    pub rules: Vec<RuleConfig>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProxyConfig {
+    #[serde(default = "default_proxy_listen")]
+    pub listen: SocketAddr,
+}
+
+impl Default for ProxyConfig {
+    fn default() -> Self {
+        Self {
+            listen: default_proxy_listen(),
+        }
+    }
+}
+
+fn default_proxy_listen() -> SocketAddr {
+    (Ipv4Addr::LOCALHOST, DEFAULT_PROXY_PORT).into()
+}
+
+/// A server the proxy forwards to. Requests are routed by the longest matching
+/// path `prefix`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UpstreamConfig {
+    pub name: String,
+    /// `http://` or `https://` base URL. A path in the URL is prepended to every
+    /// forwarded request path.
+    pub url: String,
+    #[serde(default = "default_prefix")]
+    pub prefix: String,
+    /// Remove `prefix` from the path before forwarding.
+    #[serde(default)]
+    pub strip_prefix: bool,
+}
+
+fn default_prefix() -> String {
+    "/".to_owned()
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum ConfigError {
+    #[error("failed to read {path}: {source}")]
+    Read {
+        path: String,
+        source: std::io::Error,
+    },
+    #[error("failed to parse config: {0}")]
+    Parse(#[from] toml::de::Error),
+    #[error(transparent)]
+    Rule(#[from] RuleError),
+    #[error("duplicate upstream name `{0}`")]
+    DuplicateUpstream(String),
+}
+
+impl Config {
+    pub fn from_toml(input: &str) -> Result<Self, ConfigError> {
+        let config: Self = toml::from_str(input)?;
+        config.validate()?;
+        Ok(config)
+    }
+
+    pub fn load(path: &Path) -> Result<Self, ConfigError> {
+        let input = std::fs::read_to_string(path).map_err(|source| ConfigError::Read {
+            path: path.display().to_string(),
+            source,
+        })?;
+        Self::from_toml(&input)
+    }
+
+    /// Checks everything that can be checked without touching the network.
+    /// Upstream URLs are validated by the transport.
+    pub fn validate(&self) -> Result<(), ConfigError> {
+        for (i, upstream) in self.upstreams.iter().enumerate() {
+            if self.upstreams[..i].iter().any(|u| u.name == upstream.name) {
+                return Err(ConfigError::DuplicateUpstream(upstream.name.clone()));
+            }
+        }
+        self.rule_set()?;
+        Ok(())
+    }
+
+    pub fn rule_set(&self) -> Result<RuleSet, RuleError> {
+        RuleSet::new(self.rules.clone())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::rule::{HeaderMatch, Module, Percent};
+
+    const SAMPLE: &str = r#"
+armed = true
+seed = 42
+
+[proxy]
+listen = "0.0.0.0:9000"
+
+[[upstream]]
+name = "api"
+url = "http://localhost:3000"
+
+[[upstream]]
+name = "auth"
+url = "https://auth.example.com/v2"
+prefix = "/auth"
+strip_prefix = true
+
+[[rule]]
+id = "slow-feed"
+module = "latency"
+method = "GET"
+path = "/api/feed"
+delay_ms = 1200
+jitter_ms = 300
+
+[[rule]]
+id = "orders-500"
+module = "error"
+path = "/api/orders/**"
+probability = 30
+status = 500
+header = { name = "x-beta", value = "1" }
+"#;
+
+    #[test]
+    fn parses_a_full_config() {
+        let config = Config::from_toml(SAMPLE).unwrap();
+        assert!(config.armed);
+        assert_eq!(config.seed, Some(42));
+        assert_eq!(config.proxy.listen, "0.0.0.0:9000".parse().unwrap());
+        assert_eq!(config.upstreams.len(), 2);
+        assert_eq!(config.upstreams[0].prefix, "/");
+        assert!(!config.upstreams[0].strip_prefix);
+        assert!(config.upstreams[1].strip_prefix);
+
+        let slow = &config.rules[0];
+        assert!(slow.enabled);
+        assert_eq!(slow.probability, Percent::ALWAYS);
+        assert_eq!(
+            slow.module,
+            Module::Latency {
+                delay_ms: 1200,
+                jitter_ms: 300
+            }
+        );
+
+        let orders = &config.rules[1];
+        assert_eq!(orders.probability.get(), 30.0);
+        assert_eq!(
+            orders.header,
+            Some(HeaderMatch {
+                name: "x-beta".into(),
+                value: Some("1".into())
+            })
+        );
+        assert_eq!(
+            orders.module,
+            Module::Error {
+                status: 500,
+                body: None
+            }
+        );
+    }
+
+    #[test]
+    fn round_trips_through_toml() {
+        let config = Config::from_toml(SAMPLE).unwrap();
+        let written = toml::to_string(&config).unwrap();
+        assert_eq!(Config::from_toml(&written).unwrap(), config);
+    }
+
+    #[test]
+    fn empty_config_uses_defaults() {
+        let config = Config::from_toml("").unwrap();
+        assert_eq!(config, Config::default());
+        assert_eq!(config.proxy.listen.port(), DEFAULT_PROXY_PORT);
+    }
+
+    #[test]
+    fn reports_bad_input() {
+        let bad_probability =
+            "[[rule]]\nid = \"x\"\nmodule = \"error\"\nstatus = 500\nprobability = 150\n";
+        assert!(matches!(
+            Config::from_toml(bad_probability),
+            Err(ConfigError::Parse(_))
+        ));
+
+        let unknown_module = "[[rule]]\nid = \"x\"\nmodule = \"teleport\"\n";
+        assert!(matches!(
+            Config::from_toml(unknown_module),
+            Err(ConfigError::Parse(_))
+        ));
+
+        let bad_status = "[[rule]]\nid = \"x\"\nmodule = \"error\"\nstatus = 302\n";
+        assert!(matches!(
+            Config::from_toml(bad_status),
+            Err(ConfigError::Rule(RuleError::Status { status: 302, .. }))
+        ));
+
+        let dup = "[[upstream]]\nname = \"a\"\nurl = \"http://x\"\n[[upstream]]\nname = \"a\"\nurl = \"http://y\"\nprefix = \"/y\"\n";
+        assert!(matches!(
+            Config::from_toml(dup),
+            Err(ConfigError::DuplicateUpstream(name)) if name == "a"
+        ));
+
+        assert!(matches!(
+            Config::from_toml("typo = 1"),
+            Err(ConfigError::Parse(_))
+        ));
+    }
+}

@@ -12,6 +12,14 @@ name = "vulna"
 path = "src/main.rs"
 
 [dependencies]
+anyhow.workspace = true
+clap.workspace = true
+jiff.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+vulna-core.workspace = true
+vulna-proxy.workspace = true
 
 [lints]
 workspace = true
