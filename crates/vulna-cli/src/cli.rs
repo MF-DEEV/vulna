@@ -1,0 +1,158 @@
+use std::{
+    net::IpAddr,
+    path::{Path, PathBuf},
+};
+
+use anyhow::Context as _;
+use clap::Parser;
+use vulna_core::{Config, UpstreamConfig};
+
+const DEFAULT_CONFIG: &str = "vulna.toml";
+
+/// Break your app's API traffic on purpose and watch how it copes.
+#[derive(Debug, Parser)]
+#[command(name = "vulna", version)]
+pub(crate) struct Cli {
+    #[arg(
+        short,
+        long,
+        value_name = "URL",
+        env = "VULNA_TARGET",
+        help = "Upstream to forward to, e.g. https://api.example.com. Replaces the upstream mounted at / in the config file, if any"
+    )]
+    pub(crate) target: Option<String>,
+
+    /// Config file. Defaults to ./vulna.toml when it exists.
+    #[arg(short, long, value_name = "PATH", env = "VULNA_CONFIG")]
+    pub(crate) config: Option<PathBuf>,
+
+    /// Proxy port [default: 8080].
+    #[arg(short, long, value_name = "PORT", env = "VULNA_PORT")]
+    pub(crate) port: Option<u16>,
+
+    /// Address the proxy binds to [default: 127.0.0.1]. Use 0.0.0.0 to reach it
+    /// from another device on the network.
+    #[arg(long, value_name = "IP", env = "VULNA_HOST")]
+    pub(crate) host: Option<IpAddr>,
+
+    /// Seed for rule probabilities, for reproducible runs.
+    #[arg(long, value_name = "N")]
+    pub(crate) seed: Option<u64>,
+
+    /// Start armed, so rules apply right away.
+    #[arg(long)]
+    pub(crate) arm: bool,
+
+    /// Don't print the request log.
+    #[arg(short, long)]
+    pub(crate) quiet: bool,
+}
+
+impl Cli {
+    /// The config file that will be read, if any.
+    pub(crate) fn config_source(&self) -> Option<&Path> {
+        match &self.config {
+            Some(path) => Some(path),
+            None => Path::new(DEFAULT_CONFIG)
+                .is_file()
+                .then_some(Path::new(DEFAULT_CONFIG)),
+        }
+    }
+
+    /// Loads the config file (if any) and applies command-line overrides.
+    pub(crate) fn resolve_config(&self) -> anyhow::Result<Config> {
+        let mut config = match self.config_source() {
+            Some(path) => {
+                Config::load(path).with_context(|| format!("invalid config {}", path.display()))?
+            }
+            None => Config::default(),
+        };
+        self.apply(&mut config);
+        config.validate()?;
+        Ok(config)
+    }
+
+    fn apply(&self, config: &mut Config) {
+        if let Some(target) = &self.target {
+            match config.upstreams.iter_mut().find(|u| u.prefix.trim() == "/") {
+                Some(root) => root.url.clone_from(target),
+                None => config.upstreams.push(UpstreamConfig {
+                    name: "target".to_owned(),
+                    url: target.clone(),
+                    prefix: "/".to_owned(),
+                    strip_prefix: false,
+                }),
+            }
+        }
+        if let Some(host) = self.host {
+            config.proxy.listen.set_ip(host);
+        }
+        if let Some(port) = self.port {
+            config.proxy.listen.set_port(port);
+        }
+        if self.seed.is_some() {
+            config.seed = self.seed;
+        }
+        if self.arm {
+            config.armed = true;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use clap::CommandFactory;
+
+    use super::*;
+
+    fn parse(args: &[&str]) -> Cli {
+        Cli::try_parse_from(std::iter::once("vulna").chain(args.iter().copied())).unwrap()
+    }
+
+    #[test]
+    fn cli_definition_is_valid() {
+        Cli::command().debug_assert();
+    }
+
+    #[test]
+    fn target_adds_a_root_upstream() {
+        let mut config = Config::default();
+        parse(&[
+            "--target",
+            "http://localhost:3000",
+            "-p",
+            "9000",
+            "--arm",
+            "--seed",
+            "7",
+        ])
+        .apply(&mut config);
+        assert_eq!(config.upstreams.len(), 1);
+        assert_eq!(config.upstreams[0].url, "http://localhost:3000");
+        assert_eq!(config.upstreams[0].prefix, "/");
+        assert_eq!(config.proxy.listen, "127.0.0.1:9000".parse().unwrap());
+        assert!(config.armed);
+        assert_eq!(config.seed, Some(7));
+    }
+
+    #[test]
+    fn target_replaces_the_root_upstream_only() {
+        let mut config = Config::from_toml(
+            r#"
+[[upstream]]
+name = "api"
+url = "http://old"
+[[upstream]]
+name = "auth"
+url = "http://auth"
+prefix = "/auth"
+"#,
+        )
+        .unwrap();
+        parse(&["-t", "http://new", "--host", "0.0.0.0"]).apply(&mut config);
+        assert_eq!(config.upstreams.len(), 2);
+        assert_eq!(config.upstreams[0].url, "http://new");
+        assert_eq!(config.upstreams[1].url, "http://auth");
+        assert_eq!(config.proxy.listen, "0.0.0.0:8080".parse().unwrap());
+    }
+}

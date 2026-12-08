@@ -8,6 +8,23 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+bytes.workspace = true
+http.workspace = true
+http-body-util.workspace = true
+hyper.workspace = true
+hyper-rustls.workspace = true
+hyper-util.workspace = true
+rustls.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tower.workspace = true
+tracing.workspace = true
+vulna-core.workspace = true
+
+[dev-dependencies]
+http-body-util = { workspace = true, features = ["channel"] }
+futures-util = { workspace = true, features = ["sink"] }
+tokio-tungstenite.workspace = true
 
 [lints]
 workspace = true

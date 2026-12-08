@@ -1,0 +1,268 @@
+//! Upstream servers and path-prefix routing.
+
+use std::{fmt, sync::Arc};
+
+use http::{
+    Uri,
+    uri::{Authority, PathAndQuery, Scheme},
+};
+use vulna_core::UpstreamConfig;
+
+#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+pub enum UpstreamError {
+    #[error("upstream `{name}`: invalid url `{url}`: {reason}")]
+    Url {
+        name: String,
+        url: String,
+        reason: String,
+    },
+    #[error("upstream `{name}`: prefix `{prefix}` must start with `/`")]
+    Prefix { name: String, prefix: String },
+    #[error("upstream `{name}`: url must not contain a query or fragment")]
+    Query { name: String },
+    #[error("no upstream configured")]
+    Empty,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct Upstream {
+    name: Arc<str>,
+    scheme: Scheme,
+    authority: Authority,
+    /// Path from the upstream URL, without a trailing slash (`""` for the root).
+    base_path: String,
+    /// Normalized prefix: `/` or `/segment[/segment...]` without a trailing slash.
+    prefix: String,
+    strip_prefix: bool,
+}
+
+impl fmt::Debug for Upstream {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Upstream")
+            .field("name", &self.name)
+            .field("url", &self.url())
+            .field("prefix", &self.prefix)
+            .field("strip_prefix", &self.strip_prefix)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Upstream {
+    pub fn from_config(config: &UpstreamConfig) -> Result<Self, UpstreamError> {
+        let url_error = |reason: String| UpstreamError::Url {
+            name: config.name.clone(),
+            url: config.url.clone(),
+            reason,
+        };
+        let uri: Uri = config
+            .url
+            .trim()
+            .parse()
+            .map_err(|e: http::uri::InvalidUri| url_error(e.to_string()))?;
+        let scheme = uri
+            .scheme()
+            .filter(|s| **s == Scheme::HTTP || **s == Scheme::HTTPS)
+            .cloned()
+            .ok_or_else(|| url_error("scheme must be http or https".into()))?;
+        let authority = uri
+            .authority()
+            .cloned()
+            .ok_or_else(|| url_error("missing host".into()))?;
+        if uri.query().is_some() || config.url.contains('#') {
+            return Err(UpstreamError::Query {
+                name: config.name.clone(),
+            });
+        }
+
+        let prefix = config.prefix.trim();
+        if !prefix.starts_with('/') {
+            return Err(UpstreamError::Prefix {
+                name: config.name.clone(),
+                prefix: config.prefix.clone(),
+            });
+        }
+        let prefix = match prefix.trim_end_matches('/') {
+            "" => "/".to_owned(),
+            p => p.to_owned(),
+        };
+
+        Ok(Self {
+            name: config.name.as_str().into(),
+            scheme,
+            authority,
+            base_path: uri.path().trim_end_matches('/').to_owned(),
+            prefix,
+            strip_prefix: config.strip_prefix,
+        })
+    }
+
+    #[must_use]
+    pub fn name(&self) -> &Arc<str> {
+        &self.name
+    }
+
+    #[must_use]
+    pub fn authority(&self) -> &Authority {
+        &self.authority
+    }
+
+    #[must_use]
+    pub fn prefix(&self) -> &str {
+        &self.prefix
+    }
+
+    #[must_use]
+    pub fn url(&self) -> String {
+        format!("{}://{}{}", self.scheme, self.authority, self.base_path)
+    }
+
+    fn matches(&self, path: &str) -> bool {
+        self.prefix == "/"
+            || path
+                .strip_prefix(self.prefix.as_str())
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+    }
+
+    /// Builds the upstream URI for a request URI that this upstream matched.
+    #[must_use]
+    pub fn target(&self, uri: &Uri) -> Uri {
+        let mut path = uri.path();
+        if self.strip_prefix && self.prefix != "/" {
+            path = path.strip_prefix(self.prefix.as_str()).unwrap_or(path);
+        }
+        let mut target = String::with_capacity(self.base_path.len() + path.len() + 32);
+        target.push_str(&self.base_path);
+        if !path.starts_with('/') {
+            target.push('/');
+        }
+        target.push_str(path);
+        if let Some(query) = uri.query() {
+            target.push('?');
+            target.push_str(query);
+        }
+
+        let path_and_query =
+            PathAndQuery::try_from(target).unwrap_or_else(|_| PathAndQuery::from_static("/"));
+        Uri::builder()
+            .scheme(self.scheme.clone())
+            .authority(self.authority.clone())
+            .path_and_query(path_and_query)
+            .build()
+            .expect("scheme, authority and path are individually valid")
+    }
+}
+
+/// All upstreams, ordered so that the longest prefix wins.
+#[derive(Clone, Debug)]
+pub struct Upstreams {
+    upstreams: Vec<Upstream>,
+}
+
+impl Upstreams {
+    pub fn new(configs: &[UpstreamConfig]) -> Result<Self, UpstreamError> {
+        if configs.is_empty() {
+            return Err(UpstreamError::Empty);
+        }
+        let mut upstreams = configs
+            .iter()
+            .map(Upstream::from_config)
+            .collect::<Result<Vec<_>, _>>()?;
+        upstreams.sort_by_key(|u| std::cmp::Reverse(u.prefix.len()));
+        Ok(Self { upstreams })
+    }
+
+    #[must_use]
+    pub fn route(&self, path: &str) -> Option<&Upstream> {
+        self.upstreams.iter().find(|u| u.matches(path))
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = &Upstream> {
+        self.upstreams.iter()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cfg(name: &str, url: &str, prefix: &str, strip: bool) -> UpstreamConfig {
+        UpstreamConfig {
+            name: name.into(),
+            url: url.into(),
+            prefix: prefix.into(),
+            strip_prefix: strip,
+        }
+    }
+
+    fn target(u: &Upstream, uri: &str) -> String {
+        u.target(&uri.parse().unwrap()).to_string()
+    }
+
+    #[test]
+    fn longest_prefix_wins_on_segment_boundaries() {
+        let ups = Upstreams::new(&[
+            cfg("api", "http://localhost:3000", "/", false),
+            cfg("auth", "http://localhost:4000", "/auth/", false),
+        ])
+        .unwrap();
+        assert_eq!(&**ups.route("/auth").unwrap().name(), "auth");
+        assert_eq!(&**ups.route("/auth/login").unwrap().name(), "auth");
+        assert_eq!(&**ups.route("/authors").unwrap().name(), "api");
+        assert_eq!(&**ups.route("/").unwrap().name(), "api");
+    }
+
+    #[test]
+    fn no_route_without_a_root_upstream() {
+        let ups = Upstreams::new(&[cfg("auth", "http://a", "/auth", false)]).unwrap();
+        assert!(ups.route("/other").is_none());
+    }
+
+    #[test]
+    fn builds_target_uris() {
+        let plain = Upstream::from_config(&cfg("a", "http://localhost:3000", "/", false)).unwrap();
+        assert_eq!(
+            target(&plain, "/api/x?y=1"),
+            "http://localhost:3000/api/x?y=1"
+        );
+
+        let based =
+            Upstream::from_config(&cfg("a", "https://api.example.com/v1/", "/", false)).unwrap();
+        assert_eq!(target(&based, "/users"), "https://api.example.com/v1/users");
+        assert_eq!(based.url(), "https://api.example.com/v1");
+
+        let stripped = Upstream::from_config(&cfg("a", "http://h:1/base", "/auth", true)).unwrap();
+        assert_eq!(
+            target(&stripped, "/auth/login?n=2"),
+            "http://h:1/base/login?n=2"
+        );
+        assert_eq!(target(&stripped, "/auth"), "http://h:1/base/");
+
+        let kept = Upstream::from_config(&cfg("a", "http://h:1", "/auth", false)).unwrap();
+        assert_eq!(target(&kept, "/auth/login"), "http://h:1/auth/login");
+    }
+
+    #[test]
+    fn rejects_bad_urls() {
+        let err = |url: &str, prefix: &str| {
+            Upstream::from_config(&cfg("x", url, prefix, false)).unwrap_err()
+        };
+        assert!(matches!(err("ftp://h", "/"), UpstreamError::Url { .. }));
+        assert!(matches!(
+            err("localhost:3000", "/"),
+            UpstreamError::Url { .. }
+        ));
+        assert!(matches!(
+            err("/just/a/path", "/"),
+            UpstreamError::Url { .. }
+        ));
+        assert!(matches!(
+            err("http://h/?a=1", "/"),
+            UpstreamError::Query { .. }
+        ));
+        assert!(matches!(
+            err("http://h", "api"),
+            UpstreamError::Prefix { .. }
+        ));
+        assert_eq!(Upstreams::new(&[]).unwrap_err(), UpstreamError::Empty);
+    }
+}

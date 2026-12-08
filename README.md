@@ -4,11 +4,45 @@ Vulna is a local reverse proxy with a web panel. You put it between your app and
 
 ```
 vulna --target https://api.example.com
-  proxy: http://localhost:8080
-  panel: http://localhost:8090
 ```
 
-Point your app's API URL at the proxy and open the panel. Rules live in `vulna.toml` next to your app, so the whole team breaks things the same way.
+Point your app's API URL at the proxy (`http://localhost:8080` by default) and every request shows up in the terminal. Rules live in `vulna.toml` next to your app, so the whole team breaks things the same way:
+
+```toml
+seed = 42  # optional, makes probabilities reproducible
+
+[[upstream]]
+name = "api"
+url = "http://localhost:3000"
+
+[[upstream]]
+name = "auth"
+url = "https://auth.example.com"
+prefix = "/auth"          # longest matching prefix wins
+strip_prefix = true
+
+[[rule]]
+id = "slow-feed"
+module = "latency"
+method = "GET"
+path = "/api/feed"        # glob: * stays in one segment, ** crosses segments
+delay_ms = 1200
+jitter_ms = 300
+
+[[rule]]
+id = "orders-500"
+module = "error"
+path = "/api/orders/**"
+probability = 30          # percent, default 100
+status = 500              # any 4xx or 5xx
+header = { name = "x-beta", value = "1" }  # optional
+```
+
+Vulna starts in SAFE mode and passes traffic through untouched. Start it with `--arm` to apply the rules. Each rule rolls its own probability, and at most one rule per module fires on a request, so a request can be both slow and failing. The injected error still goes to the upstream first, so the log shows what the upstream answered next to what your app got.
+
+WebSockets and server-sent events are passed through. Run `vulna --help` for the rest of the flags.
+
+The web panel is not there yet; it is the next milestone.
 
 ## Status
 

@@ -15,6 +15,32 @@ vulna-core = { path = "crates/vulna-core" }
 vulna-proxy = { path = "crates/vulna-proxy" }
 vulna-api = { path = "crates/vulna-api" }
 
+anyhow = "1.0.100"
+arc-swap = "1.7"
+bytes = "1.10"
+clap = { version = "4.5", features = ["derive", "env"] }
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+globset = { version = "0.4.16", default-features = false }
+http = "1.3"
+http-body = "1.0"
+http-body-util = "0.1.3"
+hyper = { version = "1.7", features = ["http1", "http2", "server", "client"] }
+hyper-rustls = { version = "0.27.7", default-features = false, features = ["http1", "aws-lc-rs", "rustls-platform-verifier", "logging", "tls12"] }
+hyper-util = { version = "0.1.17", features = ["tokio", "server-auto", "server-graceful", "client-legacy", "http1", "http2"] }
+jiff = "1"
+pin-project-lite = "0.2"
+rustls = { version = "0.23.31", default-features = false, features = ["aws_lc_rs", "std", "tls12", "logging"] }
+proptest = "1.7"
+rand = "0.10"
+serde = { version = "1.0", features = ["derive", "rc"] }
+thiserror = "2.0"
+tokio = { version = "1.47", features = ["rt-multi-thread", "macros", "net", "time", "signal", "sync", "io-util"] }
+tokio-tungstenite = "0.30"
+toml = "1"
+tower = { version = "0.5", features = ["util"] }
+tracing = "0.1.41"
+tracing-subscriber = { version = "0.3.20", features = ["env-filter"] }
+
 [workspace.lints.rust]
 unsafe_code = "forbid"
 missing_debug_implementations = "warn"
