@@ -16,16 +16,21 @@ use vulna_proxy::Upstreams;
 /// Events waiting to be printed before new ones are dropped.
 const BACKLOG: usize = 4096;
 
-pub(crate) fn banner(
-    listen: &SocketAddr,
-    upstreams: &Upstreams,
-    engine: &Engine,
-    config: Option<&Path>,
-) {
+pub(crate) struct Banner<'a> {
+    pub(crate) proxy: &'a SocketAddr,
+    pub(crate) panel: &'a SocketAddr,
+    pub(crate) upstreams: &'a Upstreams,
+    pub(crate) engine: &'a Engine,
+    pub(crate) config: Option<&'a Path>,
+    pub(crate) save: Option<&'a Path>,
+}
+
+pub(crate) fn banner(b: &Banner<'_>) {
     let mut out = String::new();
     let _ = writeln!(out, "vulna {}", env!("CARGO_PKG_VERSION"));
-    let _ = writeln!(out, "  proxy     http://{}", display_addr(listen));
-    for upstream in upstreams.iter() {
+    let _ = writeln!(out, "  proxy     http://{}", display_addr(b.proxy));
+    let _ = writeln!(out, "  panel     http://{}", display_addr(b.panel));
+    for upstream in b.upstreams.iter() {
         let _ = writeln!(
             out,
             "  upstream  {} -> {} ({})",
@@ -34,21 +39,32 @@ pub(crate) fn banner(
             upstream.name()
         );
     }
-    if let Some(path) = config {
+    if let Some(path) = b.config {
         let _ = writeln!(out, "  config    {}", path.display());
     }
-    let rules = engine.rules();
-    let state = if engine.is_armed() {
+    match b.save {
+        Some(path) => {
+            let _ = writeln!(out, "  saving    rule edits to {}", path.display());
+        }
+        None => {
+            let _ = writeln!(out, "  saving    off, rule edits stay in memory");
+        }
+    }
+    let state = if b.engine.is_armed() {
         "ARMED, rules apply"
     } else {
-        "SAFE, traffic untouched (pass --arm to apply rules)"
+        "SAFE, traffic untouched (arm in the panel or pass --arm)"
     };
-    let _ = writeln!(out, "  rules     {} loaded, {state}", rules.len());
+    let _ = writeln!(
+        out,
+        "  rules     {} loaded, {state}",
+        b.engine.rules().len()
+    );
     print!("{out}");
 }
 
 /// Shows `localhost` for loopback binds, since that is what users type.
-fn display_addr(addr: &SocketAddr) -> String {
+pub(crate) fn display_addr(addr: &SocketAddr) -> String {
     if addr.ip().is_loopback() {
         format!("localhost:{}", addr.port())
     } else {

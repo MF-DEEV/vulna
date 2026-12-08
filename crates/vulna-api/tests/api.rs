@@ -1,0 +1,436 @@
+use std::{path::PathBuf, sync::Arc, time::Duration};
+
+use axum::{
+    Router,
+    body::Body,
+    http::{Request, StatusCode},
+};
+use futures_util::StreamExt;
+use http_body_util::BodyExt;
+use serde_json::{Value, json};
+use tokio::net::TcpListener;
+use tokio_tungstenite::tungstenite::{self, Message, client::IntoClientRequest};
+use tokio_util::sync::CancellationToken;
+use tower::ServiceExt;
+use vulna_api::{AppState, ProxyInfo, ServerMessage, UpstreamInfo, router};
+use vulna_core::{Config, Engine, RequestEvent, RuleSet};
+
+struct Api {
+    state: AppState,
+    engine: Arc<Engine>,
+    app: Router,
+    config: Option<PathBuf>,
+    shutdown: CancellationToken,
+    _dir: TempDir,
+}
+
+struct TempDir(PathBuf);
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn temp_dir(name: &str) -> TempDir {
+    let dir = std::env::temp_dir().join(format!("vulna-api-{}-{name}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    TempDir(dir)
+}
+
+impl Api {
+    fn new(name: &str) -> Self {
+        let dir = temp_dir(name);
+        let config = dir.0.join("vulna.toml");
+        std::fs::write(
+            &config,
+            "# my rules\n[[upstream]]\nname = \"api\"\nurl = \"http://localhost:3000\"\n",
+        )
+        .unwrap();
+        Self::with_path(dir, Some(config))
+    }
+
+    fn with_path(dir: TempDir, config: Option<PathBuf>) -> Self {
+        let engine = Arc::new(Engine::new(RuleSet::default(), Some(1)));
+        let shutdown = CancellationToken::new();
+        let state = AppState::new(
+            Arc::clone(&engine),
+            ProxyInfo {
+                proxy_url: "http://localhost:8080".into(),
+                upstreams: vec![UpstreamInfo {
+                    name: "api".into(),
+                    url: "http://localhost:3000".into(),
+                    prefix: "/".into(),
+                }],
+            },
+            config.clone(),
+            100,
+            shutdown.clone(),
+        );
+        Self {
+            app: router(state.clone()),
+            state,
+            engine,
+            config,
+            shutdown,
+            _dir: dir,
+        }
+    }
+
+    async fn call(&self, method: &str, uri: &str, body: Option<Value>) -> (StatusCode, Value) {
+        let mut req = Request::builder()
+            .method(method)
+            .uri(uri)
+            .header("host", "localhost:8090");
+        let body = match body {
+            Some(json) => {
+                req = req.header("content-type", "application/json");
+                Body::from(json.to_string())
+            }
+            None => Body::empty(),
+        };
+        let res = self
+            .app
+            .clone()
+            .oneshot(req.body(body).unwrap())
+            .await
+            .unwrap();
+        let status = res.status();
+        let bytes = res.into_body().collect().await.unwrap().to_bytes();
+        let json = if bytes.is_empty() {
+            Value::Null
+        } else {
+            serde_json::from_slice(&bytes).unwrap()
+        };
+        (status, json)
+    }
+
+    fn saved(&self) -> Config {
+        Config::load(self.config.as_ref().unwrap()).unwrap()
+    }
+}
+
+fn latency(id: &str, delay_ms: u64) -> Value {
+    json!({ "id": id, "module": "latency", "path": "/api/**", "delay_ms": delay_ms, "jitter_ms": 0 })
+}
+
+fn event(id: u64) -> RequestEvent {
+    RequestEvent {
+        id,
+        started_at_ms: 1,
+        method: "GET".into(),
+        path: "/x".into(),
+        upstream: Some("api".into()),
+        upstream_status: Some(200),
+        status: Some(200),
+        upstream_ms: 1.0,
+        injected_ms: 0.0,
+        total_ms: 1.0,
+        applied: vec![],
+        error: None,
+        upgrade: false,
+    }
+}
+
+#[tokio::test]
+async fn reports_status_and_toggles_arm() {
+    let api = Api::new("status");
+    let (status, body) = api.call("GET", "/api/status", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["armed"], false);
+    assert_eq!(body["proxy_url"], "http://localhost:8080");
+    assert_eq!(body["upstreams"][0]["name"], "api");
+    assert!(
+        body["config_path"]
+            .as_str()
+            .unwrap()
+            .ends_with("vulna.toml")
+    );
+
+    let (status, body) = api
+        .call("PUT", "/api/arm", Some(json!({ "armed": true })))
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["armed"], true);
+    assert!(api.engine.is_armed());
+
+    let (status, body) = api
+        .call("PUT", "/api/arm", Some(json!({ "armed": "yes" })))
+        .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(body["error"].is_string());
+}
+
+#[tokio::test]
+async fn rule_crud_is_saved_and_applied() {
+    let api = Api::new("crud");
+
+    let (status, body) = api
+        .call("POST", "/api/rules", Some(latency("slow", 500)))
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    assert_eq!(body["id"], "slow");
+    assert_eq!(body["enabled"], true);
+    assert_eq!(body["probability"], 100.0);
+    assert_eq!(api.engine.rules().len(), 1);
+    let saved = api.saved();
+    assert_eq!(saved.rules.len(), 1);
+    assert_eq!(saved.upstreams.len(), 1, "other sections must survive");
+    let text = std::fs::read_to_string(api.config.as_ref().unwrap()).unwrap();
+    assert!(text.starts_with("# my rules"), "{text}");
+
+    let (status, body) = api
+        .call("POST", "/api/rules", Some(latency("slow", 1)))
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(body["error"], "rule `slow` already exists");
+
+    let error_rule = json!({ "id": "boom", "module": "error", "status": 503, "probability": 30, "method": "POST" });
+    assert_eq!(
+        api.call("POST", "/api/rules", Some(error_rule)).await.0,
+        StatusCode::CREATED
+    );
+
+    let (status, body) = api.call("GET", "/api/rules", None).await;
+    assert_eq!(status, StatusCode::OK);
+    let ids: Vec<&str> = body
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, ["slow", "boom"]);
+
+    let (status, body) = api
+        .call("PUT", "/api/rules/slow", Some(latency("slower", 900)))
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["delay_ms"], 900);
+    assert_eq!(
+        api.call("GET", "/api/rules/slow", None).await.0,
+        StatusCode::NOT_FOUND
+    );
+    let (_, body) = api.call("GET", "/api/rules/slower", None).await;
+    assert_eq!(body["delay_ms"], 900);
+    assert_eq!(
+        api.saved().rules[0].id,
+        "slower",
+        "rename keeps the position"
+    );
+
+    let (status, _) = api
+        .call("PUT", "/api/rules/slower", Some(latency("boom", 1)))
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+
+    assert_eq!(
+        api.call("DELETE", "/api/rules/slower", None).await.0,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        api.call("DELETE", "/api/rules/slower", None).await.0,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(api.engine.rules().len(), 1);
+    assert_eq!(api.saved().rules.len(), 1);
+}
+
+#[tokio::test]
+async fn invalid_rules_change_nothing() {
+    let api = Api::new("invalid");
+    let cases = [
+        json!({ "id": "a", "module": "error", "status": 500, "probability": 150 }),
+        json!({ "id": "a", "module": "error", "status": 200 }),
+        json!({ "id": "a", "module": "error", "status": 500, "probabilty": 5 }),
+        json!({ "id": "a", "module": "latency", "delay_ms": 5, "status": 500 }),
+        json!({ "id": "a", "module": "latency", "delay_ms": 5, "path": "api" }),
+        json!({ "id": "a", "module": "teleport" }),
+    ];
+    for case in cases {
+        let (status, body) = api.call("POST", "/api/rules", Some(case.clone())).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{case} -> {body}");
+        assert!(body["error"].is_string(), "{body}");
+    }
+    assert!(api.engine.rules().is_empty());
+    assert_eq!(api.saved().rules, Vec::new());
+
+    let (status, _) = api.call("POST", "/api/rules", None).await;
+    assert!(status.is_client_error());
+}
+
+#[tokio::test]
+async fn failed_save_leaves_the_running_rules_alone() {
+    let dir = temp_dir("readonly");
+    let unwritable = dir.0.join("missing-dir").join("vulna.toml");
+    let api = Api::with_path(dir, Some(unwritable));
+    let (status, body) = api
+        .call("POST", "/api/rules", Some(latency("slow", 5)))
+        .await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(
+        body["error"]
+            .as_str()
+            .unwrap()
+            .starts_with("failed to save rules")
+    );
+    assert!(api.engine.rules().is_empty());
+}
+
+#[tokio::test]
+async fn in_memory_mode_skips_the_file() {
+    let api = Api::with_path(temp_dir("memory"), None);
+    let (status, body) = api.call("GET", "/api/status", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body["config_path"].is_null());
+    assert_eq!(
+        api.call("POST", "/api/rules", Some(latency("slow", 5)))
+            .await
+            .0,
+        StatusCode::CREATED
+    );
+    assert_eq!(api.engine.rules().len(), 1);
+}
+
+#[tokio::test]
+async fn lists_recent_events() {
+    let api = Api::new("events");
+    let sink = api.state.event_sink();
+    for id in 1..=5 {
+        sink.record(event(id));
+    }
+    let (status, body) = api.call("GET", "/api/events?limit=2", None).await;
+    assert_eq!(status, StatusCode::OK);
+    let ids: Vec<u64> = body
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["id"].as_u64().unwrap())
+        .collect();
+    assert_eq!(ids, [4, 5]);
+    let (status, _) = api.call("GET", "/api/events?limit=x", None).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn rejects_foreign_hosts_and_origins() {
+    let api = Api::new("guard");
+    let send = |host: &'static str, origin: Option<&'static str>| {
+        let mut req = Request::get("/api/status").header("host", host);
+        if let Some(origin) = origin {
+            req = req.header("origin", origin);
+        }
+        api.app.clone().oneshot(req.body(Body::empty()).unwrap())
+    };
+    assert_eq!(
+        send("rebind.evil.example:8090", None)
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        send("localhost:8090", Some("https://evil.example"))
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        send("localhost:8090", Some("http://localhost:8090"))
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::OK
+    );
+    assert_eq!(
+        api.call("GET", "/api/nope", None).await.0,
+        StatusCode::NOT_FOUND
+    );
+}
+
+async fn next_message(
+    socket: &mut tokio_tungstenite::WebSocketStream<
+        tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+    >,
+) -> ServerMessage {
+    let message = tokio::time::timeout(Duration::from_secs(2), socket.next())
+        .await
+        .expect("message within 2s")
+        .unwrap()
+        .unwrap();
+    serde_json::from_str(message.to_text().unwrap()).unwrap()
+}
+
+#[tokio::test]
+async fn websocket_streams_snapshot_events_and_changes() {
+    let api = Api::new("ws");
+    let sink = api.state.event_sink();
+    sink.record(event(1));
+    api.call("POST", "/api/rules", Some(latency("slow", 5)))
+        .await;
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let shutdown = api.shutdown.clone();
+    let server = tokio::spawn(vulna_api::serve(
+        listener,
+        api.app.clone(),
+        shutdown.clone().cancelled_owned(),
+    ));
+
+    let (mut socket, _) = tokio_tungstenite::connect_async(format!("ws://{addr}/api/ws"))
+        .await
+        .unwrap();
+    match next_message(&mut socket).await {
+        ServerMessage::Hello {
+            status,
+            rules,
+            events,
+        } => {
+            assert!(!status.armed);
+            assert_eq!(rules.len(), 1);
+            assert_eq!(events.len(), 1);
+        }
+        other => panic!("expected hello, got {other:?}"),
+    }
+
+    sink.record(event(2));
+    assert!(matches!(
+        next_message(&mut socket).await,
+        ServerMessage::Event { event } if event.id == 2
+    ));
+
+    api.call("PUT", "/api/arm", Some(json!({ "armed": true })))
+        .await;
+    assert!(matches!(
+        next_message(&mut socket).await,
+        ServerMessage::Armed { armed: true }
+    ));
+
+    api.call("DELETE", "/api/rules/slow", None).await;
+    assert!(matches!(
+        next_message(&mut socket).await,
+        ServerMessage::Rules { rules } if rules.is_empty()
+    ));
+
+    let mut foreign = format!("ws://{addr}/api/ws").into_client_request().unwrap();
+    foreign
+        .headers_mut()
+        .insert("origin", "https://evil.example".parse().unwrap());
+    match tokio_tungstenite::connect_async(foreign).await {
+        Err(tungstenite::Error::Http(res)) => assert_eq!(res.status(), StatusCode::FORBIDDEN),
+        other => panic!("foreign origin was let in: {other:?}"),
+    }
+
+    shutdown.cancel();
+    let closed = tokio::time::timeout(Duration::from_secs(2), socket.next())
+        .await
+        .expect("socket closes on shutdown");
+    assert!(matches!(closed, Some(Ok(Message::Close(_))) | None));
+    tokio::time::timeout(Duration::from_secs(2), server)
+        .await
+        .expect("server stops")
+        .unwrap()
+        .unwrap();
+}

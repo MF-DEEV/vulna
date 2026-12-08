@@ -30,10 +30,19 @@ pub(crate) struct Cli {
     #[arg(short, long, value_name = "PORT", env = "VULNA_PORT")]
     pub(crate) port: Option<u16>,
 
-    /// Address the proxy binds to [default: 127.0.0.1, or the address in vulna.toml].
-    /// Use 0.0.0.0 to reach it from another device on the network.
+    /// Address the proxy and the panel bind to [default: 127.0.0.1, or the
+    /// addresses in vulna.toml]. Use 0.0.0.0 to reach them from another device.
     #[arg(long, value_name = "IP", env = "VULNA_HOST")]
     pub(crate) host: Option<IpAddr>,
+
+    /// Panel and control API port [default: 8090, or the port in vulna.toml].
+    #[arg(long, value_name = "PORT", env = "VULNA_PANEL_PORT")]
+    pub(crate) panel_port: Option<u16>,
+
+    /// Keep rule edits made in the panel in memory instead of saving them to
+    /// vulna.toml.
+    #[arg(long)]
+    pub(crate) no_save: bool,
 
     /// Seed for rule probabilities, for reproducible runs.
     #[arg(long, value_name = "N", env = "VULNA_SEED")]
@@ -57,6 +66,18 @@ impl Cli {
                 .is_file()
                 .then_some(Path::new(DEFAULT_CONFIG)),
         }
+    }
+
+    /// Where rule edits are saved: the loaded config file, or `./vulna.toml`, which
+    /// is created on the first edit. `None` with `--no-save`.
+    pub(crate) fn save_path(&self) -> Option<PathBuf> {
+        if self.no_save {
+            return None;
+        }
+        Some(
+            self.config_source()
+                .map_or_else(|| PathBuf::from(DEFAULT_CONFIG), Path::to_path_buf),
+        )
     }
 
     /// Loads the config file (if any) and applies command-line overrides.
@@ -99,9 +120,13 @@ impl Cli {
         }
         if let Some(host) = self.host {
             config.proxy.listen.set_ip(host);
+            config.panel.listen.set_ip(host);
         }
         if let Some(port) = self.port {
             config.proxy.listen.set_port(port);
+        }
+        if let Some(port) = self.panel_port {
+            config.panel.listen.set_port(port);
         }
         if self.seed.is_some() {
             config.seed = self.seed;
@@ -120,6 +145,15 @@ mod tests {
 
     fn parse(args: &[&str]) -> Cli {
         Cli::try_parse_from(std::iter::once("vulna").chain(args.iter().copied())).unwrap()
+    }
+
+    #[test]
+    fn save_path_defaults_to_vulna_toml() {
+        assert_eq!(
+            parse(&["-c", "team.toml"]).save_path(),
+            Some(PathBuf::from("team.toml"))
+        );
+        assert_eq!(parse(&["-c", "team.toml", "--no-save"]).save_path(), None);
     }
 
     #[test]
@@ -185,5 +219,6 @@ prefix = "/auth"
         assert_eq!(config.upstreams[0].url, "http://new");
         assert_eq!(config.upstreams[1].url, "http://auth");
         assert_eq!(config.proxy.listen, "0.0.0.0:8080".parse().unwrap());
+        assert_eq!(config.panel.listen, "0.0.0.0:8090".parse().unwrap());
     }
 }

@@ -5,10 +5,12 @@ use std::{fmt, sync::Arc, time::Duration};
 use globset::{GlobBuilder, GlobMatcher};
 use http::{HeaderMap, HeaderName, HeaderValue, Method, Request, StatusCode};
 use serde::{Deserialize, Serialize};
+use ts_rs::TS;
 
 /// A probability expressed in percent, `0.0..=100.0`.
-#[derive(Clone, Copy, Debug, PartialEq, PartialOrd, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, PartialOrd, Serialize, Deserialize, TS)]
 #[serde(try_from = "f64", into = "f64")]
+#[ts(export)]
 pub struct Percent(f64);
 
 impl Percent {
@@ -56,17 +58,20 @@ impl From<Percent> for f64 {
 }
 
 /// Matches a request header by name and, optionally, by exact value.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(deny_unknown_fields)]
+#[ts(export)]
 pub struct HeaderMatch {
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
     pub value: Option<String>,
 }
 
 /// What a rule does once it fires.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(tag = "module", rename_all = "snake_case")]
+#[ts(export)]
 pub enum Module {
     /// Holds the response for `delay_ms ± jitter_ms` before passing it on.
     Latency {
@@ -78,6 +83,7 @@ pub enum Module {
     Error {
         status: u16,
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
         body: Option<String>,
     },
 }
@@ -92,8 +98,9 @@ impl Module {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
+#[ts(export)]
 pub enum ModuleKind {
     Latency,
     Error,
@@ -120,20 +127,23 @@ impl fmt::Display for ModuleKind {
 /// Module parameters sit next to the common fields (`module = "latency"`,
 /// `delay_ms = 1200`). Deserialization goes through [`RawRule`] so that unknown or
 /// misplaced keys are rejected, which `#[serde(flatten)]` alone cannot do.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[serde(try_from = "RawRule")]
+#[ts(export)]
 pub struct RuleConfig {
     pub id: String,
     #[serde(default = "enabled_by_default")]
     pub enabled: bool,
     /// HTTP method to match; any method when absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
     pub method: Option<String>,
     /// Glob over the request path (query excluded). `*` stays within one segment,
     /// `**` crosses segments.
     #[serde(default = "match_all_paths")]
     pub path: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
     pub header: Option<HeaderMatch>,
     #[serde(default)]
     pub probability: Percent,

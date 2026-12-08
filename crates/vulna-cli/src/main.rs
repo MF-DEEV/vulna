@@ -1,13 +1,15 @@
 mod cli;
 mod log;
 
-use std::sync::Arc;
+use std::{net::SocketAddr, sync::Arc};
 
 use anyhow::Context as _;
 use clap::Parser as _;
 use tokio::net::TcpListener;
+use tokio_util::sync::CancellationToken;
 use tracing_subscriber::EnvFilter;
-use vulna_core::{Engine, EventSink};
+use vulna_api::{AppState, DEFAULT_EVENT_CAPACITY, ProxyInfo, UpstreamInfo};
+use vulna_core::{Engine, EventSink, Tee};
 use vulna_proxy::{Proxy, Upstreams};
 
 use crate::cli::Cli;
@@ -29,6 +31,14 @@ fn main() -> anyhow::Result<()> {
         .block_on(run(cli))
 }
 
+async fn bind(addr: SocketAddr, what: &str) -> anyhow::Result<(TcpListener, SocketAddr)> {
+    let listener = TcpListener::bind(addr)
+        .await
+        .with_context(|| format!("failed to bind the {what} to {addr}"))?;
+    let local = listener.local_addr()?;
+    Ok((listener, local))
+}
+
 async fn run(cli: Cli) -> anyhow::Result<()> {
     let config = cli.resolve_config()?;
     let rules = config.rule_set()?;
@@ -43,20 +53,66 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
     engine.set_armed(config.armed);
     let proxy = Proxy::new(Arc::clone(&engine), upstreams);
 
-    let listen = config.proxy.listen;
-    let listener = TcpListener::bind(listen)
-        .await
-        .with_context(|| format!("failed to bind the proxy to {listen}"))?;
-    let listen = listener.local_addr()?;
+    let (proxy_listener, proxy_addr) = bind(config.proxy.listen, "proxy").await?;
+    let (panel_listener, panel_addr) = bind(config.panel.listen, "panel").await?;
 
-    log::banner(&listen, proxy.upstreams(), &engine, cli.config_source());
+    let shutdown = CancellationToken::new();
+    let state = AppState::new(
+        Arc::clone(&engine),
+        ProxyInfo {
+            proxy_url: format!("http://{}", log::display_addr(&proxy_addr)),
+            upstreams: proxy
+                .upstreams()
+                .iter()
+                .map(|u| UpstreamInfo {
+                    name: u.name().to_string(),
+                    url: u.url(),
+                    prefix: u.prefix().to_owned(),
+                })
+                .collect(),
+        },
+        cli.save_path(),
+        DEFAULT_EVENT_CAPACITY,
+        shutdown.clone(),
+    );
 
-    let sink: Arc<dyn EventSink> = if cli.quiet {
-        Arc::new(vulna_core::event::NoopSink)
-    } else {
-        Arc::new(log::TerminalLog::spawn())
+    log::banner(&log::Banner {
+        proxy: &proxy_addr,
+        panel: &panel_addr,
+        upstreams: proxy.upstreams(),
+        engine: &engine,
+        config: cli.config_source(),
+        save: cli.save_path().as_deref(),
+    });
+
+    let mut sinks: Vec<Arc<dyn EventSink>> = vec![state.event_sink()];
+    if !cli.quiet {
+        sinks.push(Arc::new(log::TerminalLog::spawn()));
+    }
+    let sink: Arc<dyn EventSink> = Arc::new(Tee(sinks));
+
+    let panel = tokio::spawn(vulna_api::serve(
+        panel_listener,
+        vulna_api::router(state),
+        shutdown.clone().cancelled_owned(),
+    ));
+    let signal = {
+        let shutdown = shutdown.clone();
+        tokio::spawn(async move {
+            shutdown_signal().await;
+            shutdown.cancel();
+        })
     };
-    proxy.serve(listener, sink, shutdown_signal()).await?;
+
+    let proxy_result = proxy
+        .serve(proxy_listener, sink, shutdown.clone().cancelled_owned())
+        .await;
+    // The proxy only returns early on an error; make sure the panel stops too.
+    shutdown.cancel();
+    signal.abort();
+    let panel_result = panel.await.context("panel task failed")?;
+    proxy_result.context("proxy failed")?;
+    panel_result.context("panel failed")?;
     eprintln!("vulna: stopped");
     Ok(())
 }

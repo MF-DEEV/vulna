@@ -3,6 +3,7 @@
 use std::{sync::Arc, time::Duration};
 
 use serde::{Deserialize, Serialize};
+use ts_rs::TS;
 
 use crate::rule::ModuleKind;
 
@@ -18,7 +19,8 @@ pub struct UpstreamOutcome {
     pub error: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
 pub struct AppliedModule {
     pub rule_id: String,
     pub module: ModuleKind,
@@ -27,7 +29,8 @@ pub struct AppliedModule {
 }
 
 /// One proxied request, recorded once response headers are sent to the client.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
 pub struct RequestEvent {
     pub id: u64,
     /// Unix timestamp in milliseconds.
@@ -67,6 +70,26 @@ where
 {
     fn record(&self, event: RequestEvent) {
         self(event);
+    }
+}
+
+/// Sends every event to several sinks, in order.
+pub struct Tee(pub Vec<std::sync::Arc<dyn EventSink>>);
+
+impl std::fmt::Debug for Tee {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("Tee").field(&self.0.len()).finish()
+    }
+}
+
+impl EventSink for Tee {
+    fn record(&self, event: RequestEvent) {
+        if let Some((last, rest)) = self.0.split_last() {
+            for sink in rest {
+                sink.record(event.clone());
+            }
+            last.record(event);
+        }
     }
 }
 

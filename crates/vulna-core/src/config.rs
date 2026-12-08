@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use crate::rule::{RuleConfig, RuleError, RuleSet};
 
 pub const DEFAULT_PROXY_PORT: u16 = 8080;
+pub const DEFAULT_PANEL_PORT: u16 = 8090;
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -22,6 +23,8 @@ pub struct Config {
     pub seed: Option<u64>,
     #[serde(default)]
     pub proxy: ProxyConfig,
+    #[serde(default)]
+    pub panel: PanelConfig,
     #[serde(default, rename = "upstream", skip_serializing_if = "Vec::is_empty")]
     pub upstreams: Vec<UpstreamConfig>,
     #[serde(default, rename = "rule", skip_serializing_if = "Vec::is_empty")]
@@ -45,6 +48,26 @@ impl Default for ProxyConfig {
 
 fn default_proxy_listen() -> SocketAddr {
     (Ipv4Addr::LOCALHOST, DEFAULT_PROXY_PORT).into()
+}
+
+/// Where the panel and the control API listen.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PanelConfig {
+    #[serde(default = "default_panel_listen")]
+    pub listen: SocketAddr,
+}
+
+impl Default for PanelConfig {
+    fn default() -> Self {
+        Self {
+            listen: default_panel_listen(),
+        }
+    }
+}
+
+fn default_panel_listen() -> SocketAddr {
+    (Ipv4Addr::LOCALHOST, DEFAULT_PANEL_PORT).into()
 }
 
 /// A server the proxy forwards to. Requests are routed by the longest matching
@@ -126,6 +149,9 @@ seed = 42
 [proxy]
 listen = "0.0.0.0:9000"
 
+[panel]
+listen = "127.0.0.1:9001"
+
 [[upstream]]
 name = "api"
 url = "http://localhost:3000"
@@ -159,6 +185,7 @@ header = { name = "x-beta", value = "1" }
         assert!(config.armed);
         assert_eq!(config.seed, Some(42));
         assert_eq!(config.proxy.listen, "0.0.0.0:9000".parse().unwrap());
+        assert_eq!(config.panel.listen, "127.0.0.1:9001".parse().unwrap());
         assert_eq!(config.upstreams.len(), 2);
         assert_eq!(config.upstreams[0].prefix, "/");
         assert!(!config.upstreams[0].strip_prefix);
@@ -205,6 +232,7 @@ header = { name = "x-beta", value = "1" }
         let config = Config::from_toml("").unwrap();
         assert_eq!(config, Config::default());
         assert_eq!(config.proxy.listen.port(), DEFAULT_PROXY_PORT);
+        assert_eq!(config.panel.listen.port(), DEFAULT_PANEL_PORT);
     }
 
     #[test]

@@ -20,6 +20,7 @@ thiserror.workspace = true
 tokio = { workspace = true, features = ["time"] }
 toml.workspace = true
 tower.workspace = true
+ts-rs.workspace = true
 
 [dev-dependencies]
 proptest.workspace = true

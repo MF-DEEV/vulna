@@ -1,0 +1,66 @@
+//! Wire types of the control API, exported to TypeScript for the panel.
+
+use serde::{Deserialize, Serialize};
+use ts_rs::TS;
+use vulna_core::{RequestEvent, RuleConfig};
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct UpstreamInfo {
+    pub name: String,
+    pub url: String,
+    pub prefix: String,
+}
+
+/// Everything the panel shows in its top bar.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct Status {
+    pub version: String,
+    pub armed: bool,
+    pub proxy_url: String,
+    pub upstreams: Vec<UpstreamInfo>,
+    /// File that rule changes are written to; `null` when saving is off.
+    pub config_path: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+#[ts(export)]
+pub struct ArmRequest {
+    pub armed: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct ApiErrorBody {
+    pub error: String,
+}
+
+/// Messages pushed over `GET /api/ws`.
+///
+/// `hello` comes first and carries a snapshot. Events recorded while the snapshot
+/// was taken may arrive again as `event` messages; deduplicate by `id`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(tag = "type", rename_all = "snake_case")]
+#[ts(export)]
+pub enum ServerMessage {
+    Hello {
+        status: Status,
+        rules: Vec<RuleConfig>,
+        events: Vec<RequestEvent>,
+    },
+    Event {
+        event: RequestEvent,
+    },
+    Armed {
+        armed: bool,
+    },
+    Rules {
+        rules: Vec<RuleConfig>,
+    },
+    /// The client fell behind and `skipped` messages were dropped.
+    Lagged {
+        skipped: u64,
+    },
+}
