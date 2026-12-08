@@ -100,15 +100,39 @@ export function bodyLines(body: CapturedBody): string[] {
     return lines;
   }
   if (body.text === "") return [];
-  // Numbers JavaScript can't hold exactly would change in the round trip.
-  if (!body.partial && !/\d{16,}/.test(body.text)) {
+  if (!body.partial) {
     try {
-      return JSON.stringify(JSON.parse(body.text), null, 2).split("\n");
+      const parsed: unknown = JSON.parse(body.text);
+      // Re-indent only when nothing changes on the way through JavaScript:
+      // big integers, `1.0`, `1e400` or duplicate keys would.
+      if (JSON.stringify(parsed) === stripJsonWhitespace(body.text)) {
+        return JSON.stringify(parsed, null, 2).split("\n");
+      }
     } catch {
       // Not JSON; shown as sent.
     }
   }
   return body.text.split(/\r?\n/);
+}
+
+/** JSON text without the whitespace between tokens. */
+function stripJsonWhitespace(text: string): string {
+  let out = "";
+  let inString = false;
+  for (let i = 0; i < text.length; i++) {
+    const c = text.charAt(i);
+    if (inString) {
+      out += c;
+      if (c === "\\") out += text.charAt(++i);
+      else if (c === '"') inString = false;
+    } else if (c === '"') {
+      inString = true;
+      out += c;
+    } else if (!/\s/.test(c)) {
+      out += c;
+    }
+  }
+  return out;
 }
 
 /** Index of the first changed line on either side, or `null`. */
@@ -126,7 +150,7 @@ export function formatBytes(bytes: number): string {
   return Number.isInteger(value) ? `${String(value)} ${unit}` : `${value.toFixed(1)} ${unit}`;
 }
 
-/** `1.2 KB, gzip`, `64 KB of 210.0 KB kept`, ... for the line above a body. */
+/** `1.2 KiB, gzip, decoded`, `210 KiB, first 64 KiB kept`, ... for the line above a body. */
 export function describeBody(body: CapturedBody): string {
   const parts = [formatBytes(body.size)];
   if (body.encoding) parts.push(body.decoded ? `${body.encoding}, decoded` : body.encoding);

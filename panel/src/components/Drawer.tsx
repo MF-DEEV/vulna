@@ -82,6 +82,8 @@ export function Drawer(props: {
   online: boolean;
   /** Switches body capture; resolves to an error message, or `null`. */
   onCapture: (enabled: boolean) => Promise<string | null>;
+  /** The server run the event belongs to. */
+  runId: number | null;
 }) {
   return (
     <aside class="drawer" id="details" tabIndex={-1} aria-label="Request details">
@@ -161,6 +163,7 @@ export function Drawer(props: {
               capture={props.capture}
               online={props.online}
               onCapture={props.onCapture}
+              runId={props.runId}
             />
           </>
         )}

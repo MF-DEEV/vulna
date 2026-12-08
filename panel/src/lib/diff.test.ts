@@ -85,6 +85,20 @@ describe("bodyLines", () => {
     expect(diffLines(a, b).changed).toBe(2);
   });
 
+  test("JSON that would change in a JavaScript round trip is left as sent", () => {
+    for (const text of ['{"a":1.0}', '{"a":1e400}', '{"a":1,"a":2}', '{"s":"\\u00e9"}']) {
+      expect(bodyLines(body({ text }))).toEqual([text]);
+    }
+    expect(bodyLines(body({ text: '{ "a" : [1, "x y"] }' }))).toEqual([
+      "{",
+      '  "a": [',
+      "    1,",
+      '    "x y"',
+      "  ]",
+      "}",
+    ]);
+  });
+
   test("JSON with numbers too big for JavaScript is left as sent", () => {
     const text = '{"id":12345678901234567890}';
     expect(bodyLines(body({ text }))).toEqual([text]);

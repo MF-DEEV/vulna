@@ -601,13 +601,15 @@ async fn serves_captured_bodies_by_seq() {
     assert_eq!(events[1]["body"]["state"], "complete");
     assert_eq!(events[1]["body"]["bytes"], 14);
 
-    let id = events[1]["id"].as_u64().unwrap();
-    let (status, _) = api
-        .call("GET", &format!("/api/events/2/body?id={}", id + 1), None)
+    let (_, status_body) = api.call("GET", "/api/status", None).await;
+    let run = status_body["run_id"].as_u64().unwrap();
+    let (status, body) = api
+        .call("GET", &format!("/api/events/2/body?run={}", run + 1), None)
         .await;
-    assert_eq!(status, StatusCode::NOT_FOUND, "the id must match the seq");
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert!(body["error"].as_str().unwrap().contains("earlier run"));
     let (status, exchange) = api
-        .call("GET", &format!("/api/events/2/body?id={id}"), None)
+        .call("GET", &format!("/api/events/2/body?run={run}"), None)
         .await;
     assert_eq!(status, StatusCode::OK, "{exchange}");
     assert_eq!(exchange["request"]["body"]["text"], "ping");
@@ -652,11 +654,11 @@ async fn old_captures_are_let_go_to_stay_within_the_budget() {
     }
     assert!(engine.capture_usage().bytes() <= 102);
     assert_eq!(
-        log.exchange(1, None).unwrap_err(),
+        log.exchange(1).unwrap_err(),
         vulna_api::MissingExchange::Evicted
     );
     for seq in 2..=4 {
-        assert!(log.exchange(seq, None).is_ok(), "{seq}");
+        assert!(log.exchange(seq).is_ok(), "{seq}");
     }
     drop(log);
     drop(sink);
@@ -684,14 +686,11 @@ async fn captures_still_streaming_are_not_let_go() {
     through_pipeline(&engine, &sink, "/one").await;
     // Over budget now: the finished capture goes, the streaming one stays.
     through_pipeline(&engine, &sink, "/abc").await;
-    assert!(
-        log.exchange(1, None).is_ok(),
-        "an in-flight capture was let go"
-    );
+    assert!(log.exchange(1).is_ok(), "an in-flight capture was let go");
     assert_eq!(
-        log.exchange(2, None).unwrap_err(),
+        log.exchange(2).unwrap_err(),
         vulna_api::MissingExchange::Evicted
     );
-    assert!(log.exchange(3, None).is_ok());
+    assert!(log.exchange(3).is_ok());
     drop(held);
 }

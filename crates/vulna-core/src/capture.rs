@@ -299,11 +299,15 @@ fn render(part: &Part, limit: usize) -> CapturedMessage {
     }
 }
 
-/// The bytes as text if they are UTF-8 without NUL bytes (which would bloat
-/// JSON sixfold). A body with an `open_end` may stop in the middle of a
-/// character, which is dropped.
+/// The bytes as text if they are UTF-8 and mostly printable: JSON spells every
+/// control character as `\u00XX`, six times its size. A body with an
+/// `open_end` may stop in the middle of a character, which is dropped.
 fn as_text(bytes: &[u8], open_end: bool) -> Option<&str> {
-    if bytes.contains(&0) {
+    let controls = bytes
+        .iter()
+        .filter(|&&b| (b < 0x20 && !matches!(b, b'\t' | b'\n' | b'\r')) || b == 0x7f)
+        .count();
+    if controls * 100 > bytes.len() {
         return None;
     }
     match std::str::from_utf8(bytes) {
@@ -520,12 +524,26 @@ mod tests {
         let json = serde_json::to_string(&ex.snapshot()).unwrap();
         assert!(json.len() < 16 << 20, "{} B of JSON", json.len());
 
+        let ones = exchange(MAX_BODY_BYTES, &usage);
+        ones.respond(Side::Upstream, 200, &headers);
+        let mut ones_gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::best());
+        ones_gz.write_all(&vec![1u8; 100 << 20]).unwrap();
+        ones.append(Side::Upstream, &ones_gz.finish().unwrap());
+        ones.end(Side::Upstream, BodyState::Complete, None);
+        let json = serde_json::to_string(&ones.snapshot()).unwrap();
+        assert!(json.len() < 16 << 20, "{} B of JSON", json.len());
+
         let small = exchange(64 * 1024, &usage);
         small.respond(Side::Upstream, 200, &headers);
         small.append(Side::Upstream, &gz);
         let body = small.snapshot().upstream.unwrap().body;
         assert!(body.partial);
         assert_eq!(body.text, None, "NUL bytes are shown as binary");
+        assert_eq!(as_text(b"a\tb\r\nc", false), Some("a\tb\r\nc"));
+        assert_eq!(
+            as_text(b"\x1b[1mbold\x1b[0m and a long tail of plain text", false),
+            None
+        );
     }
 
     #[test]

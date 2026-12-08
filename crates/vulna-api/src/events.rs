@@ -115,15 +115,12 @@ impl EventLog {
             .collect()
     }
 
-    /// The captured headers and bodies of request `seq`. With an `id`, the
-    /// request must also carry that id, which guards against a `seq` from an
-    /// earlier run of the process.
-    pub fn exchange(&self, seq: u64, id: Option<u64>) -> Result<Arc<Exchange>, MissingExchange> {
+    /// The captured headers and bodies of request `seq`.
+    pub fn exchange(&self, seq: u64) -> Result<Arc<Exchange>, MissingExchange> {
         let inner = self.lock();
         let entry = inner
             .index_of(seq)
             .and_then(|i| inner.entries.get(i))
-            .filter(|e| id.is_none_or(|id| e.event.id == id))
             .ok_or(MissingExchange::UnknownRequest)?;
         match &entry.exchange {
             Some(exchange) => Ok(Arc::clone(exchange)),

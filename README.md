@@ -91,9 +91,9 @@ The control API runs next to the proxy, on `http://localhost:8090/api` by defaul
 | GET, POST, PUT | `/api/rules` | list rules, add one (same fields as `[[rule]]`, as JSON), replace the whole list to reorder |
 | GET, PUT, DELETE | `/api/rules/{id}` | read, replace (the body may rename it), delete |
 | GET | `/api/events?limit=N&after=SEQ` | the newest requests, oldest first; with `after`, the next page after that `seq` (every event carries one) |
-| GET | `/api/events/{seq}/body?id=ID` | captured headers and bodies of one request, decoded for display; 404 when there are none. `id` is optional and, when given, must match the request at `seq` |
+| GET | `/api/events/{seq}/body?run=RUN_ID` | captured headers and bodies of one request, decoded for display; 404 when there are none. `run` is optional: pass the `run_id` from `/api/status` to get a 404 instead of another request's bodies after Vulna restarted |
 | PUT | `/api/capture` | `{"enabled": true}` or `false` |
-| GET | `/api/ws` | WebSocket feed: a `hello` snapshot, then `event`, `body` (a response body ended), `rules`, `armed` and `capture` messages; a client that falls behind gets `lagged` followed by a fresh `hello` |
+| GET | `/api/ws` | WebSocket feed: a `hello` snapshot, then `event`, `body` (the body of a captured request ended, or a body broke off), `rules`, `armed` and `capture` messages; a client that falls behind gets `lagged` followed by a fresh `hello` |
 
 ```
 curl -X PUT localhost:8090/api/arm -H 'content-type: application/json' -d '{"armed":true}'

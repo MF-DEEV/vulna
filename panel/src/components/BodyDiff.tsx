@@ -174,7 +174,7 @@ function Compared(props: { exchange: CapturedExchange; onRefresh: () => void }) 
   );
 }
 
-/** `seq:id` out of a resource key, which also carries the body state. */
+/** `seq:run` out of a resource key, which also carries the body state. */
 const request = (key: string) => key.split(":").slice(0, 2).join(":");
 const okValue = (r: Result<CapturedExchange>) => (r.ok ? r.value : null);
 const errorMessage = (r: Result<CapturedExchange>) => (r.ok ? "" : r.message);
@@ -198,17 +198,18 @@ export function BodyDiff(props: {
   capture: CaptureSettings | null;
   online: boolean;
   onCapture: (enabled: boolean) => Promise<string | null>;
+  runId: number | null;
 }) {
   const [turning, setTurning] = createSignal(false);
   const [captureError, setCaptureError] = createSignal<string | null>(null);
   // Fetched again when the body ends, so a finished stream shows in full.
   const key = () =>
-    props.event.captured
-      ? `${String(props.event.seq)}:${String(props.event.id)}:${props.event.body?.state ?? "none"}`
+    props.event.captured && props.runId !== null
+      ? `${String(props.event.seq)}:${String(props.runId)}:${props.event.body?.state ?? "none"}`
       : null;
   const [loaded, { refetch }] = createResource(key, async (k) => {
-    const [seq, id] = k.split(":").map(Number);
-    return { key: k, result: await api.exchange(seq ?? 0, id ?? 0) };
+    const [seq, run] = k.split(":").map(Number);
+    return { key: k, result: await api.exchange(seq ?? 0, run ?? 0) };
   });
   /**
    * The fetched result if it belongs to the request on screen. While a newer

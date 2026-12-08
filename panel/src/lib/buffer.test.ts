@@ -117,6 +117,18 @@ describe("EventBuffer", () => {
     expect(b.all.find((e) => e.seq === 2)?.body).toEqual(failed);
   });
 
+  test("body updates outside a gap are not kept", () => {
+    const b = new EventBuffer(100);
+    b.hello(1, [ev(500)]);
+    const failed = { state: "failed" as const, bytes: 9, ms: 2, error: "eof" };
+    for (let seq = 1; seq < 500; seq++) b.body(seq, failed);
+    const gap = b.hello(1, [ev(600)]);
+    if (!gap) throw new Error("expected a gap");
+    b.body(550, failed);
+    b.fill(gap, [{ ...ev(550), body: { ...failed, state: "streaming", error: null } }]);
+    expect(b.all.find((e) => e.seq === 550)?.body).toEqual(failed);
+  });
+
   test("indexOfSeq finds events by seq", () => {
     const list = [2, 3, 5, 8].map(ev);
     expect(indexOfSeq(list, 5)).toBe(2);

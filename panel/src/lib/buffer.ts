@@ -18,11 +18,11 @@ export interface Gap {
  * cheap; a `hello` whose events are older than what we hold means the server
  * restarted.
  */
-/** Body updates kept for events that have not arrived yet (a backfill in flight). */
-const MAX_EARLY_BODIES = 512;
-
 export class EventBuffer {
   private events: RequestEvent[] = [];
+  /** Gaps waiting for a backfill. */
+  private gaps: Gap[] = [];
+  /** Body updates for events inside a gap, applied when the backfill lands. */
   private early = new Map<number, BodyOutcome>();
   private recent: Sample[] = [];
   private lastSeq = 0;
@@ -83,15 +83,19 @@ export class EventBuffer {
       this.events = [];
       this.recent = [];
       this.early.clear();
+      this.gaps = [];
       this.lastSeq = 0;
       this.generation += 1;
     }
     const previous = this.lastSeq;
     const first = snapshot[0]?.seq;
     this.push(snapshot);
-    return previous > 0 && first !== undefined && first > previous + 1
-      ? { generation: this.generation, after: previous, before: first }
-      : null;
+    if (previous > 0 && first !== undefined && first > previous + 1) {
+      const gap = { generation: this.generation, after: previous, before: first };
+      this.gaps.push(gap);
+      return gap;
+    }
+    return null;
   }
 
   /**
@@ -102,9 +106,7 @@ export class EventBuffer {
     const index = indexOfSeq(this.events, seq);
     const event = this.events[index];
     if (index === -1 || !event) {
-      if (seq > this.lastSeq || this.early.size >= MAX_EARLY_BODIES) return;
-      // Probably inside a gap that a backfill is about to fill.
-      this.early.set(seq, body);
+      if (this.gaps.some((g) => seq > g.after && seq < g.before)) this.early.set(seq, body);
       return;
     }
     if (event.body?.state === body.state && event.body.bytes === body.bytes) return;
@@ -121,9 +123,13 @@ export class EventBuffer {
   /** Inserts backfilled events for `gap` in order. */
   fill(gap: Gap, missed: readonly RequestEvent[]): void {
     if (gap.generation !== this.generation) return;
+    this.gaps = this.gaps.filter((g) => g !== gap);
     const inside = missed
       .filter((e) => e.seq > gap.after && e.seq < gap.before)
       .map((e) => this.withEarlyBody(e));
+    for (const seq of this.early.keys()) {
+      if (seq > gap.after && seq < gap.before) this.early.delete(seq);
+    }
     if (inside.length === 0) return;
     this.recent.push(...inside.map(sampleOf));
     const head = this.events.filter((e) => e.seq <= gap.after);

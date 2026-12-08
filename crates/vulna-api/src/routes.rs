@@ -175,8 +175,9 @@ pub(crate) async fn list_events(
 
 #[derive(Debug, Deserialize)]
 pub(crate) struct BodyQuery {
-    /// The request's `id`, checked against the one at `seq`.
-    id: Option<u64>,
+    /// The `run_id` the caller saw `seq` in. Sequence numbers start over when
+    /// Vulna restarts, so a mismatch means the request is gone.
+    run: Option<u64>,
 }
 
 pub(crate) async fn event_body(
@@ -184,7 +185,12 @@ pub(crate) async fn event_body(
     ApiPath(seq): ApiPath<u64>,
     ApiQuery(query): ApiQuery<BodyQuery>,
 ) -> Result<Json<CapturedExchange>, ApiError> {
-    let exchange = state.events.exchange(seq, query.id).map_err(|missing| {
+    if query.run.is_some_and(|run| run != state.run_id) {
+        return Err(ApiError::not_found(format!(
+            "request {seq} is from an earlier run of Vulna"
+        )));
+    }
+    let exchange = state.events.exchange(seq).map_err(|missing| {
         ApiError::not_found(match missing {
             MissingExchange::UnknownRequest => format!("request {seq} is not in the log"),
             MissingExchange::NotCaptured => {

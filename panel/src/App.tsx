@@ -27,10 +27,8 @@ export function App() {
   const [view, setView] = createSignal<View>(viewFromHash("monitor"));
   const [armError, setArmError] = createSignal<string | null>(null);
   const [picked, setPicked] = createSignal<RequestEvent | null>(null);
-  /**
-   * The picked request as the buffer holds it now: its body may have ended since
-   * it was picked. Once it leaves the buffer the last known copy stays.
-   */
+  /** The server run the picked request belongs to. */
+  let pickedRun: number | null = null;
   // A restarted Vulna numbers its requests from 1 again; a pick from before
   // would point at some other request.
   createEffect(
@@ -41,6 +39,10 @@ export function App() {
       },
     ),
   );
+  /**
+   * The picked request as the buffer holds it now: its body may have ended since
+   * it was picked. Once it leaves the buffer the last known copy stays.
+   */
   const selected = createMemo(() => {
     const p = picked();
     if (!p) return null;
@@ -85,6 +87,7 @@ export function App() {
   const capturing = () => live.status()?.capture.enabled ?? false;
 
   const select = (event: RequestEvent, by: SelectedBy) => {
+    pickedRun = live.status()?.run_id ?? null;
     setPicked(event);
     // On narrow screens the drawer sits below the log; bring it into view for a
     // tap or click. Keyboard users stay in the list and hear the row instead.
@@ -216,6 +219,7 @@ export function App() {
               capture={live.status()?.capture ?? null}
               online={online()}
               onCapture={capture}
+              runId={selected() ? pickedRun : null}
             />
           </div>
         </div>

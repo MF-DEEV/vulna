@@ -7,7 +7,7 @@
 //! | GET, POST, PUT | `/api/rules` | list, create, replace the whole list (reorder) |
 //! | GET, PUT, DELETE | `/api/rules/{id}` | read, replace (may rename), delete |
 //! | GET | `/api/events?limit=N&after=SEQ` | newest requests, or the page after `SEQ` |
-//! | GET | `/api/events/{seq}/body?id=ID` | captured headers and bodies of one request |
+//! | GET | `/api/events/{seq}/body?run=RUN_ID` | captured headers and bodies of one request |
 //! | PUT | `/api/capture` | `{"enabled": bool}` |
 //! | GET | `/api/ws` | [`ServerMessage`] stream |
 //!
