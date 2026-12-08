@@ -30,6 +30,13 @@ pub(crate) fn banner(b: &Banner<'_>) {
     let _ = writeln!(out, "vulna {}", env!("CARGO_PKG_VERSION"));
     let _ = writeln!(out, "  proxy     http://{}", display_addr(b.proxy));
     let _ = writeln!(out, "  panel     http://{}", display_addr(b.panel));
+    if !b.panel.ip().is_loopback() {
+        let _ = writeln!(
+            out,
+            "            the panel has no login; anyone who can reach {} can change the rules",
+            b.panel
+        );
+    }
     for upstream in b.upstreams.iter() {
         let _ = writeln!(
             out,

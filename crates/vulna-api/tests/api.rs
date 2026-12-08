@@ -237,6 +237,35 @@ async fn rule_crud_is_saved_and_applied() {
 }
 
 #[tokio::test]
+async fn whole_list_replace_reorders_rules() {
+    let api = Api::new("reorder");
+    for rule in [latency("a", 1), latency("b", 2)] {
+        api.call("POST", "/api/rules", Some(rule)).await;
+    }
+    let (status, body) = api
+        .call(
+            "PUT",
+            "/api/rules",
+            Some(json!([latency("b", 2), latency("a", 1), latency("c", 3)])),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let ids: Vec<String> = api.saved().rules.into_iter().map(|r| r.id).collect();
+    assert_eq!(ids, ["b", "a", "c"]);
+    assert_eq!(&**api.engine.rules().rules()[0].id(), "b");
+
+    let (status, body) = api
+        .call(
+            "PUT",
+            "/api/rules",
+            Some(json!([latency("x", 1), latency("x", 2)])),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(api.engine.rules().len(), 3);
+}
+
+#[tokio::test]
 async fn invalid_rules_change_nothing() {
     let api = Api::new("invalid");
     let cases = [
@@ -246,6 +275,10 @@ async fn invalid_rules_change_nothing() {
         json!({ "id": "a", "module": "latency", "delay_ms": 5, "status": 500 }),
         json!({ "id": "a", "module": "latency", "delay_ms": 5, "path": "api" }),
         json!({ "id": "a", "module": "teleport" }),
+        json!({ "id": " a ", "module": "latency", "delay_ms": 5 }),
+        json!({ "id": "..", "module": "latency", "delay_ms": 5 }),
+        json!({ "id": "a", "module": "latency", "delay_ms": 18_446_744_073_709_551_615_u64 }),
+        json!({ "id": "a", "module": "latency", "delay_ms": 3_600_001 }),
     ];
     for case in cases {
         let (status, body) = api.call("POST", "/api/rules", Some(case.clone())).await;
@@ -257,6 +290,55 @@ async fn invalid_rules_change_nothing() {
 
     let (status, _) = api.call("POST", "/api/rules", None).await;
     assert!(status.is_client_error());
+}
+
+#[tokio::test]
+async fn hand_edited_rules_are_not_overwritten() {
+    let api = Api::new("handedit");
+    api.call("POST", "/api/rules", Some(latency("a", 1))).await;
+    let path = api.config.clone().unwrap();
+    let mut text = std::fs::read_to_string(&path).unwrap();
+    text.push_str("\n[[rule]]\nid = \"handmade\"\nmodule = \"latency\"\ndelay_ms = 5\n");
+    std::fs::write(&path, &text).unwrap();
+
+    let (status, body) = api.call("POST", "/api/rules", Some(latency("b", 1))).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert!(
+        body["error"]
+            .as_str()
+            .unwrap()
+            .contains("changed outside Vulna"),
+        "{body}"
+    );
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+    assert_eq!(api.engine.rules().len(), 1);
+}
+
+#[tokio::test]
+async fn an_abandoned_request_still_lands_in_file_and_engine() {
+    let api = Api::new("abandon");
+    let request = Request::post("/api/rules")
+        .header("host", "localhost:8090")
+        .header("content-type", "application/json")
+        .body(Body::from(latency("a", 1).to_string()))
+        .unwrap();
+    // Poll the handler once, then drop it, as hyper does when a client goes away.
+    let _ = tokio::time::timeout(Duration::ZERO, api.app.clone().oneshot(request)).await;
+    for _ in 0..100 {
+        if api.engine.rules().len() == 1 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(api.engine.rules().len(), 1);
+    assert_eq!(api.saved().rules.len(), 1);
+    assert_eq!(
+        api.call("POST", "/api/rules", Some(latency("b", 1)))
+            .await
+            .0,
+        StatusCode::CREATED
+    );
+    assert_eq!(api.saved().rules.len(), 2);
 }
 
 #[tokio::test]
@@ -308,6 +390,14 @@ async fn lists_recent_events() {
         .map(|e| e["id"].as_u64().unwrap())
         .collect();
     assert_eq!(ids, [4, 5]);
+    let (_, body) = api.call("GET", "/api/events?after=2", None).await;
+    let ids: Vec<u64> = body
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["id"].as_u64().unwrap())
+        .collect();
+    assert_eq!(ids, [3, 4, 5]);
     let (status, _) = api.call("GET", "/api/events?limit=x", None).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
 }

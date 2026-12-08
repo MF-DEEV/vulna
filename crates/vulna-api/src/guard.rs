@@ -23,6 +23,11 @@ pub(crate) async fn same_origin_only(req: Request, next: Next) -> Response {
 }
 
 fn check(headers: &HeaderMap) -> Result<(), &'static str> {
+    if headers.get_all(header::HOST).iter().nth(1).is_some()
+        || headers.get_all(header::ORIGIN).iter().nth(1).is_some()
+    {
+        return Err("repeated Host or Origin header");
+    }
     let host = headers
         .get(header::HOST)
         .and_then(|v| v.to_str().ok())
@@ -51,7 +56,8 @@ fn check(headers: &HeaderMap) -> Result<(), &'static str> {
 /// `localhost:8090` -> `localhost`, `[::1]:8090` -> `::1`.
 fn hostname(authority: &str) -> &str {
     if let Some(rest) = authority.strip_prefix('[') {
-        return rest.split(']').next().unwrap_or(rest);
+        // An unterminated bracket yields "" and is rejected by the caller.
+        return rest.split_once(']').map_or("", |(host, _)| host);
     }
     authority.rsplit_once(':').map_or(authority, |(h, _)| h)
 }
@@ -111,5 +117,9 @@ mod tests {
         );
         assert!(check(&headers("localhost:8090", Some("null"))).is_err());
         assert!(check(&HeaderMap::new()).is_err());
+        assert!(check(&headers("[::1:8090", None)).is_err());
+        let mut twice = headers("localhost:8090", None);
+        twice.append(header::HOST, HeaderValue::from_static("evil.example"));
+        assert!(check(&twice).is_err());
     }
 }

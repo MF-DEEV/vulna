@@ -6,8 +6,7 @@ import type { Percent } from "./Percent";
  * A rule as it appears in `vulna.toml` and in the control API.
  *
  * Module parameters sit next to the common fields (`module = "latency"`,
- * `delay_ms = 1200`). Deserialization goes through [`RawRule`] so that unknown or
- * misplaced keys are rejected, which `#[serde(flatten)]` alone cannot do.
+ * `delay_ms = 1200`). Unknown keys and parameters of another module are rejected.
  */
 export type RuleConfig = { id: string, enabled: boolean, 
 /**

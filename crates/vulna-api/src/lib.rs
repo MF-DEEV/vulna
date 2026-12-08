@@ -4,9 +4,9 @@
 //! |---|---|---|
 //! | GET | `/api/status` | version, ARM state, proxy and upstream addresses |
 //! | PUT | `/api/arm` | `{"armed": bool}` |
-//! | GET, POST | `/api/rules` | list, create |
+//! | GET, POST, PUT | `/api/rules` | list, create, replace the whole list (reorder) |
 //! | GET, PUT, DELETE | `/api/rules/{id}` | read, replace (may rename), delete |
-//! | GET | `/api/events?limit=N` | recent requests, oldest first |
+//! | GET | `/api/events?limit=N&after=ID` | recent requests, oldest first |
 //! | GET | `/api/ws` | [`ServerMessage`] stream |
 //!
 //! Rule changes are validated, written to `vulna.toml` and then applied to the
@@ -53,6 +53,7 @@ pub struct AppState {
     events: Arc<EventLog>,
     hub: broadcast::Sender<ServerMessage>,
     info: Arc<ProxyInfo>,
+    arm_lock: Arc<tokio::sync::Mutex<()>>,
     shutdown: CancellationToken,
 }
 
@@ -77,6 +78,7 @@ impl AppState {
             engine,
             hub,
             info: Arc::new(info),
+            arm_lock: Arc::default(),
             shutdown,
         }
     }
@@ -104,7 +106,12 @@ pub fn router(state: AppState) -> Router {
     let api = Router::new()
         .route("/status", get(routes::status))
         .route("/arm", put(routes::arm))
-        .route("/rules", get(routes::list_rules).post(routes::create_rule))
+        .route(
+            "/rules",
+            get(routes::list_rules)
+                .post(routes::create_rule)
+                .put(routes::replace_rules),
+        )
         .route(
             "/rules/{id}",
             get(routes::get_rule)

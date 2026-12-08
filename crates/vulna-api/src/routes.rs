@@ -30,15 +30,34 @@ pub(crate) async fn arm(
     State(state): State<AppState>,
     ApiJson(request): ApiJson<ArmRequest>,
 ) -> Json<Status> {
-    state.engine.set_armed(request.armed);
-    let _ = state.hub.send(ServerMessage::Armed {
-        armed: request.armed,
-    });
+    {
+        // Keeps the broadcast order equal to the order the switch was flipped in.
+        let _guard = state.arm_lock.lock().await;
+        state.engine.set_armed(request.armed);
+        let _ = state.hub.send(ServerMessage::Armed {
+            armed: request.armed,
+        });
+    }
     Json(state.status())
 }
 
 pub(crate) async fn list_rules(State(state): State<AppState>) -> Json<Vec<RuleConfig>> {
     Json(state.store.rules())
+}
+
+/// Replaces the whole list, which is how the panel reorders rules.
+pub(crate) async fn replace_rules(
+    State(state): State<AppState>,
+    ApiJson(new_rules): ApiJson<Vec<RuleConfig>>,
+) -> Result<Json<Vec<RuleConfig>>, ApiError> {
+    let saved = state
+        .store
+        .update(move |rules| {
+            rules.clone_from(&new_rules);
+            Ok(new_rules)
+        })
+        .await?;
+    Ok(Json(saved))
 }
 
 pub(crate) async fn get_rule(
@@ -60,7 +79,7 @@ pub(crate) async fn create_rule(
 ) -> Result<impl IntoResponse, ApiError> {
     let created = state
         .store
-        .update(|rules| {
+        .update(move |rules| {
             if rules.iter().any(|r| r.id == rule.id) {
                 return Err(ApiError::conflict(format!(
                     "rule `{}` already exists",
@@ -82,7 +101,7 @@ pub(crate) async fn update_rule(
 ) -> Result<Json<RuleConfig>, ApiError> {
     let updated = state
         .store
-        .update(|rules| {
+        .update(move |rules| {
             let index = rules
                 .iter()
                 .position(|r| r.id == id)
@@ -106,7 +125,7 @@ pub(crate) async fn delete_rule(
 ) -> Result<StatusCode, ApiError> {
     state
         .store
-        .update(|rules| {
+        .update(move |rules| {
             let index = rules
                 .iter()
                 .position(|r| r.id == id)
@@ -119,9 +138,10 @@ pub(crate) async fn delete_rule(
 }
 
 #[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub(crate) struct EventsQuery {
     limit: Option<usize>,
+    /// Only events with a larger id, for catching up after a reconnect.
+    after: Option<u64>,
 }
 
 pub(crate) async fn list_events(
@@ -129,7 +149,7 @@ pub(crate) async fn list_events(
     ApiQuery(query): ApiQuery<EventsQuery>,
 ) -> Json<Vec<RequestEvent>> {
     let limit = query.limit.unwrap_or(state.events.capacity());
-    Json(state.events.recent(limit))
+    Json(state.events.recent_after(query.after.unwrap_or(0), limit))
 }
 
 pub(crate) async fn not_found() -> ApiError {

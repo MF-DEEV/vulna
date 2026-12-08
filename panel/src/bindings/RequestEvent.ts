@@ -14,7 +14,7 @@ started_at_ms: number, method: string,
  */
 path: string, upstream: string | null, upstream_status: number | null, 
 /**
- * Status the client actually received; `None` when the client went away
+ * Status the client actually received; empty when the client went away
  * before a response was sent.
  */
 status: number | null, upstream_ms: number, injected_ms: number, total_ms: number, applied: Array<AppliedModule>, error: string | null, 

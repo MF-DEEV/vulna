@@ -59,7 +59,8 @@ pub enum ServerMessage {
     Rules {
         rules: Vec<RuleConfig>,
     },
-    /// The client fell behind and `skipped` messages were dropped.
+    /// The client fell behind and `skipped` messages were dropped. A fresh
+    /// `hello` follows right away.
     Lagged {
         skipped: u64,
     },

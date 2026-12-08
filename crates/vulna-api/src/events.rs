@@ -31,9 +31,24 @@ impl EventLog {
     /// Up to `limit` most recent events, oldest first.
     #[must_use]
     pub fn recent(&self, limit: usize) -> Vec<RequestEvent> {
+        self.recent_after(0, limit)
+    }
+
+    /// Up to `limit` most recent events with an id above `after`, in the order
+    /// they were recorded. Ids are handed out when a request starts and events are
+    /// recorded when it ends, so ids are not sorted; the filter checks every entry.
+    #[must_use]
+    pub fn recent_after(&self, after: u64, limit: usize) -> Vec<RequestEvent> {
         let buffer = self.buffer.lock().unwrap_or_else(PoisonError::into_inner);
-        let skip = buffer.len().saturating_sub(limit);
-        buffer.iter().skip(skip).cloned().collect()
+        let mut newer: Vec<RequestEvent> = buffer
+            .iter()
+            .rev()
+            .filter(|e| e.id > after)
+            .take(limit)
+            .cloned()
+            .collect();
+        newer.reverse();
+        newer
     }
 
     #[must_use]
@@ -90,6 +105,22 @@ mod tests {
         let ids: Vec<u64> = log.recent(2).iter().map(|e| e.id).collect();
         assert_eq!(ids, [4, 5]);
         assert_eq!(log.recent(0), Vec::new());
+        let ids: Vec<u64> = log.recent_after(3, 10).iter().map(|e| e.id).collect();
+        assert_eq!(ids, [4, 5]);
+        let ids: Vec<u64> = log.recent_after(3, 1).iter().map(|e| e.id).collect();
+        assert_eq!(ids, [5]);
+        assert_eq!(log.recent_after(5, 10), Vec::new());
+    }
+
+    #[test]
+    fn cursor_handles_out_of_order_ids() {
+        let (hub, _) = broadcast::channel(4);
+        let log = EventLog::new(10, hub);
+        for id in [7, 5, 8] {
+            log.record(event(id));
+        }
+        let ids: Vec<u64> = log.recent_after(6, 10).iter().map(|e| e.id).collect();
+        assert_eq!(ids, [7, 8]);
     }
 
     #[test]
