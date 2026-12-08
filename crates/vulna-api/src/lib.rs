@@ -6,7 +6,7 @@
 //! | PUT | `/api/arm` | `{"armed": bool}` |
 //! | GET, POST, PUT | `/api/rules` | list, create, replace the whole list (reorder) |
 //! | GET, PUT, DELETE | `/api/rules/{id}` | read, replace (may rename), delete |
-//! | GET | `/api/events?limit=N&after=ID` | recent requests, oldest first |
+//! | GET | `/api/events?limit=N&after=SEQ` | newest requests, or the page after `SEQ` |
 //! | GET | `/api/ws` | [`ServerMessage`] stream |
 //!
 //! Rule changes are validated, written to `vulna.toml` and then applied to the

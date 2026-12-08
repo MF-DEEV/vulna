@@ -140,7 +140,7 @@ pub(crate) async fn delete_rule(
 #[derive(Debug, Deserialize)]
 pub(crate) struct EventsQuery {
     limit: Option<usize>,
-    /// Only events with a larger id, for catching up after a reconnect.
+    /// Page forward from this `seq` instead of returning the newest events.
     after: Option<u64>,
 }
 
@@ -149,7 +149,10 @@ pub(crate) async fn list_events(
     ApiQuery(query): ApiQuery<EventsQuery>,
 ) -> Json<Vec<RequestEvent>> {
     let limit = query.limit.unwrap_or(state.events.capacity());
-    Json(state.events.recent_after(query.after.unwrap_or(0), limit))
+    Json(match query.after {
+        Some(seq) => state.events.after(seq, limit),
+        None => state.events.recent(limit),
+    })
 }
 
 pub(crate) async fn not_found() -> ApiError {

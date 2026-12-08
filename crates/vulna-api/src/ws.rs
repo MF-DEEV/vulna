@@ -45,6 +45,8 @@ async fn session(mut socket: WebSocket, state: AppState) {
                     // Rule or ARM changes may be among the skipped messages, so
                     // follow up with a fresh snapshot.
                     Err(RecvError::Lagged(skipped)) => {
+                        // Drop the rest of the backlog; the snapshot replaces it.
+                        rx = rx.resubscribe();
                         match send(&mut socket, &ServerMessage::Lagged { skipped }).await {
                             Ok(()) => send(&mut socket, &hello(&state)).await,
                             Err(err) => Err(err),

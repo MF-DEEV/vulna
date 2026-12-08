@@ -32,7 +32,11 @@ pub struct AppliedModule {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export)]
 pub struct RequestEvent {
+    /// Assigned when the request starts.
     pub id: u64,
+    /// Position in the event log, assigned when the event is recorded. Unlike
+    /// `id` it only grows, so it is the cursor for catching up; `0` until then.
+    pub seq: u64,
     /// Unix timestamp in milliseconds.
     pub started_at_ms: u64,
     pub method: String,

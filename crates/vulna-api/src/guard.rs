@@ -57,7 +57,11 @@ fn check(headers: &HeaderMap) -> Result<(), &'static str> {
 fn hostname(authority: &str) -> &str {
     if let Some(rest) = authority.strip_prefix('[') {
         // An unterminated bracket yields "" and is rejected by the caller.
-        return rest.split_once(']').map_or("", |(host, _)| host);
+        return match rest.split_once(']') {
+            Some((host, "")) => host,
+            Some((host, port)) if port.starts_with(':') => host,
+            _ => "",
+        };
     }
     authority.rsplit_once(':').map_or(authority, |(h, _)| h)
 }
@@ -118,6 +122,7 @@ mod tests {
         assert!(check(&headers("localhost:8090", Some("null"))).is_err());
         assert!(check(&HeaderMap::new()).is_err());
         assert!(check(&headers("[::1:8090", None)).is_err());
+        assert!(check(&headers("[127.0.0.1]evil", None)).is_err());
         let mut twice = headers("localhost:8090", None);
         twice.append(header::HOST, HeaderValue::from_static("evil.example"));
         assert!(check(&twice).is_err());

@@ -61,7 +61,7 @@ The control API runs next to the proxy, on `http://localhost:8090/api` by defaul
 | PUT | `/api/arm` | `{"armed": true}` or `false` |
 | GET, POST, PUT | `/api/rules` | list rules, add one (same fields as `[[rule]]`, as JSON), replace the whole list to reorder |
 | GET, PUT, DELETE | `/api/rules/{id}` | read, replace (the body may rename it), delete |
-| GET | `/api/events?limit=N&after=ID` | the most recent requests, oldest first; `after` catches up after a reconnect |
+| GET | `/api/events?limit=N&after=SEQ` | the newest requests, oldest first; with `after`, the next page after that `seq` (every event carries one) |
 | GET | `/api/ws` | WebSocket feed: a `hello` snapshot, then `event`, `rules` and `armed` messages; a client that falls behind gets `lagged` followed by a fresh `hello` |
 
 ```

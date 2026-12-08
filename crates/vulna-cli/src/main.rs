@@ -34,6 +34,9 @@ fn main() -> anyhow::Result<()> {
     result
 }
 
+/// How long open panel requests get to finish after Ctrl-C.
+const PANEL_DRAIN: std::time::Duration = std::time::Duration::from_secs(5);
+
 async fn bind(addr: SocketAddr, what: &str) -> anyhow::Result<(TcpListener, SocketAddr)> {
     let listener = TcpListener::bind(addr)
         .await
@@ -113,7 +116,13 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
     // The proxy only returns early on an error; make sure the panel stops too.
     shutdown.cancel();
     signal.abort();
-    let panel_result = panel.await.context("panel task failed")?;
+    // A request stuck on a slow save would hold the panel's graceful shutdown.
+    let panel_result = if let Ok(joined) = tokio::time::timeout(PANEL_DRAIN, panel).await {
+        joined.context("panel task failed")?
+    } else {
+        tracing::warn!("panel did not stop in time, closing it");
+        Ok(())
+    };
     proxy_result.context("proxy failed")?;
     panel_result.context("panel failed")?;
     eprintln!("vulna: stopped");

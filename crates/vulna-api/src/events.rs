@@ -13,7 +13,8 @@ use crate::types::ServerMessage;
 #[derive(Debug)]
 pub struct EventLog {
     capacity: usize,
-    buffer: Mutex<VecDeque<RequestEvent>>,
+    /// The buffer and the last sequence number handed out.
+    buffer: Mutex<(VecDeque<RequestEvent>, u64)>,
     hub: broadcast::Sender<ServerMessage>,
 }
 
@@ -23,7 +24,7 @@ impl EventLog {
         let capacity = capacity.max(1);
         Self {
             capacity,
-            buffer: Mutex::new(VecDeque::with_capacity(capacity)),
+            buffer: Mutex::new((VecDeque::with_capacity(capacity), 0)),
             hub,
         }
     }
@@ -31,24 +32,23 @@ impl EventLog {
     /// Up to `limit` most recent events, oldest first.
     #[must_use]
     pub fn recent(&self, limit: usize) -> Vec<RequestEvent> {
-        self.recent_after(0, limit)
+        let guard = self.buffer.lock().unwrap_or_else(PoisonError::into_inner);
+        let buffer = &guard.0;
+        let skip = buffer.len().saturating_sub(limit);
+        buffer.iter().skip(skip).cloned().collect()
     }
 
-    /// Up to `limit` most recent events with an id above `after`, in the order
-    /// they were recorded. Ids are handed out when a request starts and events are
-    /// recorded when it ends, so ids are not sorted; the filter checks every entry.
+    /// Up to `limit` events recorded after `seq`, oldest first, for paging
+    /// forward: pass the last `seq` you saw to get the next page.
     #[must_use]
-    pub fn recent_after(&self, after: u64, limit: usize) -> Vec<RequestEvent> {
-        let buffer = self.buffer.lock().unwrap_or_else(PoisonError::into_inner);
-        let mut newer: Vec<RequestEvent> = buffer
-            .iter()
-            .rev()
-            .filter(|e| e.id > after)
-            .take(limit)
-            .cloned()
-            .collect();
-        newer.reverse();
-        newer
+    pub fn after(&self, seq: u64, limit: usize) -> Vec<RequestEvent> {
+        let guard = self.buffer.lock().unwrap_or_else(PoisonError::into_inner);
+        let buffer = &guard.0;
+        // Sequence numbers are contiguous, so the start index can be computed.
+        let first = buffer.front().map_or(0, |e| e.seq);
+        let skip =
+            usize::try_from(seq.saturating_add(1).saturating_sub(first)).unwrap_or(usize::MAX);
+        buffer.iter().skip(skip).take(limit).cloned().collect()
     }
 
     #[must_use]
@@ -58,9 +58,12 @@ impl EventLog {
 }
 
 impl EventSink for EventLog {
-    fn record(&self, event: RequestEvent) {
+    fn record(&self, mut event: RequestEvent) {
         {
-            let mut buffer = self.buffer.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut guard = self.buffer.lock().unwrap_or_else(PoisonError::into_inner);
+            let (buffer, last) = &mut *guard;
+            *last += 1;
+            event.seq = *last;
             if buffer.len() == self.capacity {
                 buffer.pop_front();
             }
@@ -78,6 +81,7 @@ mod tests {
     fn event(id: u64) -> RequestEvent {
         RequestEvent {
             id,
+            seq: 0,
             started_at_ms: 0,
             method: "GET".into(),
             path: "/".into(),
@@ -105,22 +109,27 @@ mod tests {
         let ids: Vec<u64> = log.recent(2).iter().map(|e| e.id).collect();
         assert_eq!(ids, [4, 5]);
         assert_eq!(log.recent(0), Vec::new());
-        let ids: Vec<u64> = log.recent_after(3, 10).iter().map(|e| e.id).collect();
-        assert_eq!(ids, [4, 5]);
-        let ids: Vec<u64> = log.recent_after(3, 1).iter().map(|e| e.id).collect();
-        assert_eq!(ids, [5]);
-        assert_eq!(log.recent_after(5, 10), Vec::new());
     }
 
     #[test]
-    fn cursor_handles_out_of_order_ids() {
+    fn pages_forward_by_sequence_even_when_ids_are_out_of_order() {
         let (hub, _) = broadcast::channel(4);
-        let log = EventLog::new(10, hub);
-        for id in [7, 5, 8] {
+        let log = EventLog::new(4, hub);
+        for id in [7, 5, 8, 6, 9] {
             log.record(event(id));
         }
-        let ids: Vec<u64> = log.recent_after(6, 10).iter().map(|e| e.id).collect();
-        assert_eq!(ids, [7, 8]);
+        // Capacity 4: the event with id 7 (seq 1) has been dropped.
+        let page = |after, limit| -> Vec<(u64, u64)> {
+            log.after(after, limit)
+                .iter()
+                .map(|e| (e.seq, e.id))
+                .collect()
+        };
+        assert_eq!(page(0, 10), [(2, 5), (3, 8), (4, 6), (5, 9)]);
+        assert_eq!(page(2, 2), [(3, 8), (4, 6)]);
+        assert_eq!(page(4, 2), [(5, 9)]);
+        assert_eq!(page(5, 2), []);
+        assert_eq!(page(u64::MAX, 2), []);
     }
 
     #[test]

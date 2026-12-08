@@ -216,6 +216,7 @@ mod tests {
     fn event() -> RequestEvent {
         RequestEvent {
             id: 1,
+            seq: 0,
             started_at_ms: 1_765_000_000_123,
             method: "GET".into(),
             path: "/api/orders?page=2".into(),

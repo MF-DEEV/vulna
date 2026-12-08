@@ -151,8 +151,11 @@ impl Cli {
 /// silently reach the wrong one.
 fn check_listeners(config: &Config) -> anyhow::Result<()> {
     let (proxy, panel) = (config.proxy.listen, config.panel.listen);
-    let overlap =
-        proxy.ip() == panel.ip() || proxy.ip().is_unspecified() || panel.ip().is_unspecified();
+    let overlap = proxy.ip() == panel.ip()
+        || proxy.ip().is_unspecified()
+        || panel.ip().is_unspecified()
+        // `localhost` resolves to both families.
+        || (proxy.ip().is_loopback() && panel.ip().is_loopback());
     if proxy.port() != 0 && proxy.port() == panel.port() && overlap {
         anyhow::bail!(
             "the proxy ({proxy}) and the panel ({panel}) would share a port; pick another --panel-port"
@@ -175,6 +178,10 @@ mod tests {
     fn rejects_overlapping_listeners() {
         let mut config = Config::default();
         parse(&["--host", "0.0.0.0", "-p", "9000", "--panel-port", "9000"]).apply(&mut config);
+        assert!(check_listeners(&config).is_err());
+
+        let mut config = Config::default();
+        parse(&["--host", "::1", "-p", "9000", "--panel-port", "9000"]).apply(&mut config);
         assert!(check_listeners(&config).is_err());
 
         let mut config = Config::default();

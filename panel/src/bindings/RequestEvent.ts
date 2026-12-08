@@ -4,7 +4,16 @@ import type { AppliedModule } from "./AppliedModule";
 /**
  * One proxied request, recorded once response headers are sent to the client.
  */
-export type RequestEvent = { id: number, 
+export type RequestEvent = { 
+/**
+ * Assigned when the request starts.
+ */
+id: number, 
+/**
+ * Position in the event log, assigned when the event is recorded. Unlike
+ * `id` it only grows, so it is the cursor for catching up; `0` until then.
+ */
+seq: number, 
 /**
  * Unix timestamp in milliseconds.
  */

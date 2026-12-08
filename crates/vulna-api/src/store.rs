@@ -79,8 +79,12 @@ impl RuleStore {
         edit: impl FnOnce(&mut Vec<RuleConfig>) -> Result<T, ApiError>,
     ) -> Result<T, ApiError> {
         let mut on_disk = self.on_disk.lock().await;
-        let mut rules = self.rules();
+        let current = self.rules();
+        let mut rules = current.clone();
         let out = edit(&mut rules)?;
+        if rules == current {
+            return Ok(out);
+        }
         let set = RuleSet::new(rules.clone()).map_err(|e| match e {
             RuleError::DuplicateId(id) => ApiError::conflict(format!("rule `{id}` already exists")),
             other => ApiError::invalid(other.to_string()),

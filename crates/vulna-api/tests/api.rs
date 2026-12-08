@@ -118,6 +118,7 @@ fn latency(id: &str, delay_ms: u64) -> Value {
 fn event(id: u64) -> RequestEvent {
     RequestEvent {
         id,
+        seq: 0,
         started_at_ms: 1,
         method: "GET".into(),
         path: "/x".into(),
