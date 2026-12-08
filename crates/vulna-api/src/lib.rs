@@ -7,6 +7,8 @@
 //! | GET, POST, PUT | `/api/rules` | list, create, replace the whole list (reorder) |
 //! | GET, PUT, DELETE | `/api/rules/{id}` | read, replace (may rename), delete |
 //! | GET | `/api/events?limit=N&after=SEQ` | newest requests, or the page after `SEQ` |
+//! | GET | `/api/events/{seq}/body` | captured headers and bodies of one request |
+//! | PUT | `/api/capture` | `{"enabled": bool}` |
 //! | GET | `/api/ws` | [`ServerMessage`] stream |
 //!
 //! Rule changes are validated, written to `vulna.toml` and then applied to the
@@ -31,9 +33,9 @@ use tokio_util::sync::CancellationToken;
 use vulna_core::{Engine, EventSink};
 
 pub use error::ApiError;
-pub use events::EventLog;
+pub use events::{CAPTURE_BUDGET_BYTES, EventLog, MissingExchange};
 pub use store::{PersistError, RuleStore, persist};
-pub use types::{ServerMessage, Status, UpstreamInfo};
+pub use types::{CaptureRequest, ServerMessage, Status, UpstreamInfo};
 
 /// Default number of events kept for panels that connect later.
 pub const DEFAULT_EVENT_CAPACITY: usize = 5000;
@@ -53,7 +55,9 @@ pub struct AppState {
     events: Arc<EventLog>,
     hub: broadcast::Sender<ServerMessage>,
     info: Arc<ProxyInfo>,
-    arm_lock: Arc<tokio::sync::Mutex<()>>,
+    /// Keeps the broadcast order of ARM and capture switches equal to the order
+    /// they were flipped in.
+    switch_lock: Arc<tokio::sync::Mutex<()>>,
     run_id: u64,
     shutdown: CancellationToken,
 }
@@ -79,7 +83,7 @@ impl AppState {
             engine,
             hub,
             info: Arc::new(info),
-            arm_lock: Arc::default(),
+            switch_lock: Arc::default(),
             // Start time in microseconds: unique per run and needs no RNG.
             run_id: std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -103,6 +107,7 @@ impl AppState {
             proxy_url: self.info.proxy_url.clone(),
             upstreams: self.info.upstreams.clone(),
             config_path: self.store.path().map(|p| p.display().to_string()),
+            capture: self.engine.capture(),
         }
     }
 }
@@ -112,6 +117,7 @@ pub fn router(state: AppState) -> Router {
     let api = Router::new()
         .route("/status", get(routes::status))
         .route("/arm", put(routes::arm))
+        .route("/capture", put(routes::capture))
         .route(
             "/rules",
             get(routes::list_rules)
@@ -125,6 +131,7 @@ pub fn router(state: AppState) -> Router {
                 .delete(routes::delete_rule),
         )
         .route("/events", get(routes::list_events))
+        .route("/events/{seq}/body", get(routes::event_body))
         .route("/ws", get(ws::upgrade))
         .fallback(routes::not_found)
         .with_state(state);

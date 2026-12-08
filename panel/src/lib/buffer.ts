@@ -1,3 +1,4 @@
+import type { BodyOutcome } from "../bindings/BodyOutcome";
 import type { RequestEvent } from "../bindings/RequestEvent";
 import { SAMPLE_RETENTION_MS, sampleOf, type Sample } from "./metrics";
 
@@ -84,6 +85,17 @@ export class EventBuffer {
       : null;
   }
 
+  /**
+   * Records how the response body of event `seq` ended. The event is replaced,
+   * not changed in place, so views keyed by identity pick it up.
+   */
+  body(seq: number, body: BodyOutcome): void {
+    const index = indexOfSeq(this.events, seq);
+    const event = this.events[index];
+    if (index === -1 || !event) return;
+    this.events[index] = { ...event, body };
+  }
+
   /** Inserts backfilled events for `gap` in order. */
   fill(gap: Gap, missed: readonly RequestEvent[]): void {
     if (gap.generation !== this.generation) return;
@@ -94,4 +106,18 @@ export class EventBuffer {
     const tail = this.events.filter((e) => e.seq >= gap.before);
     this.events = [...head, ...inside, ...tail].slice(-this.capacity);
   }
+}
+
+/** Binary search in a list sorted by `seq`; -1 when absent. */
+export function indexOfSeq(events: readonly RequestEvent[], seq: number): number {
+  let lo = 0;
+  let hi = events.length - 1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    const at = events[mid]?.seq ?? 0;
+    if (at === seq) return mid;
+    if (at < seq) lo = mid + 1;
+    else hi = mid - 1;
+  }
+  return -1;
 }

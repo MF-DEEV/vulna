@@ -1,0 +1,255 @@
+import { createMemo, createResource, createSignal, For, Match, Show, Switch } from "solid-js";
+import type { CapturedExchange } from "../bindings/CapturedExchange";
+import type { CapturedHeader } from "../bindings/CapturedHeader";
+import type { CaptureSettings } from "../bindings/CaptureSettings";
+import type { RequestEvent } from "../bindings/RequestEvent";
+import { api } from "../lib/api";
+import { focusById } from "../lib/focus";
+import { bodyLines, describeBody, diffLines, formatBytes, type DiffLine } from "../lib/diff";
+
+/** Lines rendered per side; the rest is summarised. */
+const MAX_LINES = 400;
+
+const MARK: Record<DiffLine["kind"], string> = { same: " ", removed: "-", added: "+" };
+const SPOKEN: Record<DiffLine["kind"], string> = {
+  same: "",
+  removed: "removed: ",
+  added: "added: ",
+};
+
+function Pane(props: { lines: DiffLine[]; empty: string }) {
+  const shown = () => props.lines.slice(0, MAX_LINES);
+  const more = () => props.lines.length - shown().length;
+  return (
+    <Show when={props.lines.length > 0} fallback={<p class="diff-off">{props.empty}</p>}>
+      <pre>
+        <For each={shown()}>
+          {(line) => (
+            <span class={line.kind}>
+              <i class="mk" aria-hidden="true">
+                {MARK[line.kind]}
+              </i>
+              <span class="sr-only">{SPOKEN[line.kind]}</span>
+              {line.text || " "}
+            </span>
+          )}
+        </For>
+        <Show when={more() > 0}>
+          <span class="more">
+            {more()} more {more() === 1 ? "line" : "lines"}
+          </span>
+        </Show>
+      </pre>
+    </Show>
+  );
+}
+
+function Headers(props: { title: string; headers: CapturedHeader[] | undefined }) {
+  return (
+    <Show when={props.headers}>
+      {(headers) => (
+        <div class="hdrs">
+          <h4 class="lbl">{props.title}</h4>
+          <Show when={headers().length > 0} fallback={<p class="note">None.</p>}>
+            <dl>
+              <For each={headers()}>
+                {(h) => (
+                  <>
+                    <dt>{h.name}</dt>
+                    <dd>{h.value}</dd>
+                  </>
+                )}
+              </For>
+            </dl>
+          </Show>
+        </div>
+      )}
+    </Show>
+  );
+}
+
+function summary(x: CapturedExchange, changed: number): string {
+  const up = x.upstream;
+  const app = x.delivered;
+  if (!app) return "The app closed the connection before Vulna answered.";
+  const parts: string[] = [];
+  if (!up) {
+    parts.push("No upstream answered, so this body came from Vulna.");
+  } else if (changed === 0 && up.status === app.status) {
+    parts.push("The app got the body exactly as the upstream sent it.");
+  } else if (changed > 0) {
+    parts.push(
+      `${String(changed)} ${changed === 1 ? "line differs" : "lines differ"} between what the upstream sent and what the app got.`,
+    );
+  }
+  // A body that broke off is already explained next to the module.
+  if (app.body.state === "streaming") {
+    parts.push("The body is still arriving; this is what came so far.");
+  }
+  if (up?.body.partial || app.body.partial) {
+    parts.push(
+      `Vulna keeps the first ${formatBytes(x.limit)} of each body, so only that part is compared.`,
+    );
+  }
+  for (const note of [up?.body.note, app.body.note]) {
+    if (note) parts.push(`${note[0]?.toUpperCase() ?? ""}${note.slice(1)}.`);
+  }
+  return parts.join(" ");
+}
+
+function Compared(props: { exchange: CapturedExchange; onRefresh: () => void }) {
+  const x = () => props.exchange;
+  const diff = createMemo(() =>
+    diffLines(
+      x().upstream ? bodyLines(x().upstream?.body ?? emptyBody) : [],
+      x().delivered ? bodyLines(x().delivered?.body ?? emptyBody) : [],
+    ),
+  );
+  const request = () => x().request.body;
+  return (
+    <>
+      <div class="diff" role="group" aria-label="Body comparison">
+        <div>
+          <div class="h">
+            <span class="lbl">Upstream sent</span>
+            <Show when={x().upstream}>
+              {(up) => <span class="bm">{describeBody(up().body)}</span>}
+            </Show>
+          </div>
+          <Pane
+            lines={diff().left}
+            empty={x().upstream ? "Empty body" : "Nothing: no upstream answered"}
+          />
+        </div>
+        <div>
+          <div class="h">
+            <span class="lbl">App received</span>
+            <Show when={x().delivered}>
+              {(app) => <span class="bm">{describeBody(app().body)}</span>}
+            </Show>
+          </div>
+          <Pane lines={diff().right} empty={x().delivered ? "Empty body" : "Nothing"} />
+        </div>
+      </div>
+      <p class="note">{summary(x(), diff().changed)}</p>
+      <Show when={x().delivered?.body.state === "streaming"}>
+        <button
+          type="button"
+          class="btn small"
+          onClick={() => {
+            props.onRefresh();
+          }}
+        >
+          Show what arrived since
+        </button>
+      </Show>
+      <details class="more-d">
+        <summary>Request body, {request().size === 0 ? "empty" : describeBody(request())}</summary>
+        <Pane
+          lines={bodyLines(request()).map((text) => ({ text, kind: "same" as const }))}
+          empty="Empty body"
+        />
+      </details>
+      <details class="more-d">
+        <summary>Headers</summary>
+        <Headers title="Sent by the app" headers={x().request.headers} />
+        <Headers title="Sent by the upstream" headers={x().upstream?.headers} />
+        <Headers title="Received by the app" headers={x().delivered?.headers} />
+      </details>
+    </>
+  );
+}
+
+const emptyBody = {
+  size: 0,
+  kept: 0,
+  state: "complete",
+  error: null,
+  encoding: null,
+  decoded: false,
+  text: "",
+  base64: null,
+  partial: false,
+  note: null,
+} as const;
+
+/** The drawer's Body section: captured bodies side by side, or how to get them. */
+export function BodyDiff(props: {
+  event: RequestEvent;
+  capture: CaptureSettings | null;
+  online: boolean;
+  onCapture: (enabled: boolean) => Promise<string | null>;
+}) {
+  const [turning, setTurning] = createSignal(false);
+  const [captureError, setCaptureError] = createSignal<string | null>(null);
+  // Fetched again when the body ends, so a finished stream shows in full.
+  const key = () =>
+    props.event.captured
+      ? `${String(props.event.seq)}:${String(props.event.started_at_ms)}:${props.event.body?.state ?? "none"}`
+      : null;
+  const [loaded, { refetch }] = createResource(key, async (k) => ({
+    key: k,
+    result: await api.exchange(Number(k.split(":")[0])),
+  }));
+  /** The fetched result if it belongs to the request on screen. */
+  const current = () => {
+    const l = loaded.latest;
+    return l && l.key === key() ? l.result : null;
+  };
+
+  const turnOn = async () => {
+    setTurning(true);
+    const error = await props.onCapture(true);
+    setCaptureError(error);
+    setTurning(false);
+    // The button goes away once capture is on; keep focus in the section.
+    if (!error) focusById("body-title");
+  };
+
+  return (
+    <section class="d-sec" aria-labelledby="body-title">
+      <h3 class="lbl" id="body-title" tabIndex={-1}>
+        Body
+      </h3>
+      <Switch>
+        <Match when={!props.event.captured}>
+          <p class="note">
+            {props.capture?.enabled
+              ? "This request ran before body capture was on, so Vulna kept no bodies for it."
+              : "Body capture is off. Turn it on to compare what the upstream sent with what the app received."}
+          </p>
+          <Show when={props.capture && !props.capture.enabled}>
+            <button
+              type="button"
+              class="btn small"
+              disabled={!props.online || turning()}
+              onClick={() => void turnOn()}
+              aria-describedby={captureError() ? "capture-error" : undefined}
+            >
+              Capture bodies from now on
+            </button>
+          </Show>
+          <Show when={captureError()}>
+            {(message) => (
+              <p class="field-error" role="alert" id="capture-error">
+                {message()}
+              </p>
+            )}
+          </Show>
+        </Match>
+        <Match when={current()} keyed>
+          {(result) =>
+            result.ok ? (
+              <Compared exchange={result.value} onRefresh={() => void refetch()} />
+            ) : (
+              <p class="note">{result.message}</p>
+            )
+          }
+        </Match>
+        <Match when={true}>
+          <p class="note">Loading the captured bodies…</p>
+        </Match>
+      </Switch>
+    </section>
+  );
+}

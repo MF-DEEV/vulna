@@ -18,9 +18,13 @@ vulna-api = { path = "crates/vulna-api" }
 anyhow = "1.0.100"
 arc-swap = "1.7"
 axum = { version = "0.8.4", default-features = false, features = ["http1", "http2", "json", "query", "tokio", "ws", "macros"] }
+base64 = "0.22"
+brotli = "9"
+brotli-decompressor = "6"
 bytes = "1.10"
 clap = { version = "4.5", features = ["derive", "env"] }
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
+flate2 = "1.1"
 globset = { version = "0.4.16", default-features = false }
 http = "1.3"
 http-body = "1.0"

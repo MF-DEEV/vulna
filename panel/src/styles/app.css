@@ -660,11 +660,109 @@ ul {
   padding: 6px 10px;
   border-bottom: 1px solid var(--line);
 }
+.diff .h {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 4px 10px;
+}
+.diff .bm {
+  font: 11px var(--f-mono);
+  color: var(--muted);
+}
+.diff pre,
+.more-d pre {
+  margin: 0;
+  padding: 8px 0;
+  max-height: 360px;
+  overflow: auto;
+  font: 11.5px/1.7 var(--f-mono);
+}
+.diff pre > span,
+.more-d pre > span {
+  display: block;
+  /* Wrapped lines hang past the +/- marker. */
+  padding: 0 10px 0 18px;
+  text-indent: -18px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.diff .mk,
+.more-d .mk {
+  display: inline-block;
+  width: 18px;
+  text-align: center;
+  font-style: normal;
+  text-indent: 0;
+  color: var(--muted);
+  user-select: none;
+}
+.diff .removed {
+  color: var(--muted);
+  text-decoration: line-through;
+}
+.diff .added {
+  background: var(--row-sel);
+  box-shadow: inset 2px 0 var(--fg);
+}
+.diff .added .mk,
+.diff .removed .mk {
+  color: var(--fg);
+  text-decoration: none;
+}
+.diff .more {
+  color: var(--muted);
+}
 .diff-off {
   padding: 18px 10px;
   font: 12px var(--f-mono);
   color: var(--muted);
   background: var(--hatch-soft);
+}
+.more-d {
+  margin-top: 12px;
+  border: 1px solid var(--line);
+}
+.more-d summary {
+  min-height: 40px;
+  display: flex;
+  align-items: center;
+  padding: 0 10px;
+  font: 12px var(--f-mono);
+  cursor: pointer;
+}
+.more-d summary:focus-visible {
+  outline: 2px solid var(--fg);
+  outline-offset: -2px;
+}
+.more-d[open] summary {
+  border-bottom: 1px solid var(--line);
+}
+.more-d .diff-off {
+  margin: 0;
+}
+.hdrs {
+  padding: 8px 10px 4px;
+}
+.hdrs + .hdrs {
+  border-top: 1px solid var(--line);
+}
+.hdrs h4 {
+  margin-bottom: 6px;
+}
+.hdrs dl {
+  display: grid;
+  grid-template-columns: minmax(90px, max-content) minmax(0, 1fr);
+  gap: 2px 12px;
+  font: 11.5px/1.6 var(--f-mono);
+}
+.hdrs dt {
+  color: var(--muted);
+}
+.hdrs dd {
+  margin: 0;
+  overflow-wrap: anywhere;
 }
 .note {
   margin-top: 10px;
@@ -812,6 +910,12 @@ ul {
 .btn.ghost {
   border-color: transparent;
   color: var(--muted);
+}
+.btn.small {
+  margin-top: 10px;
+  min-height: 36px;
+  padding: 0 12px;
+  font-size: 12px;
 }
 
 /* ---------- rack ---------- */
@@ -1262,7 +1366,9 @@ input.fader:focus-visible {
   .seg button,
   .mod-patch select,
   .mod-patch input,
-  .btn {
+  .btn,
+  .btn.small,
+  .more-d summary {
     min-height: 44px;
   }
   .sw {

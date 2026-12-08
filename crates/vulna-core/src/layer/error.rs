@@ -1,19 +1,31 @@
 use std::{
     sync::Arc,
     task::{Context, Poll},
+    time::Duration,
 };
 
 use http::{HeaderValue, Request, Response, header};
+use http_body_util::BodyExt;
 use tower::{Layer, Service};
 
 use super::BoxFuture;
-use crate::{body, body::ProxyBody, engine::Decision};
+use crate::{
+    body,
+    body::ProxyBody,
+    capture::{Exchange, Side},
+    engine::Decision,
+};
+
+/// How long a replaced upstream body is read for capture.
+const CAPTURE_DRAIN: Duration = Duration::from_secs(10);
 
 /// Replaces the upstream response with the status and body chosen by the engine.
 ///
 /// The upstream is still called, so the original status stays visible in the
 /// [`UpstreamOutcome`](crate::UpstreamOutcome) carried over in the extensions.
 /// CORS headers (`access-control-*`, `vary`) are kept from the upstream response.
+/// When the request is captured, the replaced upstream body is still read in the
+/// background, up to the capture limit, so the drawer can show both.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct InjectErrorLayer;
 
@@ -49,13 +61,17 @@ where
             .extensions()
             .get::<Arc<Decision>>()
             .and_then(|d| d.replacement().map(|(s, b)| (s, b.clone())));
+        let exchange = req.extensions().get::<Arc<Exchange>>().cloned();
         let fut = self.inner.call(req);
         Box::pin(async move {
             let res = fut.await?;
             let Some((status, bytes)) = replacement else {
                 return Ok(res);
             };
-            let (parts, _upstream_body) = res.into_parts();
+            let (parts, upstream_body) = res.into_parts();
+            if let Some(exchange) = exchange {
+                tokio::spawn(drain_for_capture(upstream_body, exchange));
+            }
             let content_type = if bytes.trim_ascii_start().starts_with(b"{")
                 || bytes.trim_ascii_start().starts_with(b"[")
             {
@@ -79,4 +95,16 @@ where
             Ok(replaced)
         })
     }
+}
+
+async fn drain_for_capture(mut body: ProxyBody, exchange: Arc<Exchange>) {
+    let read = async {
+        while !exchange.is_full(Side::Upstream) {
+            match body.frame().await {
+                Some(Ok(_)) => {}
+                Some(Err(_)) | None => break,
+            }
+        }
+    };
+    let _ = tokio::time::timeout(CAPTURE_DRAIN, read).await;
 }

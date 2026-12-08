@@ -5,7 +5,7 @@ use std::{sync::Arc, time::Duration};
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-use crate::rule::ModuleKind;
+use crate::{capture::Exchange, rule::ModuleKind};
 
 /// What the upstream did, attached to the response extensions by the transport.
 #[derive(Clone, Debug)]
@@ -60,6 +60,40 @@ pub struct RequestEvent {
     pub error: Option<String>,
     /// The request asked for a protocol upgrade (WebSocket).
     pub upgrade: bool,
+    /// What happened to the response body after the headers went out; empty
+    /// when no response was sent.
+    pub body: Option<BodyOutcome>,
+    /// Headers and bodies were captured and can be fetched by `seq`.
+    pub captured: bool,
+}
+
+/// How far a body got.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum BodyState {
+    /// Still being sent.
+    #[default]
+    Streaming,
+    /// Sent to the end.
+    Complete,
+    /// Broke off with an error, for example because the upstream closed the
+    /// connection in the middle of the body.
+    Failed,
+    /// The receiving side went away before the end.
+    Abandoned,
+}
+
+/// The response body as the client received it.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct BodyOutcome {
+    pub state: BodyState,
+    /// Body bytes sent to the client.
+    pub bytes: u64,
+    /// Time from the response headers to the end of the body.
+    pub ms: f64,
+    pub error: Option<String>,
 }
 
 impl RequestEvent {
@@ -70,8 +104,24 @@ impl RequestEvent {
 }
 
 /// Receives every [`RequestEvent`]. Implementations must not block.
+///
+/// An event is recorded once its response headers are sent (or the client goes
+/// away first). When the response has a body, [`EventSink::finish`] follows with
+/// the same event once the body ends.
 pub trait EventSink: Send + Sync + 'static {
     fn record(&self, event: RequestEvent);
+
+    /// Records an event whose headers and bodies are captured in `exchange`.
+    /// The exchange keeps filling while the body streams.
+    fn record_captured(&self, event: RequestEvent, exchange: Arc<Exchange>) {
+        let _ = exchange;
+        self.record(event);
+    }
+
+    /// The response body of a recorded event ended; `event.body` says how.
+    fn finish(&self, event: RequestEvent) {
+        let _ = event;
+    }
 }
 
 impl<F> EventSink for F
@@ -84,7 +134,7 @@ where
 }
 
 /// Sends every event to several sinks, in order.
-pub struct Tee(pub Vec<std::sync::Arc<dyn EventSink>>);
+pub struct Tee(pub Vec<Arc<dyn EventSink>>);
 
 impl std::fmt::Debug for Tee {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -92,14 +142,30 @@ impl std::fmt::Debug for Tee {
     }
 }
 
-impl EventSink for Tee {
-    fn record(&self, event: RequestEvent) {
+impl Tee {
+    fn each(&self, event: RequestEvent, f: impl Fn(&dyn EventSink, RequestEvent)) {
         if let Some((last, rest)) = self.0.split_last() {
             for sink in rest {
-                sink.record(event.clone());
+                f(&**sink, event.clone());
             }
-            last.record(event);
+            f(&**last, event);
         }
+    }
+}
+
+impl EventSink for Tee {
+    fn record(&self, event: RequestEvent) {
+        self.each(event, EventSink::record);
+    }
+
+    fn record_captured(&self, event: RequestEvent, exchange: Arc<Exchange>) {
+        self.each(event, |sink, event| {
+            sink.record_captured(event, Arc::clone(&exchange));
+        });
+    }
+
+    fn finish(&self, event: RequestEvent) {
+        self.each(event, EventSink::finish);
     }
 }
 

@@ -12,6 +12,8 @@
 //! before any response, will need a hook in the transport.
 
 pub mod body;
+pub mod capture;
+pub mod codec;
 pub mod config;
 pub mod engine;
 pub mod event;
@@ -20,8 +22,14 @@ pub mod layer;
 pub mod rule;
 
 pub use body::{BoxError, ProxyBody};
-pub use config::{Config, ConfigError, PanelConfig, ProxyConfig, UpstreamConfig};
+pub use capture::{
+    CaptureSettings, CaptureUsage, CapturedBody, CapturedExchange, CapturedHeader, CapturedMessage,
+    Exchange,
+};
+pub use config::{CaptureConfig, Config, ConfigError, PanelConfig, ProxyConfig, UpstreamConfig};
 pub use engine::{Applied, Decision, Effect, Engine};
-pub use event::{AppliedModule, EventSink, NoopSink, RequestEvent, Tee, UpstreamOutcome};
+pub use event::{
+    AppliedModule, BodyOutcome, BodyState, EventSink, NoopSink, RequestEvent, Tee, UpstreamOutcome,
+};
 pub use layer::{Pipeline, pipeline};
 pub use rule::{HeaderMatch, Module, ModuleKind, Percent, Rule, RuleConfig, RuleError, RuleSet};

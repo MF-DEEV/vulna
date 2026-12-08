@@ -1,4 +1,5 @@
 import type { ApiErrorBody } from "../bindings/ApiErrorBody";
+import type { CapturedExchange } from "../bindings/CapturedExchange";
 import type { RuleConfig } from "../bindings/RuleConfig";
 import type { Status } from "../bindings/Status";
 
@@ -48,6 +49,8 @@ const ruleUrl = (id: string) => `/api/rules/${encodeURIComponent(id)}`;
 
 export const api = {
   arm: (armed: boolean) => call<Status>("PUT", "/api/arm", { armed }),
+  capture: (enabled: boolean) => call<Status>("PUT", "/api/capture", { enabled }),
+  exchange: (seq: number) => call<CapturedExchange>("GET", `/api/events/${String(seq)}/body`),
   createRule: (rule: RuleConfig) => call<RuleConfig>("POST", "/api/rules", rule),
   updateRule: (id: string, rule: RuleConfig) => call<RuleConfig>("PUT", ruleUrl(id), rule),
   deleteRule: (id: string) => call<undefined>("DELETE", ruleUrl(id)),

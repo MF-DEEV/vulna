@@ -1,4 +1,4 @@
-import { createEffect, createSignal, on, onCleanup, onMount } from "solid-js";
+import { createEffect, createMemo, createSignal, on, onCleanup, onMount } from "solid-js";
 import type { RequestEvent } from "./bindings/RequestEvent";
 import { CommandPalette, type Command } from "./components/CommandPalette";
 import { Drawer } from "./components/Drawer";
@@ -8,6 +8,7 @@ import { Readouts } from "./components/Readouts";
 import { Scope } from "./components/Scope";
 import { TopBar, type View } from "./components/TopBar";
 import { api } from "./lib/api";
+import { indexOfSeq } from "./lib/buffer";
 import { createLive } from "./lib/live";
 import { focusById, focusModule } from "./lib/focus";
 import { createRack } from "./lib/rack";
@@ -25,7 +26,18 @@ export function App() {
   const rack = createRack(live.rules);
   const [view, setView] = createSignal<View>(viewFromHash("monitor"));
   const [armError, setArmError] = createSignal<string | null>(null);
-  const [selected, setSelected] = createSignal<RequestEvent | null>(null);
+  const [picked, setPicked] = createSignal<RequestEvent | null>(null);
+  /**
+   * The picked request as the buffer holds it now: its body may have ended since
+   * it was picked. Once it leaves the buffer the last known copy stays.
+   */
+  const selected = createMemo(() => {
+    const p = picked();
+    if (!p) return null;
+    const events = live.events();
+    const now = events[indexOfSeq(events, p.seq)];
+    return now?.id === p.id && now.started_at_ms === p.started_at_ms ? now : p;
+  });
   const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
   const stacked = window.matchMedia("(max-width: 1100px)");
   const online = () => live.connection() === "open";
@@ -56,8 +68,14 @@ export function App() {
     setArmError(result.ok ? null : result.message);
   };
 
+  const capture = async (enabled: boolean) => {
+    const result = await api.capture(enabled);
+    return result.ok ? null : result.message;
+  };
+  const capturing = () => live.status()?.capture.enabled ?? false;
+
   const select = (event: RequestEvent, by: SelectedBy) => {
-    setSelected(event);
+    setPicked(event);
     // On narrow screens the drawer sits below the log; bring it into view for a
     // tap or click. Keyboard users stay in the list and hear the row instead.
     if (by === "pointer" && stacked.matches) {
@@ -74,6 +92,13 @@ export function App() {
       hint: "ARM switch",
       disabled: !online(),
       run: () => void arm(!armed()),
+    },
+    {
+      id: "capture",
+      label: capturing() ? "Turn body capture off" : "Turn body capture on",
+      hint: "capture headers and bodies",
+      disabled: !online(),
+      run: () => void capture(!capturing()),
     },
     {
       id: "monitor",
@@ -176,7 +201,12 @@ export function App() {
           />
           <div class="split" id="log" tabIndex={-1}>
             <Log events={live.events()} selected={selected()} onSelect={select} />
-            <Drawer event={selected()} />
+            <Drawer
+              event={selected()}
+              capture={live.status()?.capture ?? null}
+              online={online()}
+              onCapture={capture}
+            />
           </div>
         </div>
         <div id="view-rack" role="tabpanel" aria-labelledby="tab-rack" hidden={view() !== "rack"}>

@@ -12,8 +12,11 @@ use tokio::net::TcpListener;
 use tokio_tungstenite::tungstenite::{self, Message, client::IntoClientRequest};
 use tokio_util::sync::CancellationToken;
 use tower::ServiceExt;
-use vulna_api::{AppState, ProxyInfo, ServerMessage, UpstreamInfo, router};
-use vulna_core::{Config, Engine, RequestEvent, RuleSet};
+use vulna_api::{AppState, EventLog, ProxyInfo, ServerMessage, UpstreamInfo, router};
+use vulna_core::{
+    BodyState, Config, Engine, EventSink, ProxyBody, RequestEvent, RuleSet, UpstreamOutcome, body,
+    pipeline,
+};
 
 struct Api {
     state: AppState,
@@ -131,6 +134,8 @@ fn event(id: u64) -> RequestEvent {
         applied: vec![],
         error: None,
         upgrade: false,
+        body: None,
+        captured: false,
     }
 }
 
@@ -492,6 +497,26 @@ async fn websocket_streams_snapshot_events_and_changes() {
         ServerMessage::Event { event } if event.id == 2
     ));
 
+    api.call("PUT", "/api/capture", Some(json!({ "enabled": true })))
+        .await;
+    assert!(matches!(
+        next_message(&mut socket).await,
+        ServerMessage::Capture { capture } if capture.enabled
+    ));
+    through_pipeline(&api.engine, &sink, "/api/x").await;
+    assert!(matches!(
+        next_message(&mut socket).await,
+        ServerMessage::Event { event } if event.captured && event.body.as_ref().is_some_and(|b| b.state == BodyState::Streaming)
+    ));
+    match next_message(&mut socket).await {
+        ServerMessage::Body { seq, body } => {
+            assert_eq!(seq, 3);
+            assert_eq!(body.state, BodyState::Complete);
+            assert_eq!(body.bytes, 17);
+        }
+        other => panic!("expected body, got {other:?}"),
+    }
+
     api.call("PUT", "/api/arm", Some(json!({ "armed": true })))
         .await;
     assert!(matches!(
@@ -524,4 +549,109 @@ async fn websocket_streams_snapshot_events_and_changes() {
         .expect("server stops")
         .unwrap()
         .unwrap();
+}
+
+/// Answers `{"path":"<path>"}` and reports itself like the real transport does.
+async fn echo_upstream(
+    req: axum::http::Request<ProxyBody>,
+) -> Result<axum::http::Response<ProxyBody>, std::convert::Infallible> {
+    let path = req.uri().path().to_owned();
+    req.into_body().collect().await.unwrap();
+    let mut res = axum::http::Response::new(body::full(format!(r#"{{"path":"{path}"}}"#)));
+    res.extensions_mut().insert(UpstreamOutcome {
+        upstream: Some("api".into()),
+        status: Some(200),
+        elapsed: Duration::from_millis(1),
+        error: None,
+    });
+    Ok(res)
+}
+
+/// Sends one request through the real pipeline into `sink`, reading the whole
+/// response.
+async fn through_pipeline(engine: &Arc<Engine>, sink: &Arc<dyn EventSink>, path: &str) {
+    let svc =
+        pipeline(Arc::clone(engine), Arc::clone(sink)).service(tower::service_fn(echo_upstream));
+    let req = axum::http::Request::post(path)
+        .header("x-app", "1")
+        .body(body::full("ping"))
+        .unwrap();
+    let res = svc.oneshot(req).await.unwrap();
+    res.into_body().collect().await.unwrap();
+}
+
+#[tokio::test]
+async fn serves_captured_bodies_by_seq() {
+    let api = Api::new("bodies");
+    let sink = api.state.event_sink();
+    through_pipeline(&api.engine, &sink, "/off").await;
+
+    let (status, body) = api
+        .call("PUT", "/api/capture", Some(json!({ "enabled": true })))
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["capture"]["enabled"], true);
+    assert_eq!(body["capture"]["max_body_bytes"], 65536);
+    through_pipeline(&api.engine, &sink, "/on").await;
+
+    let (status, events) = api.call("GET", "/api/events", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(events[0]["captured"], false);
+    assert_eq!(events[1]["captured"], true);
+    assert_eq!(events[1]["body"]["state"], "complete");
+    assert_eq!(events[1]["body"]["bytes"], 14);
+
+    let (status, exchange) = api.call("GET", "/api/events/2/body", None).await;
+    assert_eq!(status, StatusCode::OK, "{exchange}");
+    assert_eq!(exchange["request"]["body"]["text"], "ping");
+    assert_eq!(exchange["request"]["headers"][0]["name"], "x-app");
+    assert_eq!(exchange["upstream"]["status"], 200);
+    assert_eq!(exchange["upstream"]["body"]["text"], r#"{"path":"/on"}"#);
+    assert_eq!(exchange["delivered"]["body"]["text"], r#"{"path":"/on"}"#);
+    assert_eq!(exchange["delivered"]["body"]["state"], "complete");
+    assert_eq!(exchange["limit"], 65536);
+
+    let (status, body) = api.call("GET", "/api/events/1/body", None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert!(body["error"].as_str().unwrap().contains("capture was off"));
+    let (status, body) = api.call("GET", "/api/events/99/body", None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert!(body["error"].as_str().unwrap().contains("not in the log"));
+    let (status, body) = api.call("GET", "/api/events/x/body", None).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(body["error"].is_string());
+
+    let (status, _) = api
+        .call("PUT", "/api/capture", Some(json!({ "enabled": 1 })))
+        .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    let (_, body) = api
+        .call("PUT", "/api/capture", Some(json!({ "enabled": false })))
+        .await;
+    assert_eq!(body["capture"]["enabled"], false);
+    assert!(!api.engine.capture().enabled);
+}
+
+#[tokio::test]
+async fn old_captures_are_let_go_to_stay_within_the_budget() {
+    let engine = Arc::new(Engine::new(RuleSet::default(), Some(1)));
+    engine.set_capture(true);
+    let (hub, _) = tokio::sync::broadcast::channel(64);
+    // Each request keeps 4 + 15 + 15 bytes; room for three of them.
+    let log = Arc::new(EventLog::with_budget(100, 102, hub));
+    let sink = Arc::clone(&log) as Arc<dyn EventSink>;
+    for path in ["/one", "/two", "/abc", "/xyz"] {
+        through_pipeline(&engine, &sink, path).await;
+    }
+    assert!(engine.capture_usage().bytes() <= 102);
+    assert_eq!(
+        log.exchange(1).unwrap_err(),
+        vulna_api::MissingExchange::Evicted
+    );
+    for seq in 2..=4 {
+        assert!(log.exchange(seq).is_ok(), "{seq}");
+    }
+    drop(log);
+    drop(sink);
+    assert_eq!(engine.capture_usage().bytes(), 0);
 }

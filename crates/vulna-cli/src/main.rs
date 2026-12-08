@@ -58,6 +58,8 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
 
     let engine = Arc::new(Engine::new(rules, config.seed));
     engine.set_armed(config.armed);
+    engine.set_capture(config.capture.enabled);
+    engine.set_max_body_bytes(config.capture.max_body_bytes());
     let proxy = Proxy::new(Arc::clone(&engine), upstreams);
 
     let (proxy_listener, proxy_addr) = bind(config.proxy.listen, "proxy").await?;

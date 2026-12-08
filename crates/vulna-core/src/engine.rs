@@ -4,7 +4,7 @@ use std::{
     fmt,
     sync::{
         Arc, Mutex, PoisonError,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     time::Duration,
 };
@@ -14,7 +14,10 @@ use bytes::Bytes;
 use http::{Request, StatusCode};
 use rand::{Rng, RngExt, SeedableRng, rngs::StdRng};
 
-use crate::rule::{CompiledModule, ModuleKind, Percent, RuleSet};
+use crate::{
+    capture::{CaptureSettings, CaptureUsage, DEFAULT_MAX_BODY_BYTES, MAX_BODY_BYTES},
+    rule::{CompiledModule, ModuleKind, Percent, RuleSet},
+};
 
 /// The concrete effect of a fired rule, with randomness already resolved.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -52,9 +55,15 @@ impl Applied {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Decision {
     applied: Vec<Applied>,
+    /// Per-body limit when headers and bodies are captured for this request.
+    capture: Option<(usize, CaptureUsage)>,
 }
 
 impl Decision {
+    pub(crate) fn capture(&self) -> Option<&(usize, CaptureUsage)> {
+        self.capture.as_ref()
+    }
+
     #[must_use]
     pub fn applied(&self) -> &[Applied] {
         &self.applied
@@ -89,14 +98,18 @@ impl Decision {
 
 type DynRng = Box<dyn Rng + Send>;
 
-/// Holds the live rule set, the ARM switch and the random source.
+/// Holds the live rule set, the ARM switch, the body capture switch and the
+/// random source.
 ///
 /// Rules are evaluated in order. Each enabled rule that matches rolls its own
 /// probability; at most one rule per module kind fires, so a request can be delayed
-/// and fail, but is never delayed twice.
+/// and fail, but is never delayed twice. Capture does not depend on ARM.
 pub struct Engine {
     rules: ArcSwap<RuleSet>,
     armed: AtomicBool,
+    capture: AtomicBool,
+    max_body_bytes: AtomicUsize,
+    capture_usage: CaptureUsage,
     rng: Mutex<DynRng>,
 }
 
@@ -115,6 +128,9 @@ impl Engine {
         Self {
             rules: ArcSwap::from_pointee(rules),
             armed: AtomicBool::new(false),
+            capture: AtomicBool::new(false),
+            max_body_bytes: AtomicUsize::new(DEFAULT_MAX_BODY_BYTES),
+            capture_usage: CaptureUsage::default(),
             rng: Mutex::new(Box::new(rng)),
         }
     }
@@ -136,6 +152,31 @@ impl Engine {
     }
 
     #[must_use]
+    pub fn capture(&self) -> CaptureSettings {
+        CaptureSettings {
+            enabled: self.capture.load(Ordering::Relaxed),
+            max_body_bytes: self.max_body_bytes.load(Ordering::Relaxed) as u64,
+        }
+    }
+
+    /// Turns capture on or off for requests that start from now on.
+    pub fn set_capture(&self, enabled: bool) {
+        self.capture.store(enabled, Ordering::Relaxed);
+    }
+
+    /// Sets the per-body limit, clamped to `1..=`[`MAX_BODY_BYTES`].
+    pub fn set_max_body_bytes(&self, bytes: usize) {
+        self.max_body_bytes
+            .store(bytes.clamp(1, MAX_BODY_BYTES), Ordering::Relaxed);
+    }
+
+    /// Bytes kept by the exchanges this engine's requests captured.
+    #[must_use]
+    pub fn capture_usage(&self) -> &CaptureUsage {
+        &self.capture_usage
+    }
+
+    #[must_use]
     pub fn rules(&self) -> Arc<RuleSet> {
         self.rules.load_full()
     }
@@ -145,8 +186,17 @@ impl Engine {
     }
 
     pub fn decide<B>(&self, req: &Request<B>) -> Decision {
+        let capture = self.capture.load(Ordering::Relaxed).then(|| {
+            (
+                self.max_body_bytes.load(Ordering::Relaxed),
+                self.capture_usage.clone(),
+            )
+        });
         if !self.is_armed() {
-            return Decision::default();
+            return Decision {
+                applied: Vec::new(),
+                capture,
+            };
         }
         let rules = self.rules.load();
         let mut applied: Vec<Applied> = Vec::new();
@@ -183,7 +233,7 @@ impl Engine {
             });
         }
 
-        Decision { applied }
+        Decision { applied, capture }
     }
 }
 

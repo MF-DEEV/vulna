@@ -18,7 +18,10 @@ use hyper_util::{
 };
 use tokio::{net::TcpListener, sync::oneshot};
 use tokio_tungstenite::tungstenite::Message;
-use vulna_core::{Engine, Module, Percent, RequestEvent, RuleConfig, RuleSet, UpstreamConfig};
+use vulna_core::{
+    BodyState, Engine, EventSink, Exchange, Module, Percent, RequestEvent, RuleConfig, RuleSet,
+    UpstreamConfig,
+};
 use vulna_proxy::{Proxy, Upstreams};
 
 type TestBody = UnsyncBoxBody<Bytes, Infallible>;
@@ -130,9 +133,34 @@ async fn spawn_ws_upstream() -> SocketAddr {
     addr
 }
 
+/// Keeps every event, updated in place when its body ends, plus captured exchanges.
+#[derive(Default)]
+struct Sink {
+    events: Mutex<Vec<RequestEvent>>,
+    exchanges: Mutex<Vec<(u64, Arc<Exchange>)>>,
+}
+
+impl EventSink for Sink {
+    fn record(&self, event: RequestEvent) {
+        self.events.lock().unwrap().push(event);
+    }
+
+    fn record_captured(&self, event: RequestEvent, exchange: Arc<Exchange>) {
+        self.exchanges.lock().unwrap().push((event.id, exchange));
+        self.record(event);
+    }
+
+    fn finish(&self, event: RequestEvent) {
+        let mut events = self.events.lock().unwrap();
+        if let Some(slot) = events.iter_mut().find(|e| e.id == event.id) {
+            *slot = event;
+        }
+    }
+}
+
 struct Harness {
     addr: SocketAddr,
-    events: Arc<Mutex<Vec<RequestEvent>>>,
+    sink: Arc<Sink>,
     engine: Arc<Engine>,
     _shutdown: oneshot::Sender<()>,
 }
@@ -144,24 +172,20 @@ impl Harness {
         let proxy = Proxy::new(Arc::clone(&engine), Upstreams::new(&upstreams).unwrap());
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
-        let events = Arc::new(Mutex::new(Vec::new()));
-        let sink_events = Arc::clone(&events);
+        let sink = Arc::new(Sink::default());
+        let proxy_sink = Arc::clone(&sink) as Arc<dyn EventSink>;
         let (tx, rx) = oneshot::channel::<()>();
         tokio::spawn(async move {
             proxy
-                .serve(
-                    listener,
-                    Arc::new(move |e| sink_events.lock().unwrap().push(e)),
-                    async {
-                        let _ = rx.await;
-                    },
-                )
+                .serve(listener, proxy_sink, async {
+                    let _ = rx.await;
+                })
                 .await
                 .unwrap();
         });
         Self {
             addr,
-            events,
+            sink,
             engine,
             _shutdown: tx,
         }
@@ -196,7 +220,25 @@ impl Harness {
     }
 
     fn events(&self) -> Vec<RequestEvent> {
-        self.events.lock().unwrap().clone()
+        self.sink.events.lock().unwrap().clone()
+    }
+
+    fn exchange(&self, id: u64) -> Arc<Exchange> {
+        let exchanges = self.sink.exchanges.lock().unwrap();
+        let (_, exchange) = exchanges.iter().find(|(i, _)| *i == id).unwrap();
+        Arc::clone(exchange)
+    }
+
+    /// Waits up to two seconds for `done` to hold for the recorded events.
+    async fn wait_for(&self, done: impl Fn(&[RequestEvent]) -> bool) -> Vec<RequestEvent> {
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            let events = self.events();
+            if done(&events) || Instant::now() > deadline {
+                return events;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
     }
 }
 
@@ -627,11 +669,7 @@ async fn records_requests_the_client_abandons() {
     tokio::time::sleep(Duration::from_millis(200)).await;
     drop(stream);
 
-    let deadline = Instant::now() + Duration::from_secs(1);
-    while h.events().is_empty() && Instant::now() < deadline {
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    let events = h.events();
+    let events = h.wait_for(|e| !e.is_empty()).await;
     assert_eq!(events.len(), 1, "abandoned request was not recorded");
     assert_eq!(events[0].status, None);
     assert_eq!(events[0].applied[0].rule_id, "slow");
@@ -645,4 +683,158 @@ async fn strips_hop_by_hop_headers_from_responses() {
     assert!(!res.headers().contains_key("keep-alive"));
     assert!(!res.headers().contains_key("x-hop"));
     assert_eq!(res.headers()["x-upstream"], "1");
+}
+
+/// Answers every request with a 100-byte `content-length` but sends only `sent`
+/// bytes before closing the connection.
+async fn spawn_truncating_upstream(sent: usize) -> SocketAddr {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        loop {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            tokio::spawn(async move {
+                let mut buf = [0u8; 4096];
+                let _ = stream.read(&mut buf).await;
+                let head = "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 100\r\n\r\n";
+                let _ = stream.write_all(head.as_bytes()).await;
+                let _ = stream.write_all(&vec![b'x'; sent]).await;
+                let _ = stream.shutdown().await;
+            });
+        }
+    });
+    addr
+}
+
+#[tokio::test]
+async fn a_body_the_upstream_cuts_short_is_logged_as_failed() {
+    let up = spawn_truncating_upstream(10).await;
+    let h = Harness::start(vec![upstream("api", up, "/")], vec![], 0).await;
+    let req = Request::get(h.url("/api/feed"))
+        .body(Full::default())
+        .unwrap();
+    let (res, _) = h.request(req).await;
+    assert_eq!(res.status(), StatusCode::OK);
+    assert!(res.into_body().collect().await.is_err());
+
+    let events = h
+        .wait_for(|e| {
+            e.first()
+                .and_then(|e| e.body.as_ref())
+                .is_some_and(|b| b.state != BodyState::Streaming)
+        })
+        .await;
+    let event = &events[0];
+    assert_eq!(event.status, Some(200));
+    let body = event.body.as_ref().unwrap();
+    assert_eq!(body.state, BodyState::Failed, "{body:?}");
+    assert_eq!(body.bytes, 10);
+    assert!(body.error.is_some());
+}
+
+#[tokio::test]
+async fn complete_bodies_are_counted() {
+    let h = Harness::with_http_upstream(vec![], 0).await;
+    let (_, text, _) = h.get("/api/x").await;
+    let events = h
+        .wait_for(|e| {
+            e.first()
+                .and_then(|e| e.body.as_ref())
+                .is_some_and(|b| b.state == BodyState::Complete)
+        })
+        .await;
+    let body = events[0].body.clone().unwrap();
+    assert_eq!(body.state, BodyState::Complete);
+    assert_eq!(body.bytes, text.len() as u64);
+}
+
+#[tokio::test]
+async fn a_client_leaving_mid_stream_abandons_the_body() {
+    let h = Harness::with_http_upstream(vec![], 0).await;
+    let req = Request::get(h.url("/sse")).body(Full::default()).unwrap();
+    let (res, _) = h.request(req).await;
+    let mut body = res.into_body();
+    body.frame().await.unwrap().unwrap();
+    drop(body);
+    let events = h
+        .wait_for(|e| {
+            e.first()
+                .and_then(|e| e.body.as_ref())
+                .is_some_and(|b| b.state != BodyState::Streaming)
+        })
+        .await;
+    let body = events[0].body.clone().unwrap();
+    assert_eq!(body.state, BodyState::Abandoned, "{body:?}");
+    assert_eq!(body.bytes, "data: tick 0\n\n".len() as u64);
+}
+
+async fn gzip_handler(req: Request<Incoming>) -> Result<Response<TestBody>, Infallible> {
+    use std::io::Write as _;
+
+    let sent = req.into_body().collect().await.unwrap().to_bytes();
+    let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    write!(
+        gz,
+        r#"{{"echo":{},"items":[1,2,3]}}"#,
+        String::from_utf8_lossy(&sent)
+    )
+    .unwrap();
+    Ok(Response::builder()
+        .header("content-type", "application/json")
+        .header("content-encoding", "gzip")
+        .body(full(gz.finish().unwrap()))
+        .unwrap())
+}
+
+#[tokio::test]
+async fn captures_compressed_bodies_end_to_end() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let up = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        loop {
+            let (stream, _) = listener.accept().await.unwrap();
+            tokio::spawn(hyper::server::conn::http1::Builder::new().serve_connection(
+                TokioIo::new(stream),
+                hyper::service::service_fn(gzip_handler),
+            ));
+        }
+    });
+    let h = Harness::start(vec![upstream("api", up, "/")], vec![], 0).await;
+    h.engine.set_capture(true);
+
+    let req = Request::post(h.url("/api/orders"))
+        .header("content-type", "application/json")
+        .body(Full::new(Bytes::from_static(b"\"qty\"")))
+        .unwrap();
+    let (res, _) = h.request(req).await;
+    assert_eq!(res.headers()["content-encoding"], "gzip");
+    let wire = res.into_body().collect().await.unwrap().to_bytes();
+
+    let events = h
+        .wait_for(|e| {
+            e.first()
+                .and_then(|e| e.body.as_ref())
+                .is_some_and(|b| b.state == BodyState::Complete)
+        })
+        .await;
+    assert!(events[0].captured);
+    let snap = h.exchange(events[0].id).snapshot();
+    assert_eq!(snap.request.body.text.as_deref(), Some("\"qty\""));
+    assert!(
+        snap.request
+            .headers
+            .iter()
+            .any(|x| x.name == "content-type" && x.value == "application/json")
+    );
+    let expected = r#"{"echo":"qty","items":[1,2,3]}"#;
+    for message in [snap.upstream.unwrap(), snap.delivered.unwrap()] {
+        assert_eq!(message.status, Some(200));
+        assert_eq!(message.body.text.as_deref(), Some(expected));
+        assert!(message.body.decoded);
+        assert_eq!(message.body.encoding.as_deref(), Some("gzip"));
+        assert_eq!(message.body.size, wire.len() as u64);
+        assert_eq!(message.body.state, BodyState::Complete);
+    }
 }

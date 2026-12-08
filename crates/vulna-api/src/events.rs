@@ -1,75 +1,211 @@
 use std::{
     collections::VecDeque,
-    sync::{Mutex, PoisonError},
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
 };
 
 use tokio::sync::broadcast;
-use vulna_core::{EventSink, RequestEvent};
+use vulna_core::{EventSink, Exchange, RequestEvent};
 
 use crate::types::ServerMessage;
 
-/// Keeps the most recent events in a fixed-size ring buffer and pushes every new
-/// one to connected panels.
+/// Captured bytes kept across all requests before the oldest captures are let go.
+pub const CAPTURE_BUDGET_BYTES: usize = 64 * 1024 * 1024;
+
+#[derive(Debug)]
+struct Entry {
+    event: RequestEvent,
+    exchange: Option<Arc<Exchange>>,
+}
+
+#[derive(Debug, Default)]
+struct Inner {
+    entries: VecDeque<Entry>,
+    /// The last sequence number handed out.
+    last: u64,
+    /// No entry below this `seq` holds an exchange.
+    captured_from: u64,
+}
+
+impl Inner {
+    fn index_of(&self, seq: u64) -> Option<usize> {
+        // Sequence numbers are contiguous, so the index can be computed.
+        let first = self.entries.front()?.event.seq;
+        let index = usize::try_from(seq.checked_sub(first)?).ok()?;
+        (index < self.entries.len()).then_some(index)
+    }
+}
+
+/// Why the bodies of a request can't be served.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MissingExchange {
+    /// The request is no longer (or not yet) in the log.
+    UnknownRequest,
+    /// Capture was off when the request ran.
+    NotCaptured,
+    /// The bodies were let go to stay within [`CAPTURE_BUDGET_BYTES`].
+    Evicted,
+}
+
+/// Keeps the most recent events in a fixed-size ring buffer, with their captured
+/// headers and bodies, and pushes every new event to connected panels.
 #[derive(Debug)]
 pub struct EventLog {
     capacity: usize,
-    /// The buffer and the last sequence number handed out.
-    buffer: Mutex<(VecDeque<RequestEvent>, u64)>,
+    budget: usize,
+    inner: Mutex<Inner>,
     hub: broadcast::Sender<ServerMessage>,
 }
 
 impl EventLog {
     #[must_use]
     pub fn new(capacity: usize, hub: broadcast::Sender<ServerMessage>) -> Self {
+        Self::with_budget(capacity, CAPTURE_BUDGET_BYTES, hub)
+    }
+
+    /// Like [`EventLog::new`], keeping captured bodies up to `budget` bytes.
+    #[must_use]
+    pub fn with_budget(
+        capacity: usize,
+        budget: usize,
+        hub: broadcast::Sender<ServerMessage>,
+    ) -> Self {
         let capacity = capacity.max(1);
         Self {
             capacity,
-            buffer: Mutex::new((VecDeque::with_capacity(capacity), 0)),
+            budget,
+            inner: Mutex::new(Inner {
+                entries: VecDeque::with_capacity(capacity),
+                ..Inner::default()
+            }),
             hub,
         }
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Inner> {
+        self.inner.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Up to `limit` most recent events, oldest first.
     #[must_use]
     pub fn recent(&self, limit: usize) -> Vec<RequestEvent> {
-        let guard = self.buffer.lock().unwrap_or_else(PoisonError::into_inner);
-        let buffer = &guard.0;
-        let skip = buffer.len().saturating_sub(limit);
-        buffer.iter().skip(skip).cloned().collect()
+        let inner = self.lock();
+        let skip = inner.entries.len().saturating_sub(limit);
+        inner
+            .entries
+            .iter()
+            .skip(skip)
+            .map(|e| e.event.clone())
+            .collect()
     }
 
     /// Up to `limit` events recorded after `seq`, oldest first, for paging
     /// forward: pass the last `seq` you saw to get the next page.
     #[must_use]
     pub fn after(&self, seq: u64, limit: usize) -> Vec<RequestEvent> {
-        let guard = self.buffer.lock().unwrap_or_else(PoisonError::into_inner);
-        let buffer = &guard.0;
-        // Sequence numbers are contiguous, so the start index can be computed.
-        let first = buffer.front().map_or(0, |e| e.seq);
+        let inner = self.lock();
+        let first = inner.entries.front().map_or(0, |e| e.event.seq);
         let skip =
             usize::try_from(seq.saturating_add(1).saturating_sub(first)).unwrap_or(usize::MAX);
-        buffer.iter().skip(skip).take(limit).cloned().collect()
+        inner
+            .entries
+            .iter()
+            .skip(skip)
+            .take(limit)
+            .map(|e| e.event.clone())
+            .collect()
+    }
+
+    /// The captured headers and bodies of request `seq`.
+    pub fn exchange(&self, seq: u64) -> Result<Arc<Exchange>, MissingExchange> {
+        let inner = self.lock();
+        let entry = inner
+            .index_of(seq)
+            .and_then(|i| inner.entries.get(i))
+            .ok_or(MissingExchange::UnknownRequest)?;
+        match &entry.exchange {
+            Some(exchange) => Ok(Arc::clone(exchange)),
+            None if entry.event.captured => Err(MissingExchange::Evicted),
+            None => Err(MissingExchange::NotCaptured),
+        }
     }
 
     #[must_use]
     pub fn capacity(&self) -> usize {
         self.capacity
     }
-}
 
-impl EventSink for EventLog {
-    fn record(&self, mut event: RequestEvent) {
-        let mut guard = self.buffer.lock().unwrap_or_else(PoisonError::into_inner);
-        let (buffer, last) = &mut *guard;
-        *last += 1;
-        event.seq = *last;
-        if buffer.len() == self.capacity {
-            buffer.pop_front();
+    fn push(&self, mut event: RequestEvent, exchange: Option<Arc<Exchange>>) {
+        let mut inner = self.lock();
+        inner.last += 1;
+        event.seq = inner.last;
+        if inner.entries.len() == self.capacity {
+            inner.entries.pop_front();
         }
-        buffer.push_back(event.clone());
+        let over_budget = exchange.as_ref().is_some_and(|e| e.usage() > self.budget);
+        inner.entries.push_back(Entry {
+            event: event.clone(),
+            exchange,
+        });
+        if over_budget {
+            self.evict(&mut inner);
+        }
         // Sent under the lock so subscribers see events in `seq` order; `send`
         // never blocks. No receivers just means no panel is open.
         let _ = self.hub.send(ServerMessage::Event { event });
+    }
+
+    /// Lets go of the oldest captures until the total fits the budget again.
+    /// The newest one is kept, so the request just recorded can be inspected.
+    /// The total is checked as requests are recorded; bodies still streaming
+    /// can take it past the budget by at most their own limits until then.
+    fn evict(&self, inner: &mut Inner) {
+        let Some((newest, probe)) = inner
+            .entries
+            .back()
+            .and_then(|e| Some((e.event.seq, Arc::clone(e.exchange.as_ref()?))))
+        else {
+            return;
+        };
+        let first = inner.entries.front().map_or(newest, |e| e.event.seq);
+        let mut seq = inner.captured_from.max(first);
+        // Requests still streaming hold on to their exchange, so the total only
+        // drops once they finish; the loop still ends at the newest entry.
+        while seq < newest && probe.usage() > self.budget {
+            if let Some(i) = inner.index_of(seq) {
+                inner.entries[i].exchange = None;
+            }
+            seq += 1;
+        }
+        inner.captured_from = seq;
+    }
+}
+
+impl EventSink for EventLog {
+    fn record(&self, event: RequestEvent) {
+        self.push(event, None);
+    }
+
+    fn record_captured(&self, event: RequestEvent, exchange: Arc<Exchange>) {
+        self.push(event, Some(exchange));
+    }
+
+    fn finish(&self, event: RequestEvent) {
+        let Some(body) = event.body.clone() else {
+            return;
+        };
+        let mut inner = self.lock();
+        // Bodies usually end right after their headers, so search from the back.
+        let Some(entry) = inner
+            .entries
+            .iter_mut()
+            .rev()
+            .find(|e| e.event.id == event.id)
+        else {
+            return;
+        };
+        let seq = entry.event.seq;
+        entry.event.body = Some(body.clone());
+        let _ = self.hub.send(ServerMessage::Body { seq, body });
     }
 }
 
@@ -93,6 +229,8 @@ mod tests {
             applied: vec![],
             error: None,
             upgrade: false,
+            body: None,
+            captured: false,
         }
     }
 
@@ -154,6 +292,41 @@ mod tests {
             last = event.seq;
         }
         assert_eq!(last, 16_000);
+    }
+
+    #[test]
+    fn finish_updates_the_event_in_place_and_broadcasts_its_body() {
+        use vulna_core::{BodyOutcome, BodyState};
+
+        let (hub, mut rx) = broadcast::channel(8);
+        let log = EventLog::new(2, hub);
+        log.record(event(7));
+        log.record(event(8));
+        let cut = BodyOutcome {
+            state: BodyState::Failed,
+            bytes: 3,
+            ms: 1.0,
+            error: Some("cut".into()),
+        };
+        log.finish(RequestEvent {
+            body: Some(cut.clone()),
+            ..event(7)
+        });
+        let stored = log.recent(10);
+        assert_eq!(stored[0].seq, 1);
+        assert_eq!(stored[0].body.as_ref(), Some(&cut));
+        assert_eq!(stored[1].body, None);
+
+        let messages: Vec<ServerMessage> = std::iter::from_fn(|| rx.try_recv().ok()).collect();
+        assert!(matches!(&messages[2], ServerMessage::Body { seq: 1, body } if *body == cut));
+
+        // An event that already left the buffer is ignored.
+        log.record(event(9));
+        log.finish(RequestEvent {
+            body: Some(cut),
+            ..event(7)
+        });
+        assert!(log.recent(10).iter().all(|e| e.body.is_none()));
     }
 
     #[test]

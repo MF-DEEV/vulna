@@ -8,12 +8,21 @@ export function moduleTag(a: AppliedModule): string {
   return a.module === "error" ? `${a.tag} injected` : a.tag;
 }
 
+/** `body cut off` or `client left` when the response body did not arrive in full. */
+export function bodyLabel(e: RequestEvent): string | null {
+  if (e.body?.state === "failed") return "body cut off";
+  if (e.body?.state === "abandoned") return "client left";
+  return null;
+}
+
 /** Text label for the log's chaos column. Never empty for a broken request. */
 export function chaosLabel(e: RequestEvent): string {
-  if (e.applied.length > 0) return e.applied.map(moduleTag).join(" · ");
+  const body = bodyLabel(e);
+  if (e.applied.length > 0)
+    return [...e.applied.map(moduleTag), ...(body ? [body] : [])].join(" · ");
   if (e.status === null) return "client left";
   if (e.upstream_status === null) return "upstream down";
-  return "passed";
+  return body ?? "passed";
 }
 
 export const statusText = (e: RequestEvent): string =>

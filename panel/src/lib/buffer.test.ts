@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { RequestEvent } from "../bindings/RequestEvent";
-import { EventBuffer } from "./buffer";
+import { EventBuffer, indexOfSeq } from "./buffer";
 
 const ev = (seq: number): RequestEvent => ({
   id: seq,
@@ -17,6 +17,8 @@ const ev = (seq: number): RequestEvent => ({
   applied: [],
   error: null,
   upgrade: false,
+  body: null,
+  captured: false,
 });
 const seqs = (b: EventBuffer) => b.all.map((e) => e.seq);
 
@@ -78,6 +80,28 @@ describe("EventBuffer", () => {
     b.hello(1, [ev(1), ev(2)]);
     expect(b.hello(2, [ev(500), ev(501)])).toBeNull();
     expect(seqs(b)).toEqual([500, 501]);
+  });
+
+  test("a body update replaces the event it belongs to", () => {
+    const b = new EventBuffer(100);
+    b.push([1, 2, 3].map(ev));
+    const before = b.all[1];
+    const body = { state: "failed" as const, bytes: 9, ms: 2, error: "eof" };
+    b.body(2, body);
+    expect(b.all[1]?.body).toEqual(body);
+    expect(b.all[1]).not.toBe(before);
+    expect(b.all[0]?.body).toBeNull();
+    b.body(99, body);
+    expect(seqs(b)).toEqual([1, 2, 3]);
+  });
+
+  test("indexOfSeq finds events by seq", () => {
+    const list = [2, 3, 5, 8].map(ev);
+    expect(indexOfSeq(list, 5)).toBe(2);
+    expect(indexOfSeq(list, 2)).toBe(0);
+    expect(indexOfSeq(list, 8)).toBe(3);
+    expect(indexOfSeq(list, 4)).toBe(-1);
+    expect(indexOfSeq([], 1)).toBe(-1);
   });
 
   test("an empty hello after traffic means a fresh server", () => {

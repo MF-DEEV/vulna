@@ -5,12 +5,13 @@ use axum::{
     response::IntoResponse,
 };
 use serde::Deserialize;
-use vulna_core::{RequestEvent, RuleConfig};
+use vulna_core::{CapturedExchange, RequestEvent, RuleConfig};
 
 use crate::{
     AppState,
     error::ApiError,
-    types::{ArmRequest, ServerMessage, Status},
+    events::MissingExchange,
+    types::{ArmRequest, CaptureRequest, ServerMessage, Status},
 };
 
 /// `Json` with errors in the API's own `{"error": ...}` shape.
@@ -22,6 +23,10 @@ pub(crate) struct ApiJson<T>(pub(crate) T);
 #[from_request(via(Query), rejection(ApiError))]
 pub(crate) struct ApiQuery<T>(pub(crate) T);
 
+#[derive(FromRequestParts)]
+#[from_request(via(Path), rejection(ApiError))]
+pub(crate) struct ApiPath<T>(pub(crate) T);
+
 pub(crate) async fn status(State(state): State<AppState>) -> Json<Status> {
     Json(state.status())
 }
@@ -31,11 +36,24 @@ pub(crate) async fn arm(
     ApiJson(request): ApiJson<ArmRequest>,
 ) -> Json<Status> {
     {
-        // Keeps the broadcast order equal to the order the switch was flipped in.
-        let _guard = state.arm_lock.lock().await;
+        let _guard = state.switch_lock.lock().await;
         state.engine.set_armed(request.armed);
         let _ = state.hub.send(ServerMessage::Armed {
             armed: request.armed,
+        });
+    }
+    Json(state.status())
+}
+
+pub(crate) async fn capture(
+    State(state): State<AppState>,
+    ApiJson(request): ApiJson<CaptureRequest>,
+) -> Json<Status> {
+    {
+        let _guard = state.switch_lock.lock().await;
+        state.engine.set_capture(request.enabled);
+        let _ = state.hub.send(ServerMessage::Capture {
+            capture: state.engine.capture(),
         });
     }
     Json(state.status())
@@ -153,6 +171,29 @@ pub(crate) async fn list_events(
         Some(seq) => state.events.after(seq, limit),
         None => state.events.recent(limit),
     })
+}
+
+pub(crate) async fn event_body(
+    State(state): State<AppState>,
+    ApiPath(seq): ApiPath<u64>,
+) -> Result<Json<CapturedExchange>, ApiError> {
+    let exchange = state.events.exchange(seq).map_err(|missing| {
+        ApiError::not_found(match missing {
+            MissingExchange::UnknownRequest => format!("request {seq} is not in the log"),
+            MissingExchange::NotCaptured => {
+                format!("request {seq} ran while body capture was off")
+            }
+            MissingExchange::Evicted => format!(
+                "the bodies of request {seq} were let go to keep captures under {} MiB",
+                crate::CAPTURE_BUDGET_BYTES / (1024 * 1024)
+            ),
+        })
+    })?;
+    // Decoding a large compressed body takes a moment; keep it off the runtime.
+    tokio::task::spawn_blocking(move || exchange.snapshot())
+        .await
+        .map(Json)
+        .map_err(|e| ApiError::internal(format!("failed to read the captured bodies: {e}")))
 }
 
 pub(crate) async fn not_found() -> ApiError {

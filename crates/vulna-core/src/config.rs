@@ -7,7 +7,10 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
-use crate::rule::{RuleConfig, RuleError, RuleSet};
+use crate::{
+    capture::{DEFAULT_MAX_BODY_BYTES, MAX_BODY_BYTES},
+    rule::{RuleConfig, RuleError, RuleSet},
+};
 
 pub const DEFAULT_PROXY_PORT: u16 = 8080;
 pub const DEFAULT_PANEL_PORT: u16 = 8090;
@@ -25,6 +28,8 @@ pub struct Config {
     pub proxy: ProxyConfig,
     #[serde(default)]
     pub panel: PanelConfig,
+    #[serde(default)]
+    pub capture: CaptureConfig,
     #[serde(default, rename = "upstream", skip_serializing_if = "Vec::is_empty")]
     pub upstreams: Vec<UpstreamConfig>,
     #[serde(default, rename = "rule", skip_serializing_if = "Vec::is_empty")]
@@ -70,6 +75,39 @@ fn default_panel_listen() -> SocketAddr {
     (Ipv4Addr::LOCALHOST, DEFAULT_PANEL_PORT).into()
 }
 
+/// Capture of headers and bodies, for the panel's body diff and HAR export.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CaptureConfig {
+    /// Start with capture on. It can be switched at runtime from the panel.
+    #[serde(default)]
+    pub enabled: bool,
+    /// How much of each body is kept, in KiB. The rest is counted, not kept.
+    #[serde(default = "default_max_body_kb")]
+    pub max_body_kb: u64,
+}
+
+impl Default for CaptureConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            max_body_kb: default_max_body_kb(),
+        }
+    }
+}
+
+impl CaptureConfig {
+    /// The per-body limit in bytes.
+    #[must_use]
+    pub fn max_body_bytes(&self) -> usize {
+        usize::try_from(self.max_body_kb.saturating_mul(1024)).unwrap_or(usize::MAX)
+    }
+}
+
+fn default_max_body_kb() -> u64 {
+    (DEFAULT_MAX_BODY_BYTES / 1024) as u64
+}
+
 /// A server the proxy forwards to. Requests are routed by the longest matching
 /// path `prefix`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -103,6 +141,8 @@ pub enum ConfigError {
     Rule(#[from] RuleError),
     #[error("duplicate upstream name `{0}`")]
     DuplicateUpstream(String),
+    #[error("capture.max_body_kb must be within 1..={max}, got {0}", max = MAX_BODY_BYTES / 1024)]
+    CaptureLimit(u64),
 }
 
 impl Config {
@@ -128,6 +168,10 @@ impl Config {
                 return Err(ConfigError::DuplicateUpstream(upstream.name.clone()));
             }
         }
+        let limit = self.capture.max_body_kb;
+        if limit == 0 || self.capture.max_body_bytes() > MAX_BODY_BYTES {
+            return Err(ConfigError::CaptureLimit(limit));
+        }
         self.rule_set()?;
         Ok(())
     }
@@ -151,6 +195,10 @@ listen = "0.0.0.0:9000"
 
 [panel]
 listen = "127.0.0.1:9001"
+
+[capture]
+enabled = true
+max_body_kb = 16
 
 [[upstream]]
 name = "api"
@@ -186,6 +234,8 @@ header = { name = "x-beta", value = "1" }
         assert_eq!(config.seed, Some(42));
         assert_eq!(config.proxy.listen, "0.0.0.0:9000".parse().unwrap());
         assert_eq!(config.panel.listen, "127.0.0.1:9001".parse().unwrap());
+        assert!(config.capture.enabled);
+        assert_eq!(config.capture.max_body_bytes(), 16 * 1024);
         assert_eq!(config.upstreams.len(), 2);
         assert_eq!(config.upstreams[0].prefix, "/");
         assert!(!config.upstreams[0].strip_prefix);
@@ -233,6 +283,8 @@ header = { name = "x-beta", value = "1" }
         assert_eq!(config, Config::default());
         assert_eq!(config.proxy.listen.port(), DEFAULT_PROXY_PORT);
         assert_eq!(config.panel.listen.port(), DEFAULT_PANEL_PORT);
+        assert!(!config.capture.enabled);
+        assert_eq!(config.capture.max_body_bytes(), DEFAULT_MAX_BODY_BYTES);
     }
 
     #[test]
@@ -266,5 +318,13 @@ header = { name = "x-beta", value = "1" }
             Config::from_toml("typo = 1"),
             Err(ConfigError::Parse(_))
         ));
+
+        for bad in ["0", "8193", "18446744073709551615"] {
+            assert!(matches!(
+                Config::from_toml(&format!("[capture]\nmax_body_kb = {bad}\n")),
+                Err(ConfigError::CaptureLimit(_))
+            ));
+        }
+        assert!(Config::from_toml("[capture]\nmax_body_kb = 8192\n").is_ok());
     }
 }

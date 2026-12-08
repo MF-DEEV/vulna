@@ -19,6 +19,8 @@ function event(over: Partial<RequestEvent> = {}): RequestEvent {
     applied: [],
     error: null,
     upgrade: false,
+    body: null,
+    captured: false,
     ...over,
   };
 }
@@ -74,6 +76,11 @@ describe("labels", () => {
     expect(chaosLabel(event())).toBe("passed");
     expect(chaosLabel(event({ status: null }))).toBe("client left");
     expect(chaosLabel(event({ upstream_status: null, status: 502 }))).toBe("upstream down");
+    const cut = { state: "failed" as const, bytes: 10, ms: 1, error: "eof" };
+    expect(chaosLabel(event({ body: cut }))).toBe("body cut off");
+    expect(chaosLabel(event({ applied: [slow], body: cut }))).toBe("+1200ms · body cut off");
+    expect(chaosLabel(event({ body: { ...cut, state: "abandoned" } }))).toBe("client left");
+    expect(chaosLabel(event({ body: { ...cut, state: "complete", error: null } }))).toBe("passed");
   });
 
   test("replaced status only when it differs", () => {
