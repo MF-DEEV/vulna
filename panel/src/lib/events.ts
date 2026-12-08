@@ -27,7 +27,8 @@ export function replacedStatus(e: RequestEvent): number | null {
 }
 
 export function formatMs(ms: number): string {
-  if (ms >= 10_000) return `${(ms / 1000).toFixed(1)} s`;
+  if (!Number.isFinite(ms)) return "n/a";
+  if (ms >= 9_999.5) return `${(ms / 1000).toFixed(1)} s`;
   if (ms >= 1) return `${String(Math.round(ms))} ms`;
   return "<1 ms";
 }
@@ -40,9 +41,6 @@ export function formatClock(unixMs: number): string {
   return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}.${pad(d.getMilliseconds(), 3)}`;
 }
 
-/** Strips the query string: rule globs match the path only. */
-export const pathOnly = (path: string): string => path.split("?")[0] ?? path;
-
 export function describeRule(a: AppliedModule): string {
   const on = a.path === "**" ? "every request" : a.path;
   const method = a.method ? `${a.method} ` : "";
@@ -50,6 +48,10 @@ export function describeRule(a: AppliedModule): string {
   return `${a.module} on ${method}${on}, fires ${odds}`;
 }
 
+/** One decimal at most, without rounding to the misleading 0% or 100%. */
 export function formatPercent(p: number): string {
-  return `${Number.isInteger(p) ? String(p) : p.toFixed(1)}%`;
+  if (Number.isInteger(p)) return `${String(p)}%`;
+  if (p < 0.1) return "<0.1%";
+  if (p > 99.9) return ">99.9%";
+  return `${p.toFixed(1)}%`;
 }

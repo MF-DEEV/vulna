@@ -36,6 +36,16 @@ jobs:
       - run: rm -rf panel/src/bindings
         shell: bash
       - run: cargo test --workspace --locked
+      # Also run the panel-serving tests against a real build, since the steps
+      # above see no panel/dist and only cover the "built without the panel" path.
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.3.14
+      - name: Panel is served from the binary
+        shell: bash
+        run: |
+          (cd panel && bun install --frozen-lockfile && bun run build)
+          cargo test --locked -p vulna-cli panel
       - name: TypeScript bindings are up to date
         shell: bash
         run: |

@@ -1,27 +1,29 @@
 import { createMemo, createSignal, onCleanup } from "solid-js";
-import type { RequestEvent } from "../bindings/RequestEvent";
 import type { RuleConfig } from "../bindings/RuleConfig";
-import { computeReadouts } from "../lib/metrics";
+import { computeReadouts, type Sample } from "../lib/metrics";
 
 export function Readouts(props: {
-  events: readonly RequestEvent[];
+  samples: readonly Sample[];
   rules: readonly RuleConfig[];
   armed: boolean;
+  /** False while disconnected: the numbers then stay at the last known state. */
+  live: boolean;
 }) {
-  // Windows slide even when no traffic arrives.
+  // Windows slide even when no traffic arrives, but not while disconnected,
+  // where sliding would make it look like traffic stopped.
   const [now, setNow] = createSignal(Date.now());
   const timer = setInterval(() => {
-    setNow(Date.now());
+    if (props.live) setNow(Date.now());
   }, 1000);
   onCleanup(() => {
     clearInterval(timer);
   });
 
-  const r = createMemo(() => computeReadouts(props.events, now()));
+  const r = createMemo(() => computeReadouts(props.samples, now()));
   const active = () => props.rules.filter((rule) => rule.enabled).length;
 
   return (
-    <div class="readouts" aria-label="Last seconds at a glance">
+    <div class="readouts" role="group" aria-label="Last seconds at a glance">
       <div class="ro">
         <span class="lbl">Req / s</span>
         <span class="val">{r().rps.toFixed(1)}</span>
@@ -36,7 +38,7 @@ export function Readouts(props: {
       <div class="ro">
         <span class="lbl">p95</span>
         <span class="val">
-          {Math.round(r().p95)}
+          {r().rps > 0 ? Math.round(r().p95) : "-"}
           <small>ms</small>
         </span>
       </div>

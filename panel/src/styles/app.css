@@ -20,8 +20,12 @@ button {
   cursor: pointer;
 }
 :focus-visible {
-  outline: 1px solid var(--fg);
+  outline: 2px solid var(--fg);
   outline-offset: 2px;
+}
+.split:focus,
+.drawer:focus {
+  outline: none;
 }
 h1,
 h2,
@@ -306,6 +310,7 @@ ul {
 }
 .scope {
   position: relative;
+  overflow: hidden;
   height: 200px;
   border: 1px solid var(--line);
   background: var(--panel);
@@ -326,6 +331,9 @@ ul {
   font: 12px var(--f-mono);
   padding: 6px 8px;
   white-space: nowrap;
+  max-width: calc(100% - 16px);
+  overflow: hidden;
+  text-overflow: ellipsis;
   opacity: 0;
   transform: translateY(4px);
   transition:
@@ -411,17 +419,13 @@ ul {
   text-align: center;
   color: var(--muted);
 }
-.row-slot {
+.row {
   position: absolute;
   top: 0;
   left: 0;
   width: 100%;
-}
-.row {
-  width: 100%;
   height: 34px;
-  text-align: left;
-  position: relative;
+  cursor: pointer;
   font: 12.5px var(--f-mono);
   border-bottom: 1px solid var(--row-line);
   transition: background 0.12s;
@@ -441,7 +445,13 @@ ul {
   width: 2px;
   background: var(--fg);
 }
-.row:focus-visible {
+/* The list keeps focus; the active row shows where it is. */
+.rows:focus-visible {
+  outline: none;
+}
+.rows:focus-visible .row.active,
+.rows:focus-visible:not(:has(.row)) {
+  outline: 2px solid var(--fg);
   outline-offset: -2px;
 }
 .row .t,
@@ -461,6 +471,7 @@ ul {
 .row .st .orig,
 .d-meta .v s {
   color: var(--muted);
+  margin-right: 0.4em;
 }
 .row.hit .st {
   text-decoration: underline;
@@ -493,6 +504,8 @@ ul {
 
 /* ---------- drawer ---------- */
 .drawer {
+  /* Room for the sticky top bar when the drawer is scrolled into view. */
+  scroll-margin-top: 140px;
   border-left: 1px solid var(--line);
   background: var(--panel);
   display: flex;
@@ -530,6 +543,15 @@ ul {
 }
 .d-title .m {
   color: var(--muted);
+  flex: none;
+  word-break: normal;
+}
+.stale .readouts,
+.stale .scope {
+  opacity: 0.45;
+}
+.offline .arm {
+  border-style: dashed;
 }
 .d-meta {
   display: flex;
@@ -547,7 +569,6 @@ ul {
 }
 .d-meta .v s {
   font-size: 14px;
-  margin-right: 2px;
 }
 .timing {
   display: flex;
@@ -580,6 +601,7 @@ ul {
   align-items: center;
   gap: 10px;
   font: 12.5px var(--f-mono);
+  overflow-wrap: anywhere;
 }
 .applied.none {
   margin-top: 10px;
@@ -661,6 +683,9 @@ ul {
   }
   .tab {
     height: 44px;
+  }
+  .chip {
+    min-height: 44px;
   }
   .arm {
     margin-left: auto;

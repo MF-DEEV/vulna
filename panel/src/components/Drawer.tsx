@@ -18,7 +18,11 @@ function Timing(props: { event: RequestEvent }) {
       <div
         class="timing"
         role="img"
-        aria-label={`Upstream ${formatMs(props.event.upstream_ms)}, added by Vulna ${formatMs(injected())}`}
+        aria-label={
+          injected() > 0
+            ? `Upstream ${formatMs(props.event.upstream_ms)}, added by Vulna ${formatMs(injected())}`
+            : `Upstream ${formatMs(props.event.upstream_ms)}, no delay added`
+        }
       >
         <div class="up" style={{ width: pct(props.event.upstream_ms) }} />
         <Show when={injected() > 0}>
@@ -34,24 +38,38 @@ function Timing(props: { event: RequestEvent }) {
 }
 
 function Note(props: { event: RequestEvent }) {
-  const e = () => props.event;
   const text = () => {
-    if (e().status === null) return "The app closed the connection before Vulna answered.";
-    if (e().upstream_status === null)
-      return `Vulna could not reach the upstream: ${e().error ?? "unknown error"}`;
-    const orig = replacedStatus(e());
-    if (orig !== null)
-      return `The upstream answered ${String(orig)}. The app got ${statusText(e())} instead.`;
-    if (e().injected_ms > 0)
-      return `Vulna held the response for ${formatMs(e().injected_ms)} before passing it on.`;
-    return "Nothing changed. Vulna passed this one straight through.";
+    const e = props.event;
+    if (e.status === null) return "The app closed the connection before Vulna answered.";
+    const parts: string[] = [];
+    if (e.upstream_status === null) {
+      parts.push(`Vulna could not reach the upstream: ${e.error ?? "unknown error"}.`);
+    }
+    const injected = e.applied.find((a) => a.module === "error");
+    const orig = replacedStatus(e);
+    if (orig !== null) {
+      parts.push(`The upstream answered ${String(orig)}. The app got ${statusText(e)} instead.`);
+    } else if (injected && e.upstream_status !== null) {
+      parts.push(
+        `Vulna replaced the response with its own ${statusText(e)}; the upstream had answered the same status.`,
+      );
+    }
+    if (e.injected_ms > 0) {
+      parts.push(`Vulna held the response for ${formatMs(e.injected_ms)} before passing it on.`);
+    }
+    // A request nothing touched is already described by the module section.
+    return parts.join(" ");
   };
-  return <p class="note">{text()}</p>;
+  return (
+    <Show when={text()}>
+      <p class="note">{text()}</p>
+    </Show>
+  );
 }
 
 export function Drawer(props: { event: RequestEvent | null }) {
   return (
-    <aside class="drawer" aria-label="Request details" aria-live="polite">
+    <aside class="drawer" id="details" tabIndex={-1} aria-label="Request details">
       <Show
         when={props.event}
         fallback={
@@ -75,7 +93,9 @@ export function Drawer(props: { event: RequestEvent | null }) {
                     <Show when={replacedStatus(e())}>
                       {(orig) => (
                         <>
-                          <s aria-label={`was ${String(orig())}`}>{orig()}</s>{" "}
+                          <span class="sr-only">upstream sent </span>
+                          <s>{orig()}</s>
+                          <span class="sr-only">, app got</span>{" "}
                         </>
                       )}
                     </Show>

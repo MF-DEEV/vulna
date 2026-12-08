@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import type { RequestEvent } from "../bindings/RequestEvent";
-import { chaosLabel, describeRule, formatMs, pathOnly, replacedStatus } from "./events";
-import { computeReadouts, percentile } from "./metrics";
+import { chaosLabel, describeRule, formatMs, formatPercent, replacedStatus } from "./events";
+import { computeReadouts, percentile, sampleOf } from "./metrics";
 
 function event(over: Partial<RequestEvent> = {}): RequestEvent {
   return {
@@ -49,12 +49,15 @@ describe("computeReadouts", () => {
       event({ started_at_ms: now - 2_000, total_ms: 1250, applied: [slow] }),
       event({ started_at_ms: now - 30_000, status: 500, upstream_status: 200 }),
       event({ started_at_ms: now - 70_000, status: 503 }),
+      // Started 12 s ago but finished just now: it counts.
+      event({ started_at_ms: now - 12_000, total_ms: 11_900, applied: [slow] }),
+      // Clock skew: reported as finishing in the future, counts as now.
       event({ started_at_ms: now + 5_000 }),
     ];
-    const r = computeReadouts(events, now);
-    expect(r.rps).toBeCloseTo(0.2);
+    const r = computeReadouts(events.map(sampleOf), now);
+    expect(r.rps).toBeCloseTo(0.4);
     expect(r.hitPct).toBe(50);
-    expect(r.p95).toBe(1250);
+    expect(r.p95).toBe(11_900);
     expect(r.serverErrors).toBe(1);
   });
 
@@ -90,6 +93,11 @@ describe("labels", () => {
     expect(formatMs(0.4)).toBe("<1 ms");
     expect(formatMs(1234.4)).toBe("1234 ms");
     expect(formatMs(12_345)).toBe("12.3 s");
-    expect(pathOnly("/a/b?c=1")).toBe("/a/b");
+    expect(formatMs(9_999.6)).toBe("10.0 s");
+    expect(formatMs(Number.NaN)).toBe("n/a");
+    expect(formatPercent(0.04)).toBe("<0.1%");
+    expect(formatPercent(99.96)).toBe(">99.9%");
+    expect(formatPercent(33.333)).toBe("33.3%");
+    expect(formatPercent(12)).toBe("12%");
   });
 });

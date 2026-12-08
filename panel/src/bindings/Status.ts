@@ -4,7 +4,12 @@ import type { UpstreamInfo } from "./UpstreamInfo";
 /**
  * Everything the panel shows in its top bar.
  */
-export type Status = { version: string, armed: boolean, proxy_url: string, upstreams: Array<UpstreamInfo>, 
+export type Status = { version: string, 
+/**
+ * Identifies this run of the process. Event `seq` numbers restart with it,
+ * so a panel that sees a new value drops what it had.
+ */
+run_id: number, armed: boolean, proxy_url: string, upstreams: Array<UpstreamInfo>, 
 /**
  * File that rule changes are written to; `null` when saving is off.
  */

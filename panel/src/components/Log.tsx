@@ -1,4 +1,4 @@
-import { createVirtualizer } from "@tanstack/solid-virtual";
+import { createVirtualizer, defaultRangeExtractor } from "@tanstack/solid-virtual";
 import { createMemo, createSignal, For, Show } from "solid-js";
 import type { RequestEvent } from "../bindings/RequestEvent";
 import {
@@ -11,21 +11,32 @@ import {
 } from "../lib/events";
 
 type Filter = "all" | "broken";
+export type SelectedBy = "pointer" | "keyboard";
 
 const ROW_HEIGHT = 34;
 
 interface Props {
   events: readonly RequestEvent[];
   selected: RequestEvent | null;
-  onSelect: (event: RequestEvent) => void;
+  onSelect: (event: RequestEvent, by: SelectedBy) => void;
 }
 
+const optionId = (seq: number) => `request-${String(seq)}`;
+
+/**
+ * The request log, as a listbox: the scroll container holds keyboard focus and
+ * points at the active row with `aria-activedescendant`. Rows are virtualized,
+ * so moving DOM focus between them would lose it whenever a row scrolls out of
+ * the rendered window.
+ */
 export function Log(props: Props) {
   let scroller!: HTMLDivElement;
   const [filter, setFilter] = createSignal<Filter>("all");
   const [frozen, setFrozen] = createSignal<readonly RequestEvent[] | null>(null);
+  // While the list has keyboard focus it stops moving under the cursor.
+  const [paused, setPaused] = createSignal<readonly RequestEvent[] | null>(null);
 
-  const source = () => frozen() ?? props.events;
+  const source = () => frozen() ?? paused() ?? props.events;
   /**
    * Newest first by start time. Events arrive when a request ends, so a slow one
    * lands after faster requests that started later.
@@ -37,6 +48,14 @@ export function Log(props: Props) {
       .sort((a, b) => b.started_at_ms - a.started_at_ms || b.seq - a.seq);
   });
 
+  /** The selected row if it is listed, otherwise the first one. */
+  const activeIndex = createMemo(() => {
+    const list = rows();
+    const sel = props.selected;
+    const index = sel ? list.findIndex((e) => e.seq === sel.seq) : -1;
+    return index === -1 ? (list.length > 0 ? 0 : -1) : index;
+  });
+
   const virtualizer = createVirtualizer({
     get count() {
       return rows().length;
@@ -45,49 +64,84 @@ export function Log(props: Props) {
     estimateSize: () => ROW_HEIGHT,
     getItemKey: (index) => rows()[index]?.seq ?? index,
     overscan: 12,
+    // Keep the active row rendered so `aria-activedescendant` always resolves.
+    rangeExtractor: (range) => {
+      const indexes = defaultRangeExtractor(range);
+      const active = activeIndex();
+      if (active >= 0 && !indexes.includes(active)) {
+        indexes.push(active);
+        indexes.sort((a, b) => a - b);
+      }
+      return indexes;
+    },
   });
 
-  // Render the virtual window keyed by the events themselves, so a row's DOM (and
-  // its focus) stays with its request when new traffic shifts the indices.
+  interface Placed {
+    event: RequestEvent;
+    index: number;
+    start: number;
+  }
   const windowRows = createMemo(() => {
     const list = rows();
-    return virtualizer
-      .getVirtualItems()
-      .map((item) => list[item.index])
-      .filter((e): e is RequestEvent => e !== undefined);
-  });
-  const offsets = createMemo(() => {
-    const list = rows();
-    const map = new Map<number, number>();
+    const out: Placed[] = [];
     for (const item of virtualizer.getVirtualItems()) {
-      const e = list[item.index];
-      if (e) map.set(e.seq, item.start);
+      const event = list[item.index];
+      if (event) out.push({ event, index: item.index, start: item.start });
     }
-    return map;
+    return out;
   });
+  // Rendered keyed by event identity, so a row's DOM stays with its request.
+  const placement = createMemo(() => new Map(windowRows().map((r) => [r.event.seq, r])));
+  const windowEvents = createMemo(() => windowRows().map((r) => r.event));
 
   const toggleFreeze = () => setFrozen((f) => (f ? null : [...props.events]));
 
-  const move = (delta: number) => {
+  const goTo = (index: number) => {
     const list = rows();
-    if (list.length === 0) return;
-    const current = props.selected ? list.findIndex((e) => e.seq === props.selected?.seq) : -1;
-    const next = Math.min(list.length - 1, Math.max(0, current === -1 ? 0 : current + delta));
-    const target = list[next];
-    if (!target) return;
-    props.onSelect(target);
-    virtualizer.scrollToIndex(next, { align: "auto" });
-    requestAnimationFrame(() => {
-      scroller.querySelector<HTMLButtonElement>(`[data-seq="${String(target.seq)}"]`)?.focus();
-    });
+    const target = Math.min(list.length - 1, Math.max(0, index));
+    const event = list[target];
+    if (!event) return;
+    props.onSelect(event, "keyboard");
+    virtualizer.scrollToIndex(target, { align: "auto" });
   };
 
   const onKeyDown = (ev: KeyboardEvent) => {
-    if (ev.key === "ArrowDown") move(1);
-    else if (ev.key === "ArrowUp") move(-1);
-    else return;
+    const page = Math.max(1, Math.floor(scroller.clientHeight / ROW_HEIGHT) - 1);
+    const current = activeIndex();
+    switch (ev.key) {
+      case "ArrowDown":
+        goTo(current + 1);
+        break;
+      case "ArrowUp":
+        goTo(current - 1);
+        break;
+      case "PageDown":
+        goTo(current + page);
+        break;
+      case "PageUp":
+        goTo(current - page);
+        break;
+      case "Home":
+        goTo(0);
+        break;
+      case "End":
+        goTo(rows().length - 1);
+        break;
+      default:
+        return;
+    }
     ev.preventDefault();
   };
+
+  // Pause only for keyboard focus; a mouse click should not stop the stream.
+  const onFocus = () => {
+    if (scroller.matches(":focus-visible") && !paused()) setPaused([...props.events]);
+  };
+  const onBlur = () => {
+    setPaused(null);
+  };
+
+  const activeSeq = () => rows()[activeIndex()]?.seq;
 
   return (
     <div class="log">
@@ -103,11 +157,11 @@ export function Log(props: Props) {
           Broken only
         </button>
         <button class="chip" aria-pressed={frozen() !== null} onClick={toggleFreeze}>
-          {frozen() ? "Frozen" : "Freeze"}
+          Freeze
         </button>
-        <span class="count" aria-live="polite">
+        <span class="count">
           {rows().length} {rows().length === 1 ? "request" : "requests"}
-          {frozen() ? ", frozen" : ""}
+          {frozen() ? ", frozen" : paused() ? ", paused while you browse" : ""}
         </span>
       </div>
       <div class="rows-head lbl" aria-hidden="true">
@@ -118,7 +172,17 @@ export function Log(props: Props) {
         <span class="c-ms">Took</span>
         <span>Chaos</span>
       </div>
-      <div class="rows" ref={scroller} onKeyDown={onKeyDown}>
+      <div
+        class="rows"
+        ref={scroller}
+        role="listbox"
+        tabIndex={0}
+        aria-label="Requests, newest first. Arrow keys, Page Up, Page Down, Home and End move the selection."
+        aria-activedescendant={activeSeq() === undefined ? undefined : optionId(activeSeq() ?? 0)}
+        onKeyDown={onKeyDown}
+        onFocus={onFocus}
+        onBlur={onBlur}
+      >
         <Show
           when={rows().length > 0}
           fallback={
@@ -131,44 +195,49 @@ export function Log(props: Props) {
         >
           <div
             class="rows-inner"
-            role="list"
-            aria-label="Requests, newest first"
+            role="presentation"
             style={{ height: `${String(virtualizer.getTotalSize())}px` }}
           >
-            <For each={windowRows()}>
+            <For each={windowEvents()}>
               {(ev) => (
                 <div
-                  role="listitem"
-                  class="row-slot"
-                  style={{ transform: `translateY(${String(offsets().get(ev.seq) ?? 0)}px)` }}
+                  id={optionId(ev.seq)}
+                  role="option"
+                  aria-selected={props.selected?.seq === ev.seq}
+                  aria-setsize={rows().length}
+                  aria-posinset={(placement().get(ev.seq)?.index ?? 0) + 1}
+                  class="row"
+                  classList={{
+                    hit: isBroken(ev),
+                    sel: props.selected?.seq === ev.seq,
+                    active: activeSeq() === ev.seq,
+                  }}
+                  style={{
+                    transform: `translateY(${String(placement().get(ev.seq)?.start ?? 0)}px)`,
+                  }}
+                  onClick={() => {
+                    props.onSelect(ev, "pointer");
+                  }}
                 >
-                  <button
-                    class="row"
-                    classList={{ hit: isBroken(ev), sel: props.selected?.seq === ev.seq }}
-                    aria-current={props.selected?.seq === ev.seq ? "true" : undefined}
-                    data-seq={ev.seq}
-                    onClick={() => {
-                      props.onSelect(ev);
-                    }}
-                  >
-                    <span class="t">{formatClock(ev.started_at_ms)}</span>
-                    <span>{ev.method}</span>
-                    <span class="p">{ev.path}</span>
-                    <span class="st">
-                      <Show when={replacedStatus(ev)}>
-                        {(orig) => (
-                          <>
-                            <s class="orig">{orig()}</s>{" "}
-                          </>
-                        )}
-                      </Show>
-                      {statusText(ev)}
-                    </span>
-                    <span class="ms">{formatMs(ev.total_ms)}</span>
-                    <Show when={isBroken(ev)} fallback={<span class="pass">{chaosLabel(ev)}</span>}>
-                      <span class="tag">{chaosLabel(ev)}</span>
+                  <span class="t">{formatClock(ev.started_at_ms)}</span>
+                  <span>{ev.method}</span>
+                  <span class="p">{ev.path}</span>
+                  <span class="st">
+                    <Show when={replacedStatus(ev)}>
+                      {(orig) => (
+                        <>
+                          <span class="sr-only">upstream sent </span>
+                          <s class="orig">{orig()}</s>
+                          <span class="sr-only">, app got</span>{" "}
+                        </>
+                      )}
                     </Show>
-                  </button>
+                    {statusText(ev)}
+                  </span>
+                  <span class="ms">{formatMs(ev.total_ms)}</span>
+                  <Show when={isBroken(ev)} fallback={<span class="pass">{chaosLabel(ev)}</span>}>
+                    <span class="tag">{chaosLabel(ev)}</span>
+                  </Show>
                 </div>
               )}
             </For>

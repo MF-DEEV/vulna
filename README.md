@@ -1,6 +1,6 @@
 # Vulna
 
-Vulna is a local reverse proxy for breaking your app's API traffic on purpose. You put it between your app and its API, add latency or return 500s, and watch how the app copes. Dropped connections, mangled JSON, offline mode and a web panel are planned; see the roadmap in [docs/PLAN.md](docs/PLAN.md).
+Vulna is a local reverse proxy for breaking your app's API traffic on purpose. You put it between your app and its API, add latency or return 500s, and watch how the app copes. A web panel shows the traffic live. Dropped connections, mangled JSON and offline mode are planned; see the roadmap in [docs/PLAN.md](docs/PLAN.md).
 
 ```
 vulna --target https://api.example.com
@@ -68,11 +68,11 @@ cd panel && bun install && bun run build
 cargo build --release
 ```
 
-For panel work, `bun run dev` in `panel/` serves it with hot reload and forwards `/api` to a running `vulna` on port 8090.
+For panel work, `bun run dev` in `panel/` serves it with hot reload and forwards `/api` to a running `vulna` on port 8090 (set `VULNA_PANEL_URL` for another address).
 
 ## Control API
 
-The control API runs next to the proxy, on `http://localhost:8090/api` by default. The web panel will be served from the same port.
+The control API runs next to the proxy, on `http://localhost:8090/api` by default, on the same port as the panel.
 
 | Method | Path | |
 |---|---|---|

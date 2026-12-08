@@ -1,7 +1,10 @@
 import type { RequestEvent } from "../bindings/RequestEvent";
+import { SAMPLE_RETENTION_MS, sampleOf, type Sample } from "./metrics";
 
 /** A gap of events the panel missed while it was disconnected. */
 export interface Gap {
+  /** The buffer generation the gap belongs to; a reset invalidates it. */
+  generation: number;
   /** Fetch events with a `seq` above this. */
   after: number;
   /** Keep only fetched events with a `seq` below this. */
@@ -16,44 +19,77 @@ export interface Gap {
  */
 export class EventBuffer {
   private events: RequestEvent[] = [];
+  private recent: Sample[] = [];
   private lastSeq = 0;
+  private runId: number | null = null;
+  private generation = 0;
 
   constructor(private readonly capacity: number) {}
 
+  /** Up to `capacity` events, oldest first. */
   get all(): readonly RequestEvent[] {
-    return this.events;
+    return this.events.length > this.capacity
+      ? this.events.slice(this.events.length - this.capacity)
+      : this.events;
+  }
+
+  /**
+   * Readout samples for the last minute. At high rates this covers more time
+   * than the event buffer does.
+   */
+  get samples(): readonly Sample[] {
+    return this.recent;
   }
 
   push(incoming: readonly RequestEvent[]): void {
+    let newestEnd = 0;
     for (const e of incoming) {
       if (e.seq <= this.lastSeq) continue;
       this.events.push(e);
+      const sample = sampleOf(e);
+      this.recent.push(sample);
+      newestEnd = Math.max(newestEnd, sample.end);
       this.lastSeq = e.seq;
     }
-    if (this.events.length > this.capacity) {
+    // Trim in batches so a busy stream doesn't copy the buffer for every event.
+    if (this.events.length > this.capacity * 1.25) {
       this.events = this.events.slice(this.events.length - this.capacity);
+    }
+    const cutoff = newestEnd - SAMPLE_RETENTION_MS;
+    const stale = this.recent.findIndex((s) => s.end >= cutoff);
+    if (stale > 1024 || (stale === -1 && this.recent.length > 1024)) {
+      this.recent = stale === -1 ? [] : this.recent.slice(stale);
     }
   }
 
-  /** Applies a `hello` snapshot. Returns the gap to backfill, if there is one. */
-  hello(snapshot: readonly RequestEvent[]): Gap | null {
+  /**
+   * Applies a `hello` snapshot from server run `runId`. Returns the gap to
+   * backfill, if there is one.
+   */
+  hello(runId: number, snapshot: readonly RequestEvent[]): Gap | null {
     const newest = snapshot.at(-1)?.seq ?? 0;
-    if (newest < this.lastSeq) {
+    const restarted = this.runId !== null && this.runId !== runId;
+    this.runId = runId;
+    if (restarted || newest < this.lastSeq) {
       this.events = [];
+      this.recent = [];
       this.lastSeq = 0;
+      this.generation += 1;
     }
     const previous = this.lastSeq;
     const first = snapshot[0]?.seq;
     this.push(snapshot);
     return previous > 0 && first !== undefined && first > previous + 1
-      ? { after: previous, before: first }
+      ? { generation: this.generation, after: previous, before: first }
       : null;
   }
 
   /** Inserts backfilled events for `gap` in order. */
   fill(gap: Gap, missed: readonly RequestEvent[]): void {
+    if (gap.generation !== this.generation) return;
     const inside = missed.filter((e) => e.seq > gap.after && e.seq < gap.before);
     if (inside.length === 0) return;
+    this.recent.push(...inside.map(sampleOf));
     const head = this.events.filter((e) => e.seq <= gap.after);
     const tail = this.events.filter((e) => e.seq >= gap.before);
     this.events = [...head, ...inside, ...tail].slice(-this.capacity);

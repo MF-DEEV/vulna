@@ -7,11 +7,13 @@ import { chaosLabel, formatMs, isBroken } from "../lib/events";
 const WINDOW_S = 60;
 const Y_MIN = 10;
 const Y_MAX = 10_000;
+/** How close the pointer has to be to a stick to pick it, in CSS pixels. */
+const PICK_PX = 8;
 
 interface Props {
   events: readonly RequestEvent[];
   selected: RequestEvent | null;
-  onSelect: (event: RequestEvent) => void;
+  onSelect: (event: RequestEvent, by: "pointer") => void;
   reducedMotion: boolean;
 }
 
@@ -106,11 +108,27 @@ export function Scope(props: Props) {
       ctx.restore();
     };
 
+    // Pick by pixel distance from the current data rather than `cursor.idx`,
+    // which can point into the previous data set and snaps to any distance.
+    const nearest = (u: uPlot): RequestEvent | undefined => {
+      const left = u.cursor.left;
+      if (left == null || left < 0) return undefined;
+      let best: RequestEvent | undefined;
+      let bestDistance = PICK_PX;
+      for (const e of points) {
+        const distance = Math.abs(u.valToPos(e.started_at_ms / 1000, "x") - left);
+        if (distance < bestDistance) {
+          best = e;
+          bestDistance = distance;
+        }
+      }
+      return best;
+    };
+
     const showTip = (u: uPlot) => {
-      const idx = u.cursor.idx;
-      const e = idx == null ? undefined : points[idx];
+      const e = nearest(u);
       const left = u.cursor.left ?? -1;
-      if (!e || left < 0) {
+      if (!e) {
         tip.classList.remove("on");
         return;
       }
@@ -139,6 +157,7 @@ export function Scope(props: Props) {
       },
       axes: [
         {
+          size: 28,
           stroke: muted,
           font,
           grid: { stroke: grid, width: 1 },
@@ -170,9 +189,8 @@ export function Scope(props: Props) {
     plot = new uPlot(opts, [[], []], host);
     const u = plot;
     const select = () => {
-      const idx = u.cursor.idx;
-      const e = idx == null ? undefined : points[idx];
-      if (e) props.onSelect(e);
+      const e = nearest(u);
+      if (e) props.onSelect(e, "pointer");
     };
     u.over.addEventListener("click", select);
     u.over.addEventListener("mouseleave", () => {

@@ -4,6 +4,7 @@ import type { RuleConfig } from "../bindings/RuleConfig";
 import type { ServerMessage } from "../bindings/ServerMessage";
 import type { Status } from "../bindings/Status";
 import { EventBuffer, type Gap } from "./buffer";
+import type { Sample } from "./metrics";
 
 /** Events kept in the browser; matches the server's ring buffer. */
 export const MAX_EVENTS = 5000;
@@ -18,6 +19,8 @@ export interface Live {
   connection: Accessor<Connection>;
   /** All buffered events in arrival order. Tracks updates. */
   events: Accessor<readonly RequestEvent[]>;
+  /** Readout samples for the last minute. Tracks updates. */
+  samples: Accessor<readonly Sample[]>;
   dispose: () => void;
 }
 
@@ -64,7 +67,7 @@ export function createLive(base: URL = new URL(window.location.href)): Live {
           setStatus(message.status);
           setRules(message.rules);
         });
-        const gap = buffer.hello(message.events);
+        const gap = buffer.hello(message.status.run_id, message.events);
         scheduleFlush();
         if (gap) void backfill(gap);
         break;
@@ -121,6 +124,10 @@ export function createLive(base: URL = new URL(window.location.href)): Live {
     events: () => {
       version();
       return buffer.all;
+    },
+    samples: () => {
+      version();
+      return buffer.samples;
     },
     dispose: () => {
       disposed = true;

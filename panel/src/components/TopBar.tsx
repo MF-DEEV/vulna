@@ -11,6 +11,7 @@ function host(url: string): string {
 }
 
 export function TopBar(props: { status: Status | null; connection: Connection }) {
+  const online = () => props.connection === "open";
   const armed = () => props.status?.armed ?? false;
   const upstream = () => {
     const ups = props.status?.upstreams ?? [];
@@ -19,7 +20,7 @@ export function TopBar(props: { status: Status | null; connection: Connection })
   };
 
   return (
-    <header class="top" classList={{ armed: armed() }}>
+    <header class="top" classList={{ armed: armed() && online(), offline: !online() }}>
       <div class="brand">
         <svg
           viewBox="0 0 24 24"
@@ -58,20 +59,30 @@ export function TopBar(props: { status: Status | null; connection: Connection })
       </nav>
       <Show when={props.connection !== "open"}>
         <span class="conn mono" role="status">
-          {props.connection === "connecting" ? "connecting…" : "offline, retrying"}
+          {props.connection === "connecting" && !props.status
+            ? "connecting…"
+            : "lost connection, retrying"}
         </span>
       </Show>
       <div
         class="arm"
         role="status"
-        aria-label={armed() ? "Armed: rules apply" : "Safe: traffic untouched"}
+        aria-label={
+          online()
+            ? armed()
+              ? "Armed: rules apply"
+              : "Safe: traffic untouched"
+            : "Unknown: not connected to Vulna"
+        }
       >
         <span class="arm-track" aria-hidden="true">
           <span class="arm-knob" />
         </span>
         <span class="arm-text">
-          <span class="disp">{armed() ? "ARMED" : "SAFE"}</span>
-          <span class="lbl">{armed() ? "breaking traffic" : "traffic untouched"}</span>
+          <span class="disp">{online() ? (armed() ? "ARMED" : "SAFE") : "?"}</span>
+          <span class="lbl">
+            {online() ? (armed() ? "breaking traffic" : "traffic untouched") : "state unknown"}
+          </span>
         </span>
       </div>
     </header>
