@@ -4,31 +4,37 @@ import type { Status } from "../bindings/Status";
 
 export type Result<T> = { ok: true; value: T } | { ok: false; status: number; message: string };
 
+/** Never throws: every failure comes back as a `Result` the UI can show. */
 async function call<T>(method: string, path: string, body?: unknown): Promise<Result<T>> {
-  let res: Response;
   try {
-    res = await fetch(path, {
+    const res = await fetch(path, {
       method,
       headers: body === undefined ? {} : { "content-type": "application/json" },
       body: body === undefined ? null : JSON.stringify(body),
     });
+    if (res.status === 204) return { ok: true, value: undefined as T };
+    const text = await res.text();
+    let parsed: unknown = null;
+    try {
+      parsed = text ? JSON.parse(text) : null;
+    } catch {
+      // Not JSON, for example an HTML error page from something in between.
+    }
+    if (res.ok) return { ok: true, value: parsed as T };
+    return { ok: false, status: res.status, message: errorMessage(res, parsed) };
   } catch {
     return { ok: false, status: 0, message: "Vulna is not reachable." };
   }
-  if (res.status === 204) return { ok: true, value: undefined as T };
-  const text = await res.text();
-  let parsed: unknown = null;
-  try {
-    parsed = text ? JSON.parse(text) : null;
-  } catch {
-    // Not JSON; fall through with the raw text.
+}
+
+/** Vulna's own `{"error": "..."}`, or the status line for anything else. */
+export function errorMessage(res: { status: number; statusText: string }, parsed: unknown): string {
+  if (parsed && typeof parsed === "object" && "error" in parsed) {
+    const error = (parsed as ApiErrorBody).error as unknown;
+    if (typeof error === "string" && error) return tidy(error);
   }
-  if (res.ok) return { ok: true, value: parsed as T };
-  const message =
-    parsed && typeof parsed === "object" && "error" in parsed
-      ? (parsed as ApiErrorBody).error
-      : text || res.statusText;
-  return { ok: false, status: res.status, message: tidy(message) };
+  const line = `${String(res.status)} ${res.statusText}`.trim();
+  return `Vulna answered ${line}.`;
 }
 
 /** axum prefixes JSON errors with a generic sentence; keep the useful part. */

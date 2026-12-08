@@ -1,5 +1,6 @@
 import type { ModuleKind } from "../bindings/ModuleKind";
 import type { RuleConfig } from "../bindings/RuleConfig";
+import { ruleTarget } from "./events";
 
 export type LatencyRule = Extract<RuleConfig, { module: "latency" }>;
 export type ErrorRule = Extract<RuleConfig, { module: "error" }>;
@@ -19,11 +20,11 @@ export function nextId(kind: ModuleKind, rules: readonly RuleConfig[]): string {
 }
 
 /**
- * A new module starts on every request but gently, so adding one to an armed
- * proxy doesn't take the whole app down at once.
+ * A new module starts switched off, matching every request: set it up, then
+ * turn it on. Adding one to an armed proxy changes nothing until then.
  */
 export function defaultRule(kind: ModuleKind, id: string): RuleConfig {
-  const common = { id, enabled: true, path: "**", probability: 100 };
+  const common = { id, enabled: false, path: "**", probability: 100 };
   return kind === "latency"
     ? { ...common, module: "latency", delay_ms: 500, jitter_ms: 100 }
     : { ...common, module: "error", status: 500, probability: 10 };
@@ -31,9 +32,11 @@ export function defaultRule(kind: ModuleKind, id: string): RuleConfig {
 
 /** Where a rule applies, as shown on the module's patch cable. */
 export function patchLabel(rule: RuleConfig): string {
-  const where = rule.path === "**" ? "every request" : rule.path;
-  return rule.method ? `${rule.method} ${where}` : where;
+  return ruleTarget(rule.path, rule.method);
 }
+
+/** Pixels of wheel or trackpad scroll that make one step on a knob or fader. */
+export const WHEEL_NOTCH_PX = 50;
 
 export const clamp = (value: number, min: number, max: number) =>
   Math.min(max, Math.max(min, value));

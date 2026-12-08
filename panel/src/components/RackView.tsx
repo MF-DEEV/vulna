@@ -1,9 +1,15 @@
 import { createMemo, createSignal, For, Show } from "solid-js";
 import type { ModuleKind } from "../bindings/ModuleKind";
 import type { Rack } from "../lib/rack";
+import { focusById, focusModule } from "../lib/focus";
 import { ModuleCard } from "./ModuleCard";
 
-export function RackView(props: { rack: Rack; armed: boolean }) {
+export function RackView(props: {
+  rack: Rack;
+  armed: boolean;
+  savePath: string | null;
+  online: boolean;
+}) {
   const [choosing, setChoosing] = createSignal(false);
   const [busy, setBusy] = createSignal(false);
   const ids = createMemo(() => props.rack.rules().map((r) => r.id));
@@ -18,26 +24,44 @@ export function RackView(props: { rack: Rack; armed: boolean }) {
     if (id) {
       setChoosing(false);
       // Hand focus to the new module so keyboard users land on its controls.
-      requestAnimationFrame(() => {
-        document
-          .getElementById(`${id}-name`)
-          ?.closest("article")
-          ?.querySelector<HTMLElement>("[tabindex='0'], input, button")
-          ?.focus();
-      });
+      focusModule(id);
     }
+  };
+
+  const openChooser = () => {
+    setChoosing(true);
+    focusById("add-latency");
+  };
+  const closeChooser = () => {
+    setChoosing(false);
+    focusById("add-open");
+  };
+  /**
+   * After a removal, focus the module that took its place (or the one before,
+   * if it was the last), else the Add slot. The removed id may still be listed
+   * until the WebSocket echo arrives, so it is filtered out here.
+   */
+  const afterRemove = (removed: string, position: number) => {
+    const rest = ids().filter((x) => x !== removed);
+    const next = rest[Math.min(position, rest.length - 1)];
+    if (next) focusModule(next);
+    else focusById("add-open");
   };
 
   return (
     <section class="rack-view" aria-labelledby="rack-title">
       <div class="rack-head">
         <div>
-          <h1 id="rack-title" class="disp">
+          <h1 id="rack-title" class="disp" tabIndex={-1}>
             Rack
           </h1>
           <p>
             Each module breaks one thing. Point it at an endpoint, set how often it fires, and watch
-            the Monitor. Changes apply right away and are saved to vulna.toml.
+            the Monitor. Changes apply right away
+            {props.savePath
+              ? ` and are saved to ${props.savePath}`
+              : " and stay in memory (saving is off)"}
+            .
           </p>
         </div>
         <p class="lbl rack-count" aria-live="polite">
@@ -50,7 +74,17 @@ export function RackView(props: { rack: Rack; armed: boolean }) {
         <For each={ids()}>
           {(id) => (
             <Show when={byId().get(id)}>
-              {(rule) => <ModuleCard rule={rule()} rack={props.rack} />}
+              {(rule) => (
+                <ModuleCard
+                  rule={rule()}
+                  rack={props.rack}
+                  online={props.online}
+                  position={() => ids().indexOf(id)}
+                  onRemoved={(position) => {
+                    afterRemove(id, position);
+                  }}
+                />
+              )}
             </Show>
           )}
         </For>
@@ -61,7 +95,9 @@ export function RackView(props: { rack: Rack; armed: boolean }) {
               <button
                 type="button"
                 class="slot-open"
-                onClick={() => setChoosing(true)}
+                id="add-open"
+                disabled={!props.online}
+                onClick={openChooser}
                 aria-describedby={props.rack.addError() ? "add-error" : undefined}
               >
                 <span class="plus disp" aria-hidden="true">
@@ -71,10 +107,18 @@ export function RackView(props: { rack: Rack; armed: boolean }) {
               </button>
             }
           >
-            <div class="slot-choose" role="group" aria-label="Add a module">
+            <div
+              class="slot-choose"
+              role="group"
+              aria-label="Add a module"
+              onKeyDown={(ev) => {
+                if (ev.key === "Escape") closeChooser();
+              }}
+            >
               <button
                 type="button"
                 class="btn"
+                id="add-latency"
                 disabled={busy()}
                 onClick={() => void add("latency")}
               >
@@ -83,7 +127,7 @@ export function RackView(props: { rack: Rack; armed: boolean }) {
               <button type="button" class="btn" disabled={busy()} onClick={() => void add("error")}>
                 Error
               </button>
-              <button type="button" class="btn ghost" onClick={() => setChoosing(false)}>
+              <button type="button" class="btn ghost" onClick={closeChooser}>
                 Cancel
               </button>
             </div>

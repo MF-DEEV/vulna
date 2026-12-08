@@ -11,10 +11,10 @@ describe("rules", () => {
     expect(nextId("error", [rule("LAT-01")])).toBe("ERR-01");
   });
 
-  test("defaults are valid and gentle", () => {
+  test("defaults are valid and start switched off", () => {
     expect(defaultRule("error", "ERR-01")).toEqual({
       id: "ERR-01",
-      enabled: true,
+      enabled: false,
       path: "**",
       probability: 10,
       module: "error",

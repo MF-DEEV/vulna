@@ -230,14 +230,20 @@ pub fn persist(
             }
             out.push(table);
         }
+        // Separate the rules from what comes before with a blank line, keeping
+        // any comment that sits directly above the first rule.
         if let Some(first) = out.get_mut(0)
             && !doc.as_table().is_empty()
-            && first
+        {
+            let prefix = first
                 .decor()
                 .prefix()
-                .is_none_or(|p| p.as_str().is_none_or(|p| !p.starts_with('\n')))
-        {
-            first.decor_mut().set_prefix("\n");
+                .and_then(|p| p.as_str())
+                .unwrap_or_default()
+                .to_owned();
+            if !prefix.starts_with('\n') {
+                first.decor_mut().set_prefix(format!("\n{prefix}"));
+            }
         }
         doc.insert("rule", Item::ArrayOfTables(out));
     }
@@ -451,6 +457,28 @@ mod tests {
             "{text}"
         );
         assert!(text.contains("delay_ms = 200"), "{text}");
+    }
+
+    #[test]
+    fn a_comment_right_above_the_first_rule_survives() {
+        let dir = temp_dir("first-comment");
+        let path = dir.0.join("vulna.toml");
+        let original = "seed = 1\n# the slow one\n[[rule]]\nid = \"slow\"\nmodule = \"latency\"\ndelay_ms = 10\n";
+        std::fs::write(&path, original).unwrap();
+        let before = rules_in(&path);
+        persist(&path, Some(&before), &before).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("# the slow one\n[[rule]]"), "{text}");
+
+        let mut rules = before.clone();
+        rules[0].module = Module::Latency {
+            delay_ms: 20,
+            jitter_ms: 0,
+        };
+        persist(&path, Some(&before), &rules).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("# the slow one\n[[rule]]"), "{text}");
+        assert_eq!(rules_in(&path), rules);
     }
 
     #[test]

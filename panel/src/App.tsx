@@ -1,4 +1,4 @@
-import { createSignal, onCleanup, onMount } from "solid-js";
+import { createEffect, createSignal, on, onCleanup, onMount } from "solid-js";
 import type { RequestEvent } from "./bindings/RequestEvent";
 import { CommandPalette, type Command } from "./components/CommandPalette";
 import { Drawer } from "./components/Drawer";
@@ -9,20 +9,33 @@ import { Scope } from "./components/Scope";
 import { TopBar, type View } from "./components/TopBar";
 import { api } from "./lib/api";
 import { createLive } from "./lib/live";
+import { focusById, focusModule } from "./lib/focus";
 import { createRack } from "./lib/rack";
 
-const viewFromHash = (): View => (window.location.hash === "#/rack" ? "rack" : "monitor");
+/** Only `#/…` hashes are routes; plain anchors (skip links) leave the view alone. */
+function viewFromHash(current: View): View {
+  const hash = window.location.hash.toLowerCase();
+  if (!hash.startsWith("#/")) return current;
+  return hash === "#/rack" ? "rack" : "monitor";
+}
 
 export function App() {
   const live = createLive();
   onCleanup(live.dispose);
   const rack = createRack(live.rules);
-  const [view, setView] = createSignal<View>(viewFromHash());
+  const [view, setView] = createSignal<View>(viewFromHash("monitor"));
+  const [armError, setArmError] = createSignal<string | null>(null);
   const [selected, setSelected] = createSignal<RequestEvent | null>(null);
   const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
   const stacked = window.matchMedia("(max-width: 1100px)");
   const online = () => live.connection() === "open";
   let openPalette: () => void = () => undefined;
+  // Errors from before a disconnect may no longer hold once Vulna is back.
+  createEffect(
+    on(online, (now, before) => {
+      if (now && before === false) rack.clearErrors();
+    }),
+  );
   const armed = () => live.status()?.armed ?? false;
 
   const showView = (next: View) => {
@@ -31,7 +44,7 @@ export function App() {
     if (window.location.hash !== hash) history.replaceState(null, "", hash);
   };
   onMount(() => {
-    const onHash = () => setView(viewFromHash());
+    const onHash = () => setView((current) => viewFromHash(current));
     window.addEventListener("hashchange", onHash);
     onCleanup(() => {
       window.removeEventListener("hashchange", onHash);
@@ -40,7 +53,7 @@ export function App() {
 
   const arm = async (next: boolean) => {
     const result = await api.arm(next);
-    return result.ok ? null : result.message;
+    setArmError(result.ok ? null : result.message);
   };
 
   const select = (event: RequestEvent, by: SelectedBy) => {
@@ -68,6 +81,7 @@ export function App() {
       hint: "view",
       run: () => {
         showView("monitor");
+        focusById("log");
       },
     },
     {
@@ -76,6 +90,7 @@ export function App() {
       hint: "view",
       run: () => {
         showView("rack");
+        focusById("rack-title");
       },
     },
     {
@@ -85,7 +100,9 @@ export function App() {
       disabled: !online(),
       run: () => {
         showView("rack");
-        void rack.add("latency");
+        void rack.add("latency").then((id) => {
+          if (id) focusModule(id);
+        });
       },
     },
     {
@@ -95,7 +112,9 @@ export function App() {
       disabled: !online(),
       run: () => {
         showView("rack");
-        void rack.add("error");
+        void rack.add("error").then((id) => {
+          if (id) focusModule(id);
+        });
       },
     },
     ...rack.rules().map((rule) => ({
@@ -104,7 +123,7 @@ export function App() {
       hint: `${rule.module} module`,
       disabled: !online(),
       run: () => {
-        rack.edit(rule.id, "enabled", (r) => ({ ...r, enabled: !r.enabled }), true);
+        rack.toggle(rule.id);
       },
     })),
   ];
@@ -120,6 +139,7 @@ export function App() {
         view={view()}
         onView={showView}
         onArm={arm}
+        armError={armError()}
         onPalette={() => {
           openPalette();
         }}
@@ -160,7 +180,12 @@ export function App() {
           </div>
         </div>
         <div id="view-rack" role="tabpanel" aria-labelledby="tab-rack" hidden={view() !== "rack"}>
-          <RackView rack={rack} armed={armed()} />
+          <RackView
+            rack={rack}
+            armed={armed()}
+            online={online()}
+            savePath={live.status()?.config_path ?? null}
+          />
         </div>
       </main>
       <CommandPalette

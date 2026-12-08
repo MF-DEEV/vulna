@@ -35,6 +35,8 @@ export function CommandPalette(props: {
   const [active, setActive] = createSignal(0);
 
   const results = createMemo(() => matchCommands(props.commands, query()));
+  // Results can shrink underneath (a command gets disabled), so keep in range.
+  const activeIndex = () => Math.min(active(), Math.max(0, results().length - 1));
 
   const open = () => {
     setQuery("");
@@ -70,7 +72,7 @@ export function CommandPalette(props: {
     const count = results().length;
     if (ev.key === "ArrowDown") setActive((i) => (count === 0 ? 0 : (i + 1) % count));
     else if (ev.key === "ArrowUp") setActive((i) => (count === 0 ? 0 : (i - 1 + count) % count));
-    else if (ev.key === "Enter") run(results()[active()]);
+    else if (ev.key === "Enter") run(results()[activeIndex()]);
     else return;
     ev.preventDefault();
   };
@@ -94,7 +96,7 @@ export function CommandPalette(props: {
           aria-controls="palette-list"
           aria-autocomplete="list"
           aria-activedescendant={
-            results()[active()] ? `cmd-${results()[active()]?.id ?? ""}` : undefined
+            results()[activeIndex()] ? `cmd-${results()[activeIndex()]?.id ?? ""}` : undefined
           }
           aria-label="Type a command"
           placeholder="Type a command"
@@ -111,8 +113,8 @@ export function CommandPalette(props: {
               <li
                 id={`cmd-${command.id}`}
                 role="option"
-                aria-selected={i() === active()}
-                classList={{ active: i() === active() }}
+                aria-selected={i() === activeIndex()}
+                classList={{ active: i() === activeIndex() }}
                 onPointerMove={() => setActive(i())}
                 onClick={() => {
                   run(command);
@@ -125,7 +127,9 @@ export function CommandPalette(props: {
           </For>
         </ul>
         <Show when={results().length === 0}>
-          <p class="palette-empty">No command matches.</p>
+          <p class="palette-empty" role="status">
+            No command matches.
+          </p>
         </Show>
       </dialog>
     </>

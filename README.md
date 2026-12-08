@@ -59,7 +59,7 @@ Open `http://localhost:8090` while Vulna runs. The Monitor view shows:
 - a log you can filter and freeze
 - a detail drawer with the original and delivered status, upstream time next to the delay Vulna added, and the rule that fired
 
-The Rack view edits the rules live: every rule is a module with a fader, knobs, a status picker, a method and path, an on/off switch and a remove button. "Add module" adds a Latency or Error module. Changes apply to the running proxy right away and are saved to `vulna.toml`. If a change is refused (an invalid path, or a file edited by hand), the reason shows next to the control and the module goes back to what Vulna actually runs. The ARM switch in the top bar turns rule application on and off, and ⌘K (Ctrl K) opens a command palette for the common actions.
+The Rack view edits the rules live: every rule is a module with a fader, knobs, a status picker, a method and path, an on/off switch and a remove button. "Add module" adds a Latency or Error module. Changes apply to the running proxy right away and are saved to the config file (unless you pass `--no-save`). If a change is refused (an invalid path, or a file edited by hand), the reason shows next to the control and the module goes back to what Vulna actually runs. The ARM switch in the top bar turns rule application on and off, and ⌘K (Ctrl K) opens a command palette for the common actions.
 
 Broken requests always carry a text tag, so nothing depends on colour. The panel works from about 400 px wide and with the keyboard alone: arrow keys move through the log, and knobs and faders take arrows, Page Up/Down, Home and End as well as dragging and the scroll wheel.
 
@@ -91,7 +91,7 @@ curl -X POST localhost:8090/api/rules -H 'content-type: application/json' \
   -d '{"id":"slow-feed","module":"latency","path":"/api/feed","delay_ms":800}'
 ```
 
-A rule change is checked first, then written to `vulna.toml`, and only then applied to the running proxy. If any step fails, nothing changes. Saving touches only the `[[rule]]` tables. Comments and other sections stay as they are, and so do rules you didn't change, comments included. A rule you edit is rewritten in full. If the rules in the file were changed by hand while Vulna was running, the edit is refused with a 409 rather than overwriting them; restart Vulna to load the file. Without a config file, the first edit creates `./vulna.toml`. Pass `--no-save` to keep edits in memory. The ARM switch is never saved.
+A rule change is checked first, then written to `vulna.toml`, and only then applied to the running proxy. If any step fails, nothing changes. Saving touches only the `[[rule]]` tables. Comments and other sections stay as they are, and so do rules you didn't change, comments included. A rule you edit is rewritten but keeps the comment above it. If the rules in the file were changed by hand while Vulna was running, the edit is refused with a 409 rather than overwriting them; restart Vulna to load the file. Without a config file, the first edit creates `./vulna.toml`. Pass `--no-save` to keep edits in memory. The ARM switch is never saved.
 
 Rule ids may use letters, digits, `-`, `_`, `.` and `:`, up to 64 characters.
 

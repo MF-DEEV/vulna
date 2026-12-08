@@ -1,12 +1,22 @@
 import { createSignal, For, Show } from "solid-js";
 import type { RuleConfig } from "../bindings/RuleConfig";
-import { formatPercent } from "../lib/events";
+import { formatMs, formatPercent } from "../lib/events";
 import type { Field, Rack } from "../lib/rack";
 import { ERROR_STATUSES, patchLabel } from "../lib/rules";
 import { Fader } from "./Fader";
 import { Knob } from "./Knob";
 
-const METHODS = ["", "GET", "POST", "PUT", "PATCH", "DELETE"] as const;
+const METHODS = ["", "GET", "POST", "PUT", "PATCH", "DELETE"];
+
+/** The usual choices, plus whatever vulna.toml uses that isn't among them. */
+const statusChoices = (current: number): number[] =>
+  (ERROR_STATUSES as readonly number[]).includes(current)
+    ? [...ERROR_STATUSES]
+    : [...ERROR_STATUSES, current];
+const methodChoices = (current: string | undefined): string[] =>
+  current && !METHODS.includes(current) ? [...METHODS, current] : METHODS;
+
+const fieldErrorId = (rule: string, field: Field) => `${rule}-${field}-error`;
 
 function FieldError(props: { rack: Rack; rule: RuleConfig; field: Field }) {
   const error = () => {
@@ -16,7 +26,7 @@ function FieldError(props: { rack: Rack; rule: RuleConfig; field: Field }) {
   return (
     <Show when={error()}>
       {(message) => (
-        <p class="field-error" role="alert" id={`${props.rule.id}-${props.field}-error`}>
+        <p class="field-error" role="alert" id={fieldErrorId(props.rule.id, props.field)}>
           {message()}
         </p>
       )}
@@ -25,19 +35,35 @@ function FieldError(props: { rack: Rack; rule: RuleConfig; field: Field }) {
 }
 
 /** One rule as a rack module: controls in the body, its endpoint on the patch cable. */
-export function ModuleCard(props: { rule: RuleConfig; rack: Rack }) {
+export function ModuleCard(props: {
+  rule: RuleConfig;
+  rack: Rack;
+  /** False while disconnected: edits could not be saved. */
+  online: boolean;
+  /** Where the module sits in the rack, read when removal starts. */
+  position: () => number;
+  /** Called after the module is removed, to put focus somewhere useful. */
+  onRemoved: (position: number) => void;
+}) {
   const id = () => props.rule.id;
   const errorId = (field: Field) => {
     const e = props.rack.errorFor(id());
-    return e?.field === field ? `${id()}-${field}-error` : undefined;
+    return e?.field === field ? fieldErrorId(id(), field) : undefined;
   };
   const [confirming, setConfirming] = createSignal(false);
+  const [removing, setRemoving] = createSignal(false);
+  // Ranges grow to fit a large value from vulna.toml and stay that big, so
+  // turning it down never takes away the way back up.
+  let delayMax = 5000;
+  let jitterMax = 1000;
+  const grow = (current: number, value: number) => Math.max(current, value);
   const name = () => (props.rule.module === "latency" ? "Latency" : "Error");
-  const ms = (v: number) => `${String(v)} ms`;
 
-  const commitPath = (value: string) => {
-    const path = value.trim() || "**";
+  const commitPath = (input: HTMLInputElement) => {
+    const path = input.value.trim() || "**";
     if (path !== props.rule.path) props.rack.edit(id(), "path", (r) => ({ ...r, path }), true);
+    // Show the path as it is stored, without stray whitespace.
+    else input.value = props.rule.path;
   };
 
   return (
@@ -54,8 +80,9 @@ export function ModuleCard(props: { rule: RuleConfig; rack: Rack }) {
         <div>
           <div class="id mono">{id()}</div>
           <h2 class="name" id={`${id()}-name`}>
+            <span class="sr-only">{id()} </span>
             {name()}
-            <span class="sr-only">, {props.rule.enabled ? "on" : "off"}</span>
+            <span class="sr-only">{props.rule.enabled ? ", on" : ", off"}</span>
           </h2>
         </div>
         <span class="mod-state mono">
@@ -70,11 +97,13 @@ export function ModuleCard(props: { rule: RuleConfig; rack: Rack }) {
             <>
               <Fader
                 label="Delay"
+                name={`${id()} delay`}
+                disabled={!props.online}
                 value={r().delay_ms}
                 min={0}
-                max={Math.max(5000, r().delay_ms)}
+                max={(delayMax = grow(delayMax, r().delay_ms))}
                 step={50}
-                format={ms}
+                format={formatMs}
                 describedBy={errorId("delay")}
                 onChange={(v) => {
                   props.rack.edit(id(), "delay", (x) => ({ ...x, delay_ms: v }));
@@ -82,12 +111,14 @@ export function ModuleCard(props: { rule: RuleConfig; rack: Rack }) {
               />
               <Knob
                 label="Jitter"
+                name={`${id()} jitter`}
+                disabled={!props.online}
                 value={r().jitter_ms}
                 min={0}
-                max={Math.max(1000, r().jitter_ms)}
+                max={(jitterMax = grow(jitterMax, r().jitter_ms))}
                 step={10}
                 bigStep={100}
-                format={ms}
+                format={formatMs}
                 describedBy={errorId("jitter")}
                 onChange={(v) => {
                   props.rack.edit(id(), "jitter", (x) => ({ ...x, jitter_ms: v }));
@@ -99,13 +130,42 @@ export function ModuleCard(props: { rule: RuleConfig; rack: Rack }) {
         <Show when={props.rule.module === "error" ? props.rule : null}>
           {(r) => (
             <div class="ctl">
-              <div class="seg" role="group" aria-label="Status code">
-                <For each={ERROR_STATUSES}>
+              <div
+                class="seg"
+                role="radiogroup"
+                aria-label={`${id()} status code`}
+                aria-describedby={errorId("status")}
+                onKeyDown={(ev) => {
+                  const choices = statusChoices(r().status);
+                  const index = choices.indexOf(r().status);
+                  const delta: Record<string, number> = {
+                    ArrowRight: 1,
+                    ArrowDown: 1,
+                    ArrowLeft: -1,
+                    ArrowUp: -1,
+                  };
+                  const step = delta[ev.key];
+                  if (step === undefined) return;
+                  ev.preventDefault();
+                  const status = choices[(index + step + choices.length) % choices.length];
+                  if (status === undefined) return;
+                  props.rack.edit(id(), "status", (x) => ({ ...x, status }), true);
+                  requestAnimationFrame(() => {
+                    (ev.currentTarget as HTMLElement)
+                      .querySelector<HTMLElement>(`[data-status="${String(status)}"]`)
+                      ?.focus();
+                  });
+                }}
+              >
+                <For each={statusChoices(r().status)}>
                   {(status) => (
                     <button
                       type="button"
-                      aria-pressed={r().status === status}
-                      aria-describedby={errorId("status")}
+                      role="radio"
+                      data-status={status}
+                      aria-checked={r().status === status}
+                      tabIndex={r().status === status ? 0 : -1}
+                      disabled={!props.online}
                       onClick={() => {
                         props.rack.edit(id(), "status", (x) => ({ ...x, status }), true);
                       }}
@@ -123,7 +183,9 @@ export function ModuleCard(props: { rule: RuleConfig; rack: Rack }) {
         </Show>
         <Knob
           label="Fires"
-          value={Math.round(props.rule.probability)}
+          name={`${id()} fires`}
+          disabled={!props.online}
+          value={props.rule.probability}
           min={0}
           max={100}
           step={1}
@@ -154,6 +216,7 @@ export function ModuleCard(props: { rule: RuleConfig; rack: Rack }) {
           class="mono"
           value={props.rule.method ?? ""}
           aria-describedby={errorId("method")}
+          disabled={!props.online}
           onChange={(ev) => {
             const method = ev.currentTarget.value;
             props.rack.edit(
@@ -169,7 +232,9 @@ export function ModuleCard(props: { rule: RuleConfig; rack: Rack }) {
             );
           }}
         >
-          <For each={METHODS}>{(m) => <option value={m}>{m || "any"}</option>}</For>
+          <For each={methodChoices(props.rule.method)}>
+            {(m) => <option value={m}>{m || "any"}</option>}
+          </For>
         </select>
         <input
           id={`${id()}-path`}
@@ -178,11 +243,13 @@ export function ModuleCard(props: { rule: RuleConfig; rack: Rack }) {
           spellcheck={false}
           autocomplete="off"
           aria-describedby={`${id()}-path-hint ${errorId("path") ?? ""}`.trim()}
+          aria-invalid={errorId("path") ? "true" : undefined}
+          disabled={!props.online}
           onChange={(ev) => {
-            commitPath(ev.currentTarget.value);
+            commitPath(ev.currentTarget);
           }}
           onKeyDown={(ev) => {
-            if (ev.key === "Enter") commitPath(ev.currentTarget.value);
+            if (ev.key === "Enter") commitPath(ev.currentTarget);
           }}
         />
         <p class="hint" id={`${id()}-path-hint`}>
@@ -201,9 +268,22 @@ export function ModuleCard(props: { rule: RuleConfig; rack: Rack }) {
           type="button"
           class="remove mono"
           classList={{ confirm: confirming() }}
+          disabled={removing() || !props.online}
+          onKeyDown={(ev) => {
+            if (ev.key === "Escape") setConfirming(false);
+          }}
           onClick={() => {
-            if (confirming()) void props.rack.remove(id());
-            else setConfirming(true);
+            if (!confirming()) {
+              setConfirming(true);
+              return;
+            }
+            setRemoving(true);
+            const position = props.position();
+            void props.rack.remove(id()).then((removed) => {
+              setRemoving(false);
+              setConfirming(false);
+              if (removed) props.onRemoved(position);
+            });
           }}
           onBlur={() => setConfirming(false)}
           aria-describedby={errorId("remove")}
@@ -218,8 +298,9 @@ export function ModuleCard(props: { rule: RuleConfig; rack: Rack }) {
           aria-checked={props.rule.enabled}
           aria-label={`${id()} on`}
           aria-describedby={errorId("enabled")}
+          disabled={!props.online}
           onClick={() => {
-            props.rack.edit(id(), "enabled", (r) => ({ ...r, enabled: !r.enabled }), true);
+            props.rack.toggle(id());
           }}
         />
       </footer>

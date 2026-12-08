@@ -1,4 +1,4 @@
-import { createMemo, createSignal, onCleanup, type Accessor } from "solid-js";
+import { createEffect, createMemo, createSignal, onCleanup, type Accessor } from "solid-js";
 import type { ModuleKind } from "../bindings/ModuleKind";
 import type { RuleConfig } from "../bindings/RuleConfig";
 import { api } from "./api";
@@ -29,8 +29,26 @@ export interface Rack {
     change: (rule: RuleConfig) => RuleConfig,
     immediate?: boolean,
   ) => void;
+  toggle: (id: string) => void;
+  /** Forgets errors, e.g. after reconnecting, when they may no longer hold. */
+  clearErrors: () => void;
   remove: (id: string) => Promise<boolean>;
   add: (kind: ModuleKind) => Promise<string | null>;
+}
+
+/**
+ * Several fields can go out in one save; when the server names the culprit,
+ * show the error there rather than at the last control touched.
+ */
+export function fieldOf(message: string): Field | null {
+  const m = message.toLowerCase();
+  if (m.includes("path glob")) return "path";
+  if (m.includes("delay_ms")) return "delay";
+  if (m.includes("jitter_ms")) return "jitter";
+  if (m.includes("probability")) return "probability";
+  if (m.includes("status")) return "status";
+  if (m.includes("method")) return "method";
+  return null;
 }
 
 function omit<T>(record: Record<string, T>, key: string): Record<string, T> {
@@ -48,6 +66,27 @@ export function createRack(server: Accessor<readonly RuleConfig[]>): Rack {
     for (const t of timers.values()) clearTimeout(t);
   });
 
+  /**
+   * After a successful save the draft stays until the server's copy of the rule
+   * changes (our own echo, or a newer edit from elsewhere), so the control
+   * doesn't flick back to the old value while the WebSocket message is on its way.
+   */
+  const settled = new Map<string, string>();
+  const settle = (id: string, saved: RuleConfig) => {
+    const before = server().find((r) => r.id === id);
+    settled.set(id, JSON.stringify(before ?? null));
+    setDrafts((d) => ({ ...d, [id]: saved }));
+  };
+  createEffect(() => {
+    const current = new Map(server().map((r) => [r.id, JSON.stringify(r)]));
+    for (const [id, before] of settled) {
+      if ((current.get(id) ?? "null") !== before) {
+        settled.delete(id);
+        setDrafts((d) => omit(d, id));
+      }
+    }
+  });
+
   const rules = createMemo(() => {
     const d = drafts();
     return server().map((r) => d[r.id] ?? r);
@@ -57,27 +96,45 @@ export function createRack(server: Accessor<readonly RuleConfig[]>): Rack {
     setErrors((all) => (error ? { ...all, [id]: error } : omit(all, id)));
   };
 
+  /** Rules with an edit waiting for the save in flight to finish. */
+  const queued = new Set<string>();
+
+  // One save per rule at a time, so the server applies edits in order.
   const save = async (id: string) => {
     timers.delete(id);
+    if (id in inFlight()) {
+      queued.add(id);
+      return;
+    }
     const draft = drafts()[id];
     if (!draft) return;
     setInFlight((f) => ({ ...f, [id]: true }));
     const result = await api.updateRule(id, draft);
     setInFlight((f) => omit(f, id));
-    // A newer edit may have replaced the draft while this one was saving.
-    if (drafts()[id] !== draft) return;
-    // Either way the controls go back to what Vulna actually runs: the saved
+    if (queued.delete(id) || drafts()[id] !== draft) {
+      // A newer edit arrived while this one was saving; send that one too.
+      void save(id);
+      return;
+    }
+    // Either way the controls end up at what Vulna actually runs: the saved
     // rule on success, the previous one on failure, with the reason shown.
-    setDrafts((d) => omit(d, id));
+    if (result.ok) settle(id, result.value);
+    else setDrafts((d) => omit(d, id));
     setError(
       id,
-      result.ok ? null : { field: lastField.get(id) ?? "enabled", message: result.message },
+      result.ok
+        ? null
+        : {
+            field: fieldOf(result.message) ?? lastField.get(id) ?? "enabled",
+            message: result.message,
+          },
     );
   };
 
   const edit: Rack["edit"] = (id, field, change, immediate = false) => {
     const current = rules().find((r) => r.id === id);
     if (!current) return;
+    settled.delete(id);
     setDrafts((d) => ({ ...d, [id]: change(current) }));
     lastField.set(id, field);
     clearTimeout(timers.get(id));
@@ -91,9 +148,12 @@ export function createRack(server: Accessor<readonly RuleConfig[]>): Rack {
 
   const remove = async (id: string) => {
     clearTimeout(timers.get(id));
+    timers.delete(id);
     const result = await api.deleteRule(id);
-    if (result.ok) {
-      setDrafts((d) => omit(d, id));
+    // 404: already gone (a second click, or another panel); same outcome.
+    // Unsaved edits are dropped either way: the card shows what Vulna runs.
+    setDrafts((d) => omit(d, id));
+    if (result.ok || result.status === 404) {
       setError(id, null);
       return true;
     }
@@ -101,23 +161,50 @@ export function createRack(server: Accessor<readonly RuleConfig[]>): Rack {
     return false;
   };
 
+  let adding = false;
+  /**
+   * Adds a module with the next free id. Adds run one at a time, and an id that
+   * another panel took in the meantime (409) moves on to the next one.
+   */
   const add = async (kind: ModuleKind) => {
-    const id = nextId(kind, rules());
-    const result = await api.createRule(defaultRule(kind, id));
-    if (result.ok) {
-      setAddError(null);
-      return id;
+    if (adding) return null;
+    adding = true;
+    try {
+      const tried: RuleConfig[] = [];
+      for (let attempt = 0; attempt < 5; attempt++) {
+        const id = nextId(kind, [...rules(), ...tried]);
+        const rule = defaultRule(kind, id);
+        const result = await api.createRule(rule);
+        if (result.ok) {
+          setAddError(null);
+          return id;
+        }
+        if (result.status !== 409) {
+          setAddError(result.message);
+          return null;
+        }
+        tried.push(rule);
+      }
+      setAddError("Could not find a free id for the new module.");
+      return null;
+    } finally {
+      adding = false;
     }
-    setAddError(result.message);
-    return null;
   };
 
   return {
     rules,
     errorFor: (id) => errors()[id],
     addError,
-    pending: (id) => id in inFlight() || (id in drafts() && !(id in errors())),
+    pending: (id) => id in inFlight() || (id in drafts() && !settled.has(id)),
     edit,
+    clearErrors: () => {
+      setErrors({});
+      setAddError(null);
+    },
+    toggle: (id) => {
+      edit(id, "enabled", (r) => ({ ...r, enabled: !r.enabled }), true);
+    },
     remove,
     add,
   };

@@ -1,5 +1,5 @@
 import { onCleanup, onMount } from "solid-js";
-import { clamp, snap } from "../lib/rules";
+import { clamp, snap, WHEEL_NOTCH_PX } from "../lib/rules";
 
 interface Props {
   label: string;
@@ -12,6 +12,9 @@ interface Props {
   format: (value: number) => string;
   onChange: (value: number) => void;
   describedBy?: string | undefined;
+  /** Accessible name; defaults to the visible label. */
+  name?: string;
+  disabled?: boolean;
 }
 
 /** Pixels of vertical drag that sweep the whole range. */
@@ -25,6 +28,7 @@ const SWEEP = 122.5; // 270° of a circle with r = 26.
 export function Knob(props: Props) {
   let svg!: SVGSVGElement;
   const set = (raw: number) => {
+    if (props.disabled) return;
     const next = clamp(snap(raw, props.min, props.step), props.min, props.max);
     if (next !== props.value) props.onChange(next);
   };
@@ -47,6 +51,7 @@ export function Knob(props: Props) {
   };
 
   const onPointerDown = (ev: PointerEvent) => {
+    if (props.disabled) return;
     svg.setPointerCapture(ev.pointerId);
     svg.focus();
     const startY = ev.clientY;
@@ -65,9 +70,22 @@ export function Knob(props: Props) {
 
   onMount(() => {
     // Not passive: the wheel turns the knob instead of scrolling the page.
+    let pending = 0;
     const onWheel = (ev: WheelEvent) => {
+      // Only a focused control takes the wheel, so scrolling the page past it
+      // never changes a value by accident.
+      if (ev.deltaY === 0 || props.disabled || document.activeElement !== svg) return;
+      const up = ev.deltaY < 0;
+      // At the end of the range, let the page scroll instead.
+      if ((up && props.value >= props.max) || (!up && props.value <= props.min)) return;
       ev.preventDefault();
-      set(props.value - Math.sign(ev.deltaY) * props.step);
+      // Trackpads send many small deltas; one step per notch-sized amount.
+      pending +=
+        ev.deltaMode === WheelEvent.DOM_DELTA_PIXEL ? ev.deltaY : ev.deltaY * WHEEL_NOTCH_PX;
+      const steps = Math.trunc(pending / WHEEL_NOTCH_PX);
+      if (steps === 0) return;
+      pending -= steps * WHEEL_NOTCH_PX;
+      set(props.value - steps * props.step);
     };
     svg.addEventListener("wheel", onWheel, { passive: false });
     onCleanup(() => {
@@ -82,8 +100,9 @@ export function Knob(props: Props) {
         class="knob"
         viewBox="0 0 64 64"
         role="slider"
-        tabIndex={0}
-        aria-label={props.label}
+        tabIndex={props.disabled ? -1 : 0}
+        aria-disabled={props.disabled ? "true" : undefined}
+        aria-label={props.name ?? props.label}
         aria-valuemin={props.min}
         aria-valuemax={props.max}
         aria-valuenow={props.value}
