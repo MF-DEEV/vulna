@@ -173,11 +173,18 @@ pub(crate) async fn list_events(
     })
 }
 
+#[derive(Debug, Deserialize)]
+pub(crate) struct BodyQuery {
+    /// The request's `id`, checked against the one at `seq`.
+    id: Option<u64>,
+}
+
 pub(crate) async fn event_body(
     State(state): State<AppState>,
     ApiPath(seq): ApiPath<u64>,
+    ApiQuery(query): ApiQuery<BodyQuery>,
 ) -> Result<Json<CapturedExchange>, ApiError> {
-    let exchange = state.events.exchange(seq).map_err(|missing| {
+    let exchange = state.events.exchange(seq, query.id).map_err(|missing| {
         ApiError::not_found(match missing {
             MissingExchange::UnknownRequest => format!("request {seq} is not in the log"),
             MissingExchange::NotCaptured => {

@@ -9,7 +9,7 @@ use std::{
 };
 
 use bytes::Bytes;
-use http::{Request, Response};
+use http::{Method, Request, Response, header::CONTENT_TYPE};
 use http_body::Body;
 use http_body_util::BodyExt;
 use tokio::time::Instant;
@@ -103,40 +103,9 @@ where
             .get::<Arc<Decision>>()
             .cloned()
             .unwrap_or_default();
-        let event = RequestEvent {
-            id: self.layer.next_id.fetch_add(1, Ordering::Relaxed),
-            seq: 0,
-            started_at_ms: SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX)),
-            method: req.method().to_string(),
-            path: req
-                .uri()
-                .path_and_query()
-                .map_or_else(|| req.uri().path().to_owned(), ToString::to_string),
-            upstream: None,
-            upstream_status: None,
-            status: None,
-            upstream_ms: 0.0,
-            injected_ms: decision.delay().map_or(0.0, millis),
-            total_ms: 0.0,
-            applied: decision
-                .applied()
-                .iter()
-                .map(|a| AppliedModule {
-                    rule_id: a.rule_id.to_string(),
-                    module: a.kind,
-                    tag: a.tag(),
-                    path: a.path.to_string(),
-                    method: a.method.as_deref().map(str::to_owned),
-                    probability: a.probability.get(),
-                })
-                .collect(),
-            error: None,
-            upgrade: upgrade_protocol(req.headers()).is_some(),
-            body: None,
-            captured: false,
-        };
+        let id = self.layer.next_id.fetch_add(1, Ordering::Relaxed);
+        let event = new_event(id, &req, &decision);
+        let head = req.method() == Method::HEAD;
         let exchange = decision
             .capture()
             .map(|(limit, usage)| Arc::new(Exchange::new(*limit, usage.clone(), req.headers())));
@@ -186,16 +155,69 @@ where
             }
             event.body = Some(BodyOutcome::default());
             record(&*sink, event.clone(), exchange.clone());
+            // hyper never sends a body for HEAD and drops it unread. An event
+            // stream has no natural end: the app closing it is how it ends.
+            let ends_when_dropped = head || is_event_stream(res.headers());
             let tap = Delivered {
                 sink,
                 event,
                 exchange,
+                ends_when_dropped,
                 bytes: 0,
                 since: Instant::now(),
             };
             Ok(res.map(|b| TapBody::new(b, tap).boxed_unsync()))
         })
     }
+}
+
+/// The event as known when the request starts.
+fn new_event<B>(id: u64, req: &Request<B>, decision: &Decision) -> RequestEvent {
+    RequestEvent {
+        id,
+        seq: 0,
+        started_at_ms: SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX)),
+        method: req.method().to_string(),
+        path: req
+            .uri()
+            .path_and_query()
+            .map_or_else(|| req.uri().path().to_owned(), ToString::to_string),
+        upstream: None,
+        upstream_status: None,
+        status: None,
+        upstream_ms: 0.0,
+        injected_ms: decision.delay().map_or(0.0, millis),
+        total_ms: 0.0,
+        applied: decision
+            .applied()
+            .iter()
+            .map(|a| AppliedModule {
+                rule_id: a.rule_id.to_string(),
+                module: a.kind,
+                tag: a.tag(),
+                path: a.path.to_string(),
+                method: a.method.as_deref().map(str::to_owned),
+                probability: a.probability.get(),
+            })
+            .collect(),
+        error: None,
+        upgrade: upgrade_protocol(req.headers()).is_some(),
+        body: None,
+        captured: false,
+    }
+}
+
+fn is_event_stream(headers: &http::HeaderMap) -> bool {
+    headers
+        .get(CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| {
+            v.trim_start()
+                .to_ascii_lowercase()
+                .starts_with("text/event-stream")
+        })
 }
 
 fn record(sink: &dyn EventSink, event: RequestEvent, exchange: Option<Arc<Exchange>>) {
@@ -210,6 +232,8 @@ struct Delivered {
     sink: Arc<dyn EventSink>,
     event: RequestEvent,
     exchange: Option<Arc<Exchange>>,
+    /// Dropping the body before its end is still a complete response.
+    ends_when_dropped: bool,
     bytes: u64,
     since: Instant,
 }
@@ -226,6 +250,7 @@ impl Tap for Delivered {
         let (state, error) = match end {
             End::Complete => (BodyState::Complete, None),
             End::Failed(error) => (BodyState::Failed, Some(error)),
+            End::Dropped if self.ends_when_dropped => (BodyState::Complete, None),
             End::Dropped => (
                 BodyState::Abandoned,
                 Some("client closed the connection before the body ended".to_owned()),

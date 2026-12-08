@@ -109,8 +109,9 @@ where
                 if let (Some(data), Some(tap)) = (frame.data_ref(), this.tap.as_mut()) {
                     tap.data(data);
                 }
-                // hyper stops polling once the body says it is done.
-                if this.inner.is_end_stream() {
+                // hyper stops polling once the body says it is done, and after
+                // trailers, which always come last.
+                if frame.is_trailers() || this.inner.is_end_stream() {
                     this.finish(End::Complete);
                 }
                 Poll::Ready(Some(Ok(frame)))
@@ -217,6 +218,40 @@ mod tests {
         body.frame().await.unwrap().unwrap();
         drop(body);
         assert_eq!(log.0.lock().unwrap().1, [End::Dropped]);
+    }
+
+    #[tokio::test]
+    async fn trailers_end_the_body() {
+        struct WithTrailers(u8);
+
+        impl Body for WithTrailers {
+            type Data = Bytes;
+            type Error = BoxError;
+
+            fn poll_frame(
+                mut self: Pin<&mut Self>,
+                _: &mut Context<'_>,
+            ) -> Poll<Option<Result<Frame<Bytes>, BoxError>>> {
+                self.0 += 1;
+                Poll::Ready(match self.0 {
+                    1 => Some(Ok(Frame::data(Bytes::from_static(b"ab")))),
+                    2 => {
+                        let mut trailers = http::HeaderMap::new();
+                        trailers.insert("x-check", http::HeaderValue::from_static("1"));
+                        Some(Ok(Frame::trailers(trailers)))
+                    }
+                    _ => None,
+                })
+            }
+        }
+
+        let log = Log::default();
+        let mut body = TapBody::new(WithTrailers(0), log.clone());
+        assert!(body.frame().await.unwrap().unwrap().is_data());
+        assert!(body.frame().await.unwrap().unwrap().is_trailers());
+        // hyper drops the body once the trailers are written.
+        drop(body);
+        assert_eq!(log.0.lock().unwrap().1, [End::Complete]);
     }
 
     #[test]

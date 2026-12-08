@@ -9,14 +9,11 @@ use http_body_util::BodyExt;
 use tower::{Layer, Service};
 
 use super::BoxFuture;
-use crate::{
-    body,
-    body::ProxyBody,
-    capture::{Exchange, Side},
-    engine::Decision,
-};
+use crate::{body, body::ProxyBody, capture::Exchange, engine::Decision};
 
-/// How long a replaced upstream body is read for capture.
+/// How long a replaced upstream body is read for capture. It is read to the end
+/// (beyond the capture limit, which only bounds what is kept), so the drawer
+/// shows its real size and how it ended.
 const CAPTURE_DRAIN: Duration = Duration::from_secs(10);
 
 /// Replaces the upstream response with the status and body chosen by the engine.
@@ -61,7 +58,7 @@ where
             .extensions()
             .get::<Arc<Decision>>()
             .and_then(|d| d.replacement().map(|(s, b)| (s, b.clone())));
-        let exchange = req.extensions().get::<Arc<Exchange>>().cloned();
+        let captured = req.extensions().get::<Arc<Exchange>>().is_some();
         let fut = self.inner.call(req);
         Box::pin(async move {
             let res = fut.await?;
@@ -69,8 +66,8 @@ where
                 return Ok(res);
             };
             let (parts, upstream_body) = res.into_parts();
-            if let Some(exchange) = exchange {
-                tokio::spawn(drain_for_capture(upstream_body, exchange));
+            if captured {
+                tokio::spawn(drain_for_capture(upstream_body));
             }
             let content_type = if bytes.trim_ascii_start().starts_with(b"{")
                 || bytes.trim_ascii_start().starts_with(b"[")
@@ -97,14 +94,9 @@ where
     }
 }
 
-async fn drain_for_capture(mut body: ProxyBody, exchange: Arc<Exchange>) {
-    let read = async {
-        while !exchange.is_full(Side::Upstream) {
-            match body.frame().await {
-                Some(Ok(_)) => {}
-                Some(Err(_)) | None => break,
-            }
-        }
-    };
+/// Reads a replaced upstream body that the capture layer wraps, so it records
+/// what goes by.
+async fn drain_for_capture(mut body: ProxyBody) {
+    let read = async { while let Some(Ok(_)) = body.frame().await {} };
     let _ = tokio::time::timeout(CAPTURE_DRAIN, read).await;
 }

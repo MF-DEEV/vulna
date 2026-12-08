@@ -601,7 +601,14 @@ async fn serves_captured_bodies_by_seq() {
     assert_eq!(events[1]["body"]["state"], "complete");
     assert_eq!(events[1]["body"]["bytes"], 14);
 
-    let (status, exchange) = api.call("GET", "/api/events/2/body", None).await;
+    let id = events[1]["id"].as_u64().unwrap();
+    let (status, _) = api
+        .call("GET", &format!("/api/events/2/body?id={}", id + 1), None)
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "the id must match the seq");
+    let (status, exchange) = api
+        .call("GET", &format!("/api/events/2/body?id={id}"), None)
+        .await;
     assert_eq!(status, StatusCode::OK, "{exchange}");
     assert_eq!(exchange["request"]["body"]["text"], "ping");
     assert_eq!(exchange["request"]["headers"][0]["name"], "x-app");
@@ -645,13 +652,46 @@ async fn old_captures_are_let_go_to_stay_within_the_budget() {
     }
     assert!(engine.capture_usage().bytes() <= 102);
     assert_eq!(
-        log.exchange(1).unwrap_err(),
+        log.exchange(1, None).unwrap_err(),
         vulna_api::MissingExchange::Evicted
     );
     for seq in 2..=4 {
-        assert!(log.exchange(seq).is_ok(), "{seq}");
+        assert!(log.exchange(seq, None).is_ok(), "{seq}");
     }
     drop(log);
     drop(sink);
     assert_eq!(engine.capture_usage().bytes(), 0);
+}
+
+#[tokio::test]
+async fn captures_still_streaming_are_not_let_go() {
+    let engine = Arc::new(Engine::new(RuleSet::default(), Some(1)));
+    engine.set_capture(true);
+    let (hub, _) = tokio::sync::broadcast::channel(64);
+    let log = Arc::new(EventLog::with_budget(100, 40, hub));
+    let sink = Arc::clone(&log) as Arc<dyn EventSink>;
+    // A response whose body nobody has read yet keeps its exchange alive.
+    let svc =
+        pipeline(Arc::clone(&engine), Arc::clone(&sink)).service(tower::service_fn(echo_upstream));
+    let held = svc
+        .oneshot(
+            axum::http::Request::post("/two")
+                .body(body::full("ping"))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    through_pipeline(&engine, &sink, "/one").await;
+    // Over budget now: the finished capture goes, the streaming one stays.
+    through_pipeline(&engine, &sink, "/abc").await;
+    assert!(
+        log.exchange(1, None).is_ok(),
+        "an in-flight capture was let go"
+    );
+    assert_eq!(
+        log.exchange(2, None).unwrap_err(),
+        vulna_api::MissingExchange::Evicted
+    );
+    assert!(log.exchange(3, None).is_ok());
+    drop(held);
 }

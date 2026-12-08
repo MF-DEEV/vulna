@@ -31,6 +31,16 @@ export function App() {
    * The picked request as the buffer holds it now: its body may have ended since
    * it was picked. Once it leaves the buffer the last known copy stays.
    */
+  // A restarted Vulna numbers its requests from 1 again; a pick from before
+  // would point at some other request.
+  createEffect(
+    on(
+      () => live.status()?.run_id,
+      (now, before) => {
+        if (before !== undefined && now !== before) setPicked(null);
+      },
+    ),
+  );
   const selected = createMemo(() => {
     const p = picked();
     if (!p) return null;

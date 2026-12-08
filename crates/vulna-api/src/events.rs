@@ -4,7 +4,7 @@ use std::{
 };
 
 use tokio::sync::broadcast;
-use vulna_core::{EventSink, Exchange, RequestEvent};
+use vulna_core::{BodyState, EventSink, Exchange, RequestEvent};
 
 use crate::types::ServerMessage;
 
@@ -115,12 +115,15 @@ impl EventLog {
             .collect()
     }
 
-    /// The captured headers and bodies of request `seq`.
-    pub fn exchange(&self, seq: u64) -> Result<Arc<Exchange>, MissingExchange> {
+    /// The captured headers and bodies of request `seq`. With an `id`, the
+    /// request must also carry that id, which guards against a `seq` from an
+    /// earlier run of the process.
+    pub fn exchange(&self, seq: u64, id: Option<u64>) -> Result<Arc<Exchange>, MissingExchange> {
         let inner = self.lock();
         let entry = inner
             .index_of(seq)
             .and_then(|i| inner.entries.get(i))
+            .filter(|e| id.is_none_or(|id| e.event.id == id))
             .ok_or(MissingExchange::UnknownRequest)?;
         match &entry.exchange {
             Some(exchange) => Ok(Arc::clone(exchange)),
@@ -156,8 +159,9 @@ impl EventLog {
 
     /// Lets go of the oldest captures until the total fits the budget again.
     /// The newest one is kept, so the request just recorded can be inspected.
-    /// The total is checked as requests are recorded; bodies still streaming
-    /// can take it past the budget by at most their own limits until then.
+    /// The total is checked as requests are recorded. Captures of requests that
+    /// are still streaming are kept, so they can take the total past the budget
+    /// by at most their own limits until they end.
     fn evict(&self, inner: &mut Inner) {
         let Some((newest, probe)) = inner
             .entries
@@ -168,15 +172,22 @@ impl EventLog {
         };
         let first = inner.entries.front().map_or(newest, |e| e.event.seq);
         let mut seq = inner.captured_from.max(first);
-        // Requests still streaming hold on to their exchange, so the total only
-        // drops once they finish; the loop still ends at the newest entry.
+        let mut first_kept = None;
         while seq < newest && probe.usage() > self.budget {
-            if let Some(i) = inner.index_of(seq) {
-                inner.entries[i].exchange = None;
+            if let Some(i) = inner.index_of(seq)
+                && let Some(exchange) = &inner.entries[i].exchange
+            {
+                // A request still streaming holds on to its exchange, so letting
+                // go of it here would free nothing and only hide its bodies.
+                if Arc::strong_count(exchange) == 1 {
+                    inner.entries[i].exchange = None;
+                } else {
+                    first_kept.get_or_insert(seq);
+                }
             }
             seq += 1;
         }
-        inner.captured_from = seq;
+        inner.captured_from = first_kept.unwrap_or(seq);
     }
 }
 
@@ -205,7 +216,12 @@ impl EventSink for EventLog {
         };
         let seq = entry.event.seq;
         entry.event.body = Some(body.clone());
-        let _ = self.hub.send(ServerMessage::Body { seq, body });
+        // Panels only act on a body that broke off, or on a captured one whose
+        // bodies they may show; the rest would double the feed for nothing.
+        // Snapshots and `/api/events` always carry the final state.
+        if entry.event.captured || body.state != BodyState::Complete {
+            let _ = self.hub.send(ServerMessage::Body { seq, body });
+        }
     }
 }
 
@@ -296,7 +312,7 @@ mod tests {
 
     #[test]
     fn finish_updates_the_event_in_place_and_broadcasts_its_body() {
-        use vulna_core::{BodyOutcome, BodyState};
+        use vulna_core::BodyOutcome;
 
         let (hub, mut rx) = broadcast::channel(8);
         let log = EventLog::new(2, hub);
@@ -320,13 +336,32 @@ mod tests {
         let messages: Vec<ServerMessage> = std::iter::from_fn(|| rx.try_recv().ok()).collect();
         assert!(matches!(&messages[2], ServerMessage::Body { seq: 1, body } if *body == cut));
 
+        // A clean end of an uncaptured body is stored but not broadcast.
+        log.finish(RequestEvent {
+            body: Some(BodyOutcome {
+                state: BodyState::Complete,
+                ..BodyOutcome::default()
+            }),
+            ..event(8)
+        });
+        assert_eq!(
+            log.recent(10)[1].body.as_ref().map(|b| b.state),
+            Some(BodyState::Complete)
+        );
+        assert!(rx.try_recv().is_err());
+
         // An event that already left the buffer is ignored.
         log.record(event(9));
         log.finish(RequestEvent {
             body: Some(cut),
             ..event(7)
         });
-        assert!(log.recent(10).iter().all(|e| e.body.is_none()));
+        let ids: Vec<(u64, bool)> = log
+            .recent(10)
+            .iter()
+            .map(|e| (e.id, e.body.is_some()))
+            .collect();
+        assert_eq!(ids, [(8, true), (9, false)]);
     }
 
     #[test]

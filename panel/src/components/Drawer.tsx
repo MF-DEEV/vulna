@@ -61,7 +61,7 @@ function Note(props: { event: RequestEvent }) {
       parts.push(`Vulna held the response for ${formatMs(e.injected_ms)} before passing it on.`);
     }
     if (e.body?.state === "failed") {
-      const why = e.body.error ? `: ${e.body.error}` : "";
+      const why = e.body.error ? `: ${e.body.error.replace(/\.$/, "")}` : "";
       parts.push(`The body broke off after ${formatBytes(e.body.bytes)}${why}.`);
     } else if (e.body?.state === "abandoned") {
       parts.push(`The app closed the connection after ${formatBytes(e.body.bytes)} of the body.`);
@@ -132,7 +132,13 @@ export function Drawer(props: {
               <h3 class="lbl">Module</h3>
               <Show
                 when={e().applied.length > 0}
-                fallback={<p class="applied none">None. This request went straight through.</p>}
+                fallback={
+                  <p class="applied none">
+                    {e().body?.state === "failed"
+                      ? "None. No module fired on this request."
+                      : "None. This request went straight through."}
+                  </p>
+                }
               >
                 <ul class="applied-list">
                   <For each={e().applied}>

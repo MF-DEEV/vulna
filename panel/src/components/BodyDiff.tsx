@@ -3,9 +3,16 @@ import type { CapturedExchange } from "../bindings/CapturedExchange";
 import type { CapturedHeader } from "../bindings/CapturedHeader";
 import type { CaptureSettings } from "../bindings/CaptureSettings";
 import type { RequestEvent } from "../bindings/RequestEvent";
-import { api } from "../lib/api";
+import { api, type Result } from "../lib/api";
 import { focusById } from "../lib/focus";
-import { bodyLines, describeBody, diffLines, formatBytes, type DiffLine } from "../lib/diff";
+import {
+  bodyLines,
+  describeBody,
+  diffLines,
+  firstChangedLine,
+  formatBytes,
+  type DiffLine,
+} from "../lib/diff";
 
 /** Lines rendered per side; the rest is summarised. */
 const MAX_LINES = 400;
@@ -68,7 +75,7 @@ function Headers(props: { title: string; headers: CapturedHeader[] | undefined }
   );
 }
 
-function summary(x: CapturedExchange, changed: number): string {
+function summary(x: CapturedExchange, changed: number, firstChange: number | null): string {
   const up = x.upstream;
   const app = x.delivered;
   if (!app) return "The app closed the connection before Vulna answered.";
@@ -81,10 +88,15 @@ function summary(x: CapturedExchange, changed: number): string {
     parts.push(
       `${String(changed)} ${changed === 1 ? "line differs" : "lines differ"} between what the upstream sent and what the app got.`,
     );
+    if (firstChange !== null && firstChange >= MAX_LINES) {
+      parts.push(`The first change is on line ${String(firstChange + 1)}, below what is shown.`);
+    }
   }
   // A body that broke off is already explained next to the module.
   if (app.body.state === "streaming") {
     parts.push("The body is still arriving; this is what came so far.");
+  } else if (up?.body.state === "streaming") {
+    parts.push("Vulna is still reading what the upstream sent; this is what came so far.");
   }
   if (up?.body.partial || app.body.partial) {
     parts.push(
@@ -131,8 +143,10 @@ function Compared(props: { exchange: CapturedExchange; onRefresh: () => void }) 
           <Pane lines={diff().right} empty={x().delivered ? "Empty body" : "Nothing"} />
         </div>
       </div>
-      <p class="note">{summary(x(), diff().changed)}</p>
-      <Show when={x().delivered?.body.state === "streaming"}>
+      <p class="note">{summary(x(), diff().changed, firstChangedLine(diff()))}</p>
+      <Show
+        when={[x().request, x().upstream, x().delivered].some((m) => m?.body.state === "streaming")}
+      >
         <button
           type="button"
           class="btn small"
@@ -160,6 +174,11 @@ function Compared(props: { exchange: CapturedExchange; onRefresh: () => void }) 
   );
 }
 
+/** `seq:id` out of a resource key, which also carries the body state. */
+const request = (key: string) => key.split(":").slice(0, 2).join(":");
+const okValue = (r: Result<CapturedExchange>) => (r.ok ? r.value : null);
+const errorMessage = (r: Result<CapturedExchange>) => (r.ok ? "" : r.message);
+
 const emptyBody = {
   size: 0,
   kept: 0,
@@ -185,16 +204,20 @@ export function BodyDiff(props: {
   // Fetched again when the body ends, so a finished stream shows in full.
   const key = () =>
     props.event.captured
-      ? `${String(props.event.seq)}:${String(props.event.started_at_ms)}:${props.event.body?.state ?? "none"}`
+      ? `${String(props.event.seq)}:${String(props.event.id)}:${props.event.body?.state ?? "none"}`
       : null;
-  const [loaded, { refetch }] = createResource(key, async (k) => ({
-    key: k,
-    result: await api.exchange(Number(k.split(":")[0])),
-  }));
-  /** The fetched result if it belongs to the request on screen. */
+  const [loaded, { refetch }] = createResource(key, async (k) => {
+    const [seq, id] = k.split(":").map(Number);
+    return { key: k, result: await api.exchange(seq ?? 0, id ?? 0) };
+  });
+  /**
+   * The fetched result if it belongs to the request on screen. While a newer
+   * copy of the same request loads, the older one stays up.
+   */
   const current = () => {
     const l = loaded.latest;
-    return l && l.key === key() ? l.result : null;
+    const k = key();
+    return l && k && request(l.key) === request(k) ? l.result : null;
   };
 
   const turnOn = async () => {
@@ -237,14 +260,21 @@ export function BodyDiff(props: {
             )}
           </Show>
         </Match>
-        <Match when={current()} keyed>
-          {(result) =>
-            result.ok ? (
-              <Compared exchange={result.value} onRefresh={() => void refetch()} />
-            ) : (
-              <p class="note">{result.message}</p>
-            )
-          }
+        <Match when={current()}>
+          {(result) => (
+            // Not keyed: a refetch updates the comparison in place, so open
+            // sections stay open.
+            <Show when={okValue(result())} fallback={<p class="note">{errorMessage(result())}</p>}>
+              {(x) => (
+                <Compared
+                  exchange={x()}
+                  onRefresh={() => {
+                    void refetch();
+                  }}
+                />
+              )}
+            </Show>
+          )}
         </Match>
         <Match when={true}>
           <p class="note">Loading the captured bodies…</p>

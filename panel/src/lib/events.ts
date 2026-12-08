@@ -1,7 +1,14 @@
 import type { AppliedModule } from "../bindings/AppliedModule";
 import type { RequestEvent } from "../bindings/RequestEvent";
 
+/** A module fired on the request. */
 export const isBroken = (e: RequestEvent): boolean => e.applied.length > 0;
+
+/**
+ * The app did not get a whole response: a module fired, or the body broke off
+ * on its way. The log highlights these and lists them under "Broken only".
+ */
+export const isFaulty = (e: RequestEvent): boolean => isBroken(e) || e.body?.state === "failed";
 
 /** Text label for one fired module, e.g. `+1200ms` or `500 injected`. */
 export function moduleTag(a: AppliedModule): string {

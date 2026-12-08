@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { CapturedBody } from "../bindings/CapturedBody";
-import { bodyLines, describeBody, diffLines, formatBytes } from "./diff";
+import { bodyLines, describeBody, diffLines, firstChangedLine, formatBytes } from "./diff";
 
 const body = (over: Partial<CapturedBody> = {}): CapturedBody => ({
   size: 10,
@@ -75,20 +75,41 @@ describe("bodyLines", () => {
     expect(bodyLines(body({ text: "" }))).toEqual([]);
   });
 
-  test("binary bodies get a placeholder", () => {
-    expect(bodyLines(body({ text: null, base64: "AAE=", kept: 2 }))).toEqual(["(binary, 2 B)"]);
+  test("binary bodies are compared as base64", () => {
+    expect(bodyLines(body({ text: null, base64: "AAE=", kept: 2 }))).toEqual([
+      "(binary, 2 B, as base64)",
+      "AAE=",
+    ]);
+    const a = bodyLines(body({ text: null, base64: "AAE=", kept: 2 }));
+    const b = bodyLines(body({ text: null, base64: "AAI=", kept: 2 }));
+    expect(diffLines(a, b).changed).toBe(2);
+  });
+
+  test("JSON with numbers too big for JavaScript is left as sent", () => {
+    const text = '{"id":12345678901234567890}';
+    expect(bodyLines(body({ text }))).toEqual([text]);
+    expect(
+      diffLines(bodyLines(body({ text })), bodyLines(body({ text: text.replace("0}", "1}") })))
+        .changed,
+    ).toBe(2);
+  });
+
+  test("finds the first changed line", () => {
+    expect(firstChangedLine(diffLines(["a", "b", "c"], ["a", "b", "x"]))).toBe(2);
+    expect(firstChangedLine(diffLines(["a"], ["a"]))).toBeNull();
   });
 });
 
 describe("describeBody", () => {
   test("names size, encoding and what was kept", () => {
     expect(formatBytes(512)).toBe("512 B");
-    expect(formatBytes(1536)).toBe("1.5 KB");
+    expect(formatBytes(1536)).toBe("1.5 KiB");
+    expect(formatBytes(3 * 1024 * 1024)).toBe("3 MiB");
     expect(describeBody(body({ size: 2048, kept: 2048, encoding: "gzip", decoded: true }))).toBe(
-      "2.0 KB, gzip, decoded",
+      "2 KiB, gzip, decoded",
     );
     expect(describeBody(body({ size: 100_000, kept: 65_536, state: "failed" }))).toBe(
-      "97.7 KB, first 64.0 KB kept, broke off",
+      "97.7 KiB, first 64 KiB kept, broke off",
     );
   });
 });

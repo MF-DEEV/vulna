@@ -84,13 +84,24 @@ export function diffLines(a: readonly string[], b: readonly string[]): Diff {
   return { left, right, changed };
 }
 
-/** JSON is re-indented so a change shows up on its own line; anything else is split as is. */
+/** Base64 characters per line when a binary body is shown. */
+const BASE64_LINE = 64;
+
+/**
+ * JSON is re-indented so a change shows up on its own line; anything else is
+ * split as is. Binary bodies are shown as base64, so they still compare.
+ */
 export function bodyLines(body: CapturedBody): string[] {
   if (body.text === null) {
-    return body.base64 === "" || body.base64 === null ? [] : [`(binary, ${String(body.kept)} B)`];
+    const b64 = body.base64 ?? "";
+    if (b64 === "") return [];
+    const lines = [`(binary, ${formatBytes(body.kept)}, as base64)`];
+    for (let i = 0; i < b64.length; i += BASE64_LINE) lines.push(b64.slice(i, i + BASE64_LINE));
+    return lines;
   }
   if (body.text === "") return [];
-  if (!body.partial) {
+  // Numbers JavaScript can't hold exactly would change in the round trip.
+  if (!body.partial && !/\d{16,}/.test(body.text)) {
     try {
       return JSON.stringify(JSON.parse(body.text), null, 2).split("\n");
     } catch {
@@ -100,11 +111,19 @@ export function bodyLines(body: CapturedBody): string[] {
   return body.text.split(/\r?\n/);
 }
 
-/** `512 B`, `1.2 KB`, `3.4 MB`. */
+/** Index of the first changed line on either side, or `null`. */
+export function firstChangedLine(diff: Diff): number | null {
+  const left = diff.left.findIndex((l) => l.kind !== "same");
+  const right = diff.right.findIndex((l) => l.kind !== "same");
+  const found = [left, right].filter((i) => i >= 0);
+  return found.length > 0 ? Math.min(...found) : null;
+}
+
+/** `512 B`, `1.2 KiB`, `64 KiB`, `3.4 MiB`, the same as the terminal log. */
 export function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${String(bytes)} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  const [value, unit] = bytes < 1024 * 1024 ? [bytes / 1024, "KiB"] : [bytes / 1024 ** 2, "MiB"];
+  return Number.isInteger(value) ? `${String(value)} ${unit}` : `${value.toFixed(1)} ${unit}`;
 }
 
 /** `1.2 KB, gzip`, `64 KB of 210.0 KB kept`, ... for the line above a body. */

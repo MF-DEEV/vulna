@@ -5,7 +5,7 @@ import {
   chaosLabel,
   formatClock,
   formatMs,
-  isBroken,
+  isFaulty,
   replacedStatus,
   statusText,
 } from "../lib/events";
@@ -44,7 +44,7 @@ export function Log(props: Props) {
   const rows = createMemo(() => {
     const brokenOnly = filter() === "broken";
     return source()
-      .filter((e) => !brokenOnly || isBroken(e))
+      .filter((e) => !brokenOnly || isFaulty(e))
       .sort((a, b) => b.started_at_ms - a.started_at_ms || b.seq - a.seq);
   });
 
@@ -210,7 +210,7 @@ export function Log(props: Props) {
                   aria-posinset={(placement().get(ev.seq)?.index ?? 0) + 1}
                   class="row"
                   classList={{
-                    hit: isBroken(ev),
+                    hit: isFaulty(ev),
                     sel: props.selected?.seq === ev.seq,
                     active: activeSeq() === ev.seq,
                   }}
@@ -237,7 +237,7 @@ export function Log(props: Props) {
                     {statusText(ev)}
                   </span>
                   <span class="ms">{formatMs(ev.total_ms)}</span>
-                  <Show when={isBroken(ev)} fallback={<span class="pass">{chaosLabel(ev)}</span>}>
+                  <Show when={isFaulty(ev)} fallback={<span class="pass">{chaosLabel(ev)}</span>}>
                     <span class="tag">{chaosLabel(ev)}</span>
                   </Show>
                 </div>

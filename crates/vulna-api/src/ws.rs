@@ -42,8 +42,8 @@ async fn session(mut socket: WebSocket, state: AppState) {
             message = rx.recv() => {
                 let sent = match message {
                     Ok(message) => send(&mut socket, &message).await,
-                    // Rule or ARM changes may be among the skipped messages, so
-                    // follow up with a fresh snapshot.
+                    // Rule, ARM, capture or body updates may be among the
+                    // skipped messages, so follow up with a fresh snapshot.
                     Err(RecvError::Lagged(skipped)) => {
                         // Drop the rest of the backlog; the snapshot replaces it.
                         rx = rx.resubscribe();

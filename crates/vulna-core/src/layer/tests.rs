@@ -485,3 +485,69 @@ async fn capture_is_off_by_default_and_independent_of_arm() {
     assert_eq!(sink.exchanges.lock().unwrap().len(), 1);
     assert!(sink.recorded.lock().unwrap()[1].captured);
 }
+
+#[tokio::test(start_paused = true)]
+async fn the_replaced_upstream_body_is_read_to_the_end_past_the_limit() {
+    let (engine, _) = setup(vec![rule(
+        "boom",
+        Module::Error {
+            status: 500,
+            body: None,
+        },
+    )]);
+    engine.set_capture(true);
+    engine.set_max_body_bytes(4);
+    let sink = Arc::new(Recorder::default());
+    run(
+        &engine,
+        &sink,
+        Request::get("/api/ok").body(body::empty()).unwrap(),
+    )
+    .await
+    .unwrap();
+    tokio::time::sleep(Duration::from_millis(1)).await;
+    let exchange = Arc::clone(&sink.exchanges.lock().unwrap()[0]);
+    let upstream = exchange.snapshot().upstream.unwrap().body;
+    assert_eq!(upstream.state, BodyState::Complete);
+    assert_eq!(upstream.size, 17);
+    assert_eq!(upstream.kept, 4);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_head_response_dropped_unread_is_complete() {
+    let (engine, _) = setup(vec![rule(
+        "boom",
+        Module::Error {
+            status: 500,
+            body: None,
+        },
+    )]);
+    let sink = Arc::new(Recorder::default());
+    let svc = pipeline(Arc::clone(&engine), Arc::clone(&sink) as Arc<dyn EventSink>)
+        .service(service_fn(streaming_upstream));
+    for method in ["HEAD", "GET"] {
+        let res = svc
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(method)
+                    .uri("/api/ok")
+                    .body(body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        // hyper drops a HEAD response body without reading it.
+        drop(res);
+    }
+    let finished = sink.finished.lock().unwrap().clone();
+    assert_eq!(
+        finished[0].body.as_ref().unwrap().state,
+        BodyState::Complete
+    );
+    assert_eq!(finished[0].body.as_ref().unwrap().error, None);
+    assert_eq!(
+        finished[1].body.as_ref().unwrap().state,
+        BodyState::Abandoned
+    );
+}

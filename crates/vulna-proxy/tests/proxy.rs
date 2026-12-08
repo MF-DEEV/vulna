@@ -31,9 +31,14 @@ fn full(s: impl Into<Bytes>) -> TestBody {
 }
 
 /// Echoes the request as `METHOD path host xff body`, and streams three SSE events
-/// 200 ms apart on `/sse`.
+/// 200 ms apart on `/sse` (the same as plain text on `/stream`).
 async fn upstream_handler(req: Request<Incoming>) -> Result<Response<TestBody>, Infallible> {
-    if req.uri().path() == "/sse" {
+    if req.uri().path() == "/sse" || req.uri().path() == "/stream" {
+        let content_type = if req.uri().path() == "/sse" {
+            "text/event-stream"
+        } else {
+            "text/plain"
+        };
         let (mut tx, body) = Channel::<Bytes, Infallible>::new(1);
         tokio::spawn(async move {
             for i in 0..3 {
@@ -48,7 +53,7 @@ async fn upstream_handler(req: Request<Incoming>) -> Result<Response<TestBody>, 
             }
         });
         let res = Response::builder()
-            .header("content-type", "text/event-stream")
+            .header("content-type", content_type)
             .body(body.boxed_unsync())
             .unwrap();
         return Ok(res);
@@ -753,21 +758,30 @@ async fn complete_bodies_are_counted() {
 #[tokio::test]
 async fn a_client_leaving_mid_stream_abandons_the_body() {
     let h = Harness::with_http_upstream(vec![], 0).await;
-    let req = Request::get(h.url("/sse")).body(Full::default()).unwrap();
-    let (res, _) = h.request(req).await;
-    let mut body = res.into_body();
-    body.frame().await.unwrap().unwrap();
-    drop(body);
+    for path in ["/stream", "/sse"] {
+        let req = Request::get(h.url(path)).body(Full::default()).unwrap();
+        let (res, _) = h.request(req).await;
+        let mut body = res.into_body();
+        body.frame().await.unwrap().unwrap();
+        drop(body);
+    }
     let events = h
         .wait_for(|e| {
-            e.first()
-                .and_then(|e| e.body.as_ref())
-                .is_some_and(|b| b.state != BodyState::Streaming)
+            e.len() == 2
+                && e.iter().all(|e| {
+                    e.body
+                        .as_ref()
+                        .is_some_and(|b| b.state != BodyState::Streaming)
+                })
         })
         .await;
     let body = events[0].body.clone().unwrap();
     assert_eq!(body.state, BodyState::Abandoned, "{body:?}");
     assert_eq!(body.bytes, "data: tick 0\n\n".len() as u64);
+    // Closing an event stream is how it ends, not a failure.
+    let sse = events[1].body.clone().unwrap();
+    assert_eq!(sse.state, BodyState::Complete, "{sse:?}");
+    assert_eq!(sse.error, None);
 }
 
 async fn gzip_handler(req: Request<Incoming>) -> Result<Response<TestBody>, Infallible> {

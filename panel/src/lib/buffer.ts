@@ -18,8 +18,12 @@ export interface Gap {
  * cheap; a `hello` whose events are older than what we hold means the server
  * restarted.
  */
+/** Body updates kept for events that have not arrived yet (a backfill in flight). */
+const MAX_EARLY_BODIES = 512;
+
 export class EventBuffer {
   private events: RequestEvent[] = [];
+  private early = new Map<number, BodyOutcome>();
   private recent: Sample[] = [];
   private lastSeq = 0;
   private runId: number | null = null;
@@ -45,8 +49,12 @@ export class EventBuffer {
   push(incoming: readonly RequestEvent[]): void {
     let newestEnd = 0;
     for (const e of incoming) {
-      if (e.seq <= this.lastSeq) continue;
-      this.events.push(e);
+      if (e.seq <= this.lastSeq) {
+        // A snapshot may carry a body that ended after we got the event.
+        if (e.body && e.body.state !== "streaming") this.body(e.seq, e.body);
+        continue;
+      }
+      this.events.push(this.withEarlyBody(e));
       const sample = sampleOf(e);
       this.recent.push(sample);
       newestEnd = Math.max(newestEnd, sample.end);
@@ -74,6 +82,7 @@ export class EventBuffer {
     if (restarted || newest < this.lastSeq) {
       this.events = [];
       this.recent = [];
+      this.early.clear();
       this.lastSeq = 0;
       this.generation += 1;
     }
@@ -92,14 +101,29 @@ export class EventBuffer {
   body(seq: number, body: BodyOutcome): void {
     const index = indexOfSeq(this.events, seq);
     const event = this.events[index];
-    if (index === -1 || !event) return;
+    if (index === -1 || !event) {
+      if (seq > this.lastSeq || this.early.size >= MAX_EARLY_BODIES) return;
+      // Probably inside a gap that a backfill is about to fill.
+      this.early.set(seq, body);
+      return;
+    }
+    if (event.body?.state === body.state && event.body.bytes === body.bytes) return;
     this.events[index] = { ...event, body };
+  }
+
+  private withEarlyBody(e: RequestEvent): RequestEvent {
+    const body = this.early.get(e.seq);
+    if (!body) return e;
+    this.early.delete(e.seq);
+    return e.body?.state === "streaming" ? { ...e, body } : e;
   }
 
   /** Inserts backfilled events for `gap` in order. */
   fill(gap: Gap, missed: readonly RequestEvent[]): void {
     if (gap.generation !== this.generation) return;
-    const inside = missed.filter((e) => e.seq > gap.after && e.seq < gap.before);
+    const inside = missed
+      .filter((e) => e.seq > gap.after && e.seq < gap.before)
+      .map((e) => this.withEarlyBody(e));
     if (inside.length === 0) return;
     this.recent.push(...inside.map(sampleOf));
     const head = this.events.filter((e) => e.seq <= gap.after);

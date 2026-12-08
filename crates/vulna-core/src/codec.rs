@@ -58,7 +58,7 @@ pub fn decode(codings: &[Coding], input: &[u8], limit: usize) -> Decoded {
         end: DecodeEnd::Complete,
     };
     for coding in codings.iter().rev() {
-        // Intermediate layers may expand a lot; only the last one is capped.
+        // Every layer is capped, so an intermediate one cannot expand without bound.
         let next = decode_one(*coding, &current.bytes, limit);
         current = Decoded {
             end: match (current.end, next.end) {

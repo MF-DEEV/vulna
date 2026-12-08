@@ -28,8 +28,11 @@ use crate::{
 pub const DEFAULT_MAX_BODY_BYTES: usize = 64 * 1024;
 /// Upper bound for the per-body limit.
 pub const MAX_BODY_BYTES: usize = 8 * 1024 * 1024;
-/// A decoded body may be this many times larger than the bytes kept.
+/// A decoded body may be this many times larger than the bytes kept...
 const DECODE_FACTOR: usize = 8;
+/// ...but no larger than this, or the limit itself if that is larger, so a
+/// small compressed body cannot turn into a huge response.
+const MAX_DECODED_BYTES: usize = 2 * 1024 * 1024;
 
 /// Whether headers and bodies are captured, and how much of each body is kept.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -40,7 +43,9 @@ pub struct CaptureSettings {
 }
 
 /// Bytes kept by all live exchanges created from one engine, so whoever stores
-/// them can stay within a memory budget.
+/// them can stay within a memory budget. Only body bytes count: headers are small
+/// next to the per-body limit, and decoded copies only live while a snapshot is
+/// built.
 #[derive(Clone, Debug, Default)]
 pub struct CaptureUsage(Arc<AtomicUsize>);
 
@@ -214,13 +219,6 @@ impl Exchange {
         }
     }
 
-    /// Whether the side's body has reached the limit or ended.
-    pub(crate) fn is_full(&self, side: Side) -> bool {
-        self.lock()
-            .get(side)
-            .is_none_or(|p| p.body.len() >= self.limit || p.state != BodyState::Streaming)
-    }
-
     /// What has been captured so far, with bodies decoded for display.
     #[must_use]
     pub fn snapshot(&self) -> CapturedExchange {
@@ -236,22 +234,29 @@ impl Exchange {
 }
 
 fn render(part: &Part, limit: usize) -> CapturedMessage {
-    let encoding = part
+    let encodings: Vec<&str> = part
         .headers
         .iter()
-        .find(|h| h.name.eq_ignore_ascii_case(CONTENT_ENCODING.as_str()))
-        .map(|h| h.value.clone());
+        .filter(|h| h.name.eq_ignore_ascii_case(CONTENT_ENCODING.as_str()))
+        .map(|h| h.value.as_str())
+        .collect();
+    let encoding = (!encodings.is_empty()).then(|| encodings.join(", "));
     let cut = part.seen > part.body.len() as u64;
     let mut note = None;
     let mut decoded = false;
-    let (bytes, partial) = match encoding
+    let decode_limit = limit
+        .saturating_mul(DECODE_FACTOR)
+        .min(MAX_DECODED_BYTES.max(limit));
+    let codings = encoding
         .as_deref()
-        .map(|value| (value, codec::codings(value)))
-    {
+        // An empty body (HEAD, 204, 304) has nothing to decode.
+        .filter(|_| part.seen > 0)
+        .map(|value| (value, codec::codings(value)));
+    let (bytes, partial) = match codings {
         None => (part.body.clone(), cut),
         Some((_, Some(codings))) if codings.is_empty() => (part.body.clone(), cut),
         Some((_, Some(codings))) => {
-            let out = codec::decode(&codings, &part.body, limit.saturating_mul(DECODE_FACTOR));
+            let out = codec::decode(&codings, &part.body, decode_limit);
             decoded = true;
             note = match out.end {
                 DecodeEnd::Complete => None,
@@ -267,7 +272,9 @@ fn render(part: &Part, limit: usize) -> CapturedMessage {
             (part.body.clone(), cut)
         }
     };
-    let (text, base64) = match as_text(&bytes, partial) {
+    // Bytes still arriving, or cut off, may end inside a character too.
+    let open_end = partial || part.state != BodyState::Complete;
+    let (text, base64) = match as_text(&bytes, open_end) {
         Some(text) => (Some(text.to_owned()), None),
         None => (
             None,
@@ -292,12 +299,16 @@ fn render(part: &Part, limit: usize) -> CapturedMessage {
     }
 }
 
-/// The bytes as text if they are UTF-8. A prefix may end in the middle of a
+/// The bytes as text if they are UTF-8 without NUL bytes (which would bloat
+/// JSON sixfold). A body with an `open_end` may stop in the middle of a
 /// character, which is dropped.
-fn as_text(bytes: &[u8], partial: bool) -> Option<&str> {
+fn as_text(bytes: &[u8], open_end: bool) -> Option<&str> {
+    if bytes.contains(&0) {
+        return None;
+    }
     match std::str::from_utf8(bytes) {
         Ok(text) => Some(text),
-        Err(e) if partial && e.error_len().is_none() => {
+        Err(e) if open_end && e.error_len().is_none() => {
             std::str::from_utf8(&bytes[..e.valid_up_to()]).ok()
         }
         Err(_) => None,
@@ -381,8 +392,6 @@ mod tests {
         ex.respond(Side::Upstream, 200, &HeaderMap::new());
         ex.append(Side::Upstream, b"ok");
         assert_eq!(usage.bytes(), 10);
-        assert!(ex.is_full(Side::Request));
-        assert!(!ex.is_full(Side::Upstream));
 
         let snap = ex.snapshot();
         assert_eq!(snap.request.headers[0].name, "x-app");
@@ -442,6 +451,81 @@ mod tests {
         let body = ex.snapshot().request.body;
         assert_eq!(body.text.as_deref(), Some("abc"));
         assert!(body.partial);
+    }
+
+    #[test]
+    fn a_streaming_body_cut_inside_a_character_is_still_text() {
+        let usage = CaptureUsage::default();
+        let ex = exchange(1024, &usage);
+        ex.respond(Side::Upstream, 200, &HeaderMap::new());
+        ex.append(Side::Upstream, &"data: zażółć\n".as_bytes()[..9]);
+        let body = ex.snapshot().upstream.unwrap().body;
+        assert_eq!(body.text.as_deref(), Some("data: za"));
+        ex.end(Side::Upstream, BodyState::Failed, Some("eof".into()));
+        let body = ex.snapshot().upstream.unwrap().body;
+        assert_eq!(body.text.as_deref(), Some("data: za"));
+        ex.end(Side::Upstream, BodyState::Complete, None);
+        assert_eq!(ex.snapshot().upstream.unwrap().body.text, None);
+    }
+
+    #[test]
+    fn an_empty_encoded_body_is_not_broken() {
+        let usage = CaptureUsage::default();
+        let ex = exchange(1024, &usage);
+        let mut headers = HeaderMap::new();
+        headers.insert(CONTENT_ENCODING, HeaderValue::from_static("gzip"));
+        ex.respond(Side::Upstream, 304, &headers);
+        ex.end(Side::Upstream, BodyState::Complete, None);
+        let body = ex.snapshot().upstream.unwrap().body;
+        assert_eq!(body.note, None);
+        assert!(!body.partial);
+        assert_eq!(body.text.as_deref(), Some(""));
+    }
+
+    #[test]
+    fn content_encoding_over_two_header_lines() {
+        let usage = CaptureUsage::default();
+        let ex = exchange(1024, &usage);
+        let mut headers = HeaderMap::new();
+        headers.append(CONTENT_ENCODING, HeaderValue::from_static("gzip"));
+        headers.append(CONTENT_ENCODING, HeaderValue::from_static("br"));
+        ex.respond(Side::Upstream, 200, &headers);
+        let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        gz.write_all(b"hello").unwrap();
+        let gz = gz.finish().unwrap();
+        let mut br = Vec::new();
+        {
+            let mut w = brotli::CompressorWriter::new(&mut br, 4096, 5, 22);
+            w.write_all(&gz).unwrap();
+        }
+        ex.append(Side::Upstream, &br);
+        ex.end(Side::Upstream, BodyState::Complete, None);
+        let body = ex.snapshot().upstream.unwrap().body;
+        assert_eq!(body.text.as_deref(), Some("hello"));
+        assert_eq!(body.encoding.as_deref(), Some("gzip, br"));
+    }
+
+    #[test]
+    fn a_compression_bomb_stays_small_on_the_wire() {
+        let usage = CaptureUsage::default();
+        let ex = exchange(MAX_BODY_BYTES, &usage);
+        let mut headers = HeaderMap::new();
+        headers.insert(CONTENT_ENCODING, HeaderValue::from_static("gzip"));
+        ex.respond(Side::Upstream, 200, &headers);
+        let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::best());
+        gz.write_all(&vec![0u8; 100 << 20]).unwrap();
+        let gz = gz.finish().unwrap();
+        ex.append(Side::Upstream, &gz);
+        ex.end(Side::Upstream, BodyState::Complete, None);
+        let json = serde_json::to_string(&ex.snapshot()).unwrap();
+        assert!(json.len() < 16 << 20, "{} B of JSON", json.len());
+
+        let small = exchange(64 * 1024, &usage);
+        small.respond(Side::Upstream, 200, &headers);
+        small.append(Side::Upstream, &gz);
+        let body = small.snapshot().upstream.unwrap().body;
+        assert!(body.partial);
+        assert_eq!(body.text, None, "NUL bytes are shown as binary");
     }
 
     #[test]

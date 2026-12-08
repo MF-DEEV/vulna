@@ -1,6 +1,14 @@
 import { describe, expect, test } from "bun:test";
 import type { RequestEvent } from "../bindings/RequestEvent";
-import { chaosLabel, describeRule, formatMs, formatPercent, replacedStatus } from "./events";
+import {
+  chaosLabel,
+  describeRule,
+  formatMs,
+  formatPercent,
+  isBroken,
+  isFaulty,
+  replacedStatus,
+} from "./events";
 import { computeReadouts, percentile, sampleOf } from "./metrics";
 
 function event(over: Partial<RequestEvent> = {}): RequestEvent {
@@ -78,6 +86,9 @@ describe("labels", () => {
     expect(chaosLabel(event({ upstream_status: null, status: 502 }))).toBe("upstream down");
     const cut = { state: "failed" as const, bytes: 10, ms: 1, error: "eof" };
     expect(chaosLabel(event({ body: cut }))).toBe("body cut off");
+    expect(isFaulty(event({ body: cut }))).toBe(true);
+    expect(isBroken(event({ body: cut }))).toBe(false);
+    expect(isFaulty(event({ body: { ...cut, state: "abandoned" } }))).toBe(false);
     expect(chaosLabel(event({ applied: [slow], body: cut }))).toBe("+1200ms · body cut off");
     expect(chaosLabel(event({ body: { ...cut, state: "abandoned" } }))).toBe("client left");
     expect(chaosLabel(event({ body: { ...cut, state: "complete", error: null } }))).toBe("passed");

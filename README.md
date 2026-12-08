@@ -53,11 +53,11 @@ enabled = true            # the default
 
 Vulna starts in SAFE mode and passes traffic through untouched. Start it with `--arm` (or set `armed = true`) to apply the rules. Each rule rolls its own probability, and at most one rule per module fires on a request, so a request can be both slow and failing. The injected error still goes to the upstream first, so the log shows what the upstream answered next to what your app got. CORS headers from the upstream are kept on injected errors, and rules without a `method` leave CORS preflights alone, so a browser app sees the real status instead of a network error. Unknown or misspelled keys in `vulna.toml` are an error.
 
-WebSockets and server-sent events are passed through. A request is logged when its response headers go out. If the body then breaks off (the upstream closes the connection halfway, or the app stops reading), a second line says so, with how many bytes got through. Run `vulna --help` for the rest of the flags.
+WebSockets and server-sent events are passed through. A request is logged when its response headers go out. If the body then breaks off (the upstream closes the connection halfway, or the app stops reading), a second line says so, with how many bytes got through. An app closing a server-sent event stream is the normal way that stream ends, so it gets no second line. Run `vulna --help` for the rest of the flags.
 
 ## Body capture
 
-Pass `--capture` (or set `[capture] enabled = true`, or flip it in the panel) and Vulna keeps the headers and bodies of each request: what the app sent, what the upstream answered, and what the app received. It keeps the first 64 KiB of each body and counts the rest. When an Error rule replaces a response, Vulna still reads the upstream's body in the background, so the drawer can show both. Bodies compressed with gzip, deflate or br are decoded for display; other encodings, such as zstd, are shown as base64. Captures for all requests share a 64 MiB budget, and the oldest are dropped first when it fills up. Capture applies to requests that start after it is turned on, and like ARM it is never saved to `vulna.toml`.
+Pass `--capture` (or set `[capture] enabled = true`, or flip it in the panel) and Vulna keeps the headers and bodies of each request: what the app sent, what the upstream answered, and what the app received. It keeps the first 64 KiB of each body (`max_body_kb`) and counts the rest. When an Error rule replaces a response, Vulna still reads the upstream's body in the background, so the drawer can show both. Bodies compressed with gzip, deflate or br are decoded for display; other encodings, such as zstd, are shown as base64. Captures for all requests share a 64 MiB budget, and the oldest finished ones are dropped first when it fills up. Capture applies to requests that start after it is turned on, and like ARM it is never saved to `vulna.toml`. Captured headers include `Authorization` and cookies, and the API that serves them has no login, so keep the panel on `127.0.0.1` while capture is on.
 
 ## Panel
 
@@ -86,12 +86,12 @@ The control API runs next to the proxy, on `http://localhost:8090/api` by defaul
 
 | Method | Path | |
 |---|---|---|
-| GET | `/api/status` | version, ARM state, proxy and upstream addresses |
+| GET | `/api/status` | version, ARM and capture state, proxy and upstream addresses, where edits are saved |
 | PUT | `/api/arm` | `{"armed": true}` or `false` |
 | GET, POST, PUT | `/api/rules` | list rules, add one (same fields as `[[rule]]`, as JSON), replace the whole list to reorder |
 | GET, PUT, DELETE | `/api/rules/{id}` | read, replace (the body may rename it), delete |
 | GET | `/api/events?limit=N&after=SEQ` | the newest requests, oldest first; with `after`, the next page after that `seq` (every event carries one) |
-| GET | `/api/events/{seq}/body` | captured headers and bodies of one request, decoded for display; 404 when there are none |
+| GET | `/api/events/{seq}/body?id=ID` | captured headers and bodies of one request, decoded for display; 404 when there are none. `id` is optional and, when given, must match the request at `seq` |
 | PUT | `/api/capture` | `{"enabled": true}` or `false` |
 | GET | `/api/ws` | WebSocket feed: a `hello` snapshot, then `event`, `body` (a response body ended), `rules`, `armed` and `capture` messages; a client that falls behind gets `lagged` followed by a fresh `hello` |
 

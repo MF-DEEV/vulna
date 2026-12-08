@@ -28,6 +28,7 @@ ts-rs.workspace = true
 [dev-dependencies]
 brotli.workspace = true
 proptest.workspace = true
+serde_json.workspace = true
 tokio = { workspace = true, features = ["macros", "rt", "test-util"] }
 
 [lints]
