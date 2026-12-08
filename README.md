@@ -14,6 +14,20 @@ Point your app's API URL at the proxy and open the panel. Rules live in `vulna.t
 
 Early development. Nothing is released yet, and the CLI, config format and API will change without notice. See [docs/PLAN.md](docs/PLAN.md) for the plan and roadmap, and [docs/mockup/index.html](docs/mockup/index.html) for a static mockup of the panel layout.
 
+## Development
+
+The Rust workspace lives in `crates/` and the panel (SolidJS, managed with bun) in `panel/`.
+
+```
+cargo fmt --check
+cargo clippy --all-targets -- -D warnings
+cargo test
+
+cd panel
+bun install
+bun run typecheck && bun run lint && bun run format:check && bun run build
+```
+
 ## License
 
 Licensed under either of
