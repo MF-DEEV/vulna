@@ -41,7 +41,8 @@ export interface Rack {
  * show the error there rather than at the last control touched.
  */
 export function fieldOf(message: string): Field | null {
-  const m = message.toLowerCase();
+  // Skip the "rule `id`: " prefix, an id like `status-api` must not count.
+  const m = message.replace(/^rule `[^`]*`: /, "").toLowerCase();
   if (m.includes("path glob")) return "path";
   if (m.includes("delay_ms")) return "delay";
   if (m.includes("jitter_ms")) return "jitter";
@@ -179,7 +180,9 @@ export function createRack(server: Accessor<readonly RuleConfig[]>): Rack {
           setAddError(null);
           return id;
         }
-        if (result.status !== 409) {
+        // Only "already exists" means the id was taken; any other 409 (say,
+        // vulna.toml edited by hand) is the real answer.
+        if (result.status !== 409 || !result.message.includes("already exists")) {
           setAddError(result.message);
           return null;
         }

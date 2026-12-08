@@ -21,6 +21,8 @@ export function RackView(props: {
     setBusy(true);
     const id = await props.rack.add(kind);
     setBusy(false);
+    // The buttons were disabled during the request, which dropped focus.
+    if (!id) focusById(`add-kind-${kind}`);
     if (id) {
       setChoosing(false);
       // Hand focus to the new module so keyboard users land on its controls.
@@ -30,7 +32,7 @@ export function RackView(props: {
 
   const openChooser = () => {
     setChoosing(true);
-    focusById("add-latency");
+    focusById("add-kind-latency");
   };
   const closeChooser = () => {
     setChoosing(false);
@@ -118,13 +120,19 @@ export function RackView(props: {
               <button
                 type="button"
                 class="btn"
-                id="add-latency"
-                disabled={busy()}
+                id="add-kind-latency"
+                disabled={busy() || !props.online}
                 onClick={() => void add("latency")}
               >
                 Latency
               </button>
-              <button type="button" class="btn" disabled={busy()} onClick={() => void add("error")}>
+              <button
+                type="button"
+                class="btn"
+                id="add-kind-error"
+                disabled={busy() || !props.online}
+                onClick={() => void add("error")}
+              >
                 Error
               </button>
               <button type="button" class="btn ghost" onClick={closeChooser}>

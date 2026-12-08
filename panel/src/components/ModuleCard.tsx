@@ -150,10 +150,10 @@ export function ModuleCard(props: {
                   const status = choices[(index + step + choices.length) % choices.length];
                   if (status === undefined) return;
                   props.rack.edit(id(), "status", (x) => ({ ...x, status }), true);
+                  // Captured now: with delegated events `currentTarget` changes later.
+                  const group = ev.currentTarget as HTMLElement;
                   requestAnimationFrame(() => {
-                    (ev.currentTarget as HTMLElement)
-                      .querySelector<HTMLElement>(`[data-status="${String(status)}"]`)
-                      ?.focus();
+                    group.querySelector<HTMLElement>(`[data-status="${String(status)}"]`)?.focus();
                   });
                 }}
               >
@@ -215,6 +215,7 @@ export function ModuleCard(props: {
           id={`${id()}-method`}
           class="mono"
           value={props.rule.method ?? ""}
+          aria-label={`${id()} method`}
           aria-describedby={errorId("method")}
           disabled={!props.online}
           onChange={(ev) => {
@@ -242,6 +243,7 @@ export function ModuleCard(props: {
           value={props.rule.path}
           spellcheck={false}
           autocomplete="off"
+          aria-label={`${id()} path`}
           aria-describedby={`${id()}-path-hint ${errorId("path") ?? ""}`.trim()}
           aria-invalid={errorId("path") ? "true" : undefined}
           disabled={!props.online}
@@ -272,17 +274,23 @@ export function ModuleCard(props: {
           onKeyDown={(ev) => {
             if (ev.key === "Escape") setConfirming(false);
           }}
-          onClick={() => {
+          onClick={(ev) => {
             if (!confirming()) {
               setConfirming(true);
               return;
             }
             setRemoving(true);
             const position = props.position();
+            const button = ev.currentTarget;
             void props.rack.remove(id()).then((removed) => {
               setRemoving(false);
               setConfirming(false);
               if (removed) props.onRemoved(position);
+              // It was disabled during the request, which dropped focus.
+              else
+                requestAnimationFrame(() => {
+                  button.focus();
+                });
             });
           }}
           onBlur={() => setConfirming(false)}

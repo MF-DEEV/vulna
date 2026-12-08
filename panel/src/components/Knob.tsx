@@ -52,20 +52,32 @@ export function Knob(props: Props) {
 
   const onPointerDown = (ev: PointerEvent) => {
     if (props.disabled) return;
-    svg.setPointerCapture(ev.pointerId);
+    try {
+      svg.setPointerCapture(ev.pointerId);
+    } catch {
+      // Synthetic or already released pointer; dragging still works without it.
+    }
     svg.focus();
     const startY = ev.clientY;
     const startValue = props.value;
     const range = props.max - props.min;
+    // A drag ends on any of these. `pointerup` alone can be missed (a click
+    // whose release lands elsewhere), which would leave the knob following
+    // the mouse with no button held.
+    const ends = ["pointerup", "pointercancel", "lostpointercapture"] as const;
+    const stop = () => {
+      svg.removeEventListener("pointermove", move);
+      for (const type of ends) svg.removeEventListener(type, stop);
+    };
     const move = (e: PointerEvent) => {
+      if (e.buttons === 0) {
+        stop();
+        return;
+      }
       set(startValue + ((startY - e.clientY) / DRAG_RANGE_PX) * range);
     };
-    const up = () => {
-      svg.removeEventListener("pointermove", move);
-    };
     svg.addEventListener("pointermove", move);
-    svg.addEventListener("pointerup", up, { once: true });
-    svg.addEventListener("pointercancel", up, { once: true });
+    for (const type of ends) svg.addEventListener(type, stop);
   };
 
   onMount(() => {
@@ -100,7 +112,8 @@ export function Knob(props: Props) {
         class="knob"
         viewBox="0 0 64 64"
         role="slider"
-        tabIndex={props.disabled ? -1 : 0}
+        // Lowercase: on SVG elements the attribute name is case-sensitive.
+        tabindex={props.disabled ? -1 : 0}
         aria-disabled={props.disabled ? "true" : undefined}
         aria-label={props.name ?? props.label}
         aria-valuemin={props.min}

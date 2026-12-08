@@ -710,27 +710,8 @@ ul {
   .tab {
     height: 44px;
   }
-  .chip,
-  .remove,
-  .palette-open,
-  .seg button,
-  .mod-patch select,
-  .mod-patch input,
-  .btn {
+  .chip {
     min-height: 44px;
-  }
-  .sw {
-    width: 56px;
-    height: 32px;
-  }
-  .sw::after {
-    width: 22px;
-    height: 22px;
-    top: 4px;
-    left: 4px;
-  }
-  .sw[aria-checked="true"]::after {
-    transform: translateX(24px);
   }
   .arm-wrap {
     margin-left: auto;
@@ -1270,5 +1251,37 @@ input.fader:focus-visible {
   }
   .arm-error {
     width: min(260px, calc(100vw - 32px));
+  }
+}
+
+/* Narrow screens: 44 px touch targets. Last in the file so it wins over the
+   base rules above, which have the same specificity. */
+@media (max-width: 720px) {
+  .remove,
+  .palette-open,
+  .seg button,
+  .mod-patch select,
+  .mod-patch input,
+  .btn {
+    min-height: 44px;
+  }
+  .sw {
+    width: 56px;
+    height: 32px;
+  }
+  .sw::after {
+    width: 22px;
+    height: 22px;
+    top: 4px;
+    left: 4px;
+  }
+  .sw[aria-checked="true"]::after {
+    transform: translateX(24px);
+  }
+  .arm {
+    min-height: 44px;
+  }
+  .palette-open {
+    min-width: 44px;
   }
 }

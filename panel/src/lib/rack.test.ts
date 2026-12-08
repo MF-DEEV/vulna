@@ -43,6 +43,8 @@ describe("fieldOf", () => {
     expect(fieldOf("rule `a`: invalid path glob `api`: must start with `/`")).toBe("path");
     expect(fieldOf("rule `a`: delay_ms must be at most 3600000 ms")).toBe("delay");
     expect(fieldOf("the rules in vulna.toml were changed outside Vulna")).toBeNull();
+    // The rule id must not decide the field.
+    expect(fieldOf("rule `status-api`: invalid method `G T`")).toBe("method");
   });
 });
 
@@ -112,9 +114,20 @@ describe("rack store", () => {
 
   test("add moves to the next id when another panel took it", async () => {
     handler = (_m, _u, body) =>
-      (body as RuleConfig).id === "ERR-01" ? json(409, { error: "exists" }) : json(201, body);
+      (body as RuleConfig).id === "ERR-01"
+        ? json(409, { error: "rule `ERR-01` already exists" })
+        : json(201, body);
     const { rack, dispose } = setup([]);
     expect(await rack.add("error")).toBe("ERR-02");
+    dispose();
+  });
+
+  test("a 409 that isn't about the id is shown as it is", async () => {
+    handler = () => json(409, { error: "the rules in vulna.toml were changed outside Vulna" });
+    const { rack, dispose } = setup([]);
+    expect(await rack.add("latency")).toBeNull();
+    expect(rack.addError()).toBe("the rules in vulna.toml were changed outside Vulna");
+    expect(calls.length).toBe(1);
     dispose();
   });
 
