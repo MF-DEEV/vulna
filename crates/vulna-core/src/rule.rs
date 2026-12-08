@@ -314,11 +314,11 @@ impl Rule {
             .transpose()?;
 
         let glob = config.path.trim();
-        if !(glob.starts_with('/') || glob.starts_with('*')) {
+        if !glob.starts_with(['/', '*', '{']) {
             return Err(RuleError::Path {
                 id: id.to_owned(),
                 glob: config.path.clone(),
-                reason: "must start with `/` or `*`".to_owned(),
+                reason: "must start with `/`, `*` or `{`".to_owned(),
             });
         }
         let path = GlobBuilder::new(glob)

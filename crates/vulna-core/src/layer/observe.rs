@@ -159,7 +159,13 @@ impl Drop for Pending {
     fn drop(&mut self) {
         if let Some(mut event) = self.event.take() {
             event.total_ms = millis(self.started.elapsed());
-            event.error = Some("client closed the connection before the response".to_owned());
+            // Only part of a planned delay can have elapsed.
+            event.injected_ms = event.injected_ms.min(event.total_ms);
+            event.error = Some(if std::thread::panicking() {
+                "the proxy failed while handling the request".to_owned()
+            } else {
+                "client closed the connection before the response".to_owned()
+            });
             self.sink.record(event);
         }
     }

@@ -233,4 +233,5 @@ async fn dropped_requests_are_still_recorded() {
     assert_eq!(e.applied[0].rule_id, "slow");
     assert!(e.error.as_deref().unwrap().contains("client closed"));
     assert!((1000.0..1100.0).contains(&e.total_ms), "{}", e.total_ms);
+    assert!(e.injected_ms <= e.total_ms);
 }
