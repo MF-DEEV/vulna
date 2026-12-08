@@ -29,7 +29,7 @@ export function replacedStatus(e: RequestEvent): number | null {
 export function formatMs(ms: number): string {
   if (!Number.isFinite(ms)) return "n/a";
   if (ms >= 9_999.5) return `${(ms / 1000).toFixed(1)} s`;
-  if (ms >= 1) return `${String(Math.round(ms))} ms`;
+  if (ms >= 1 || ms === 0) return `${String(Math.round(ms))} ms`;
   return "<1 ms";
 }
 
@@ -41,11 +41,15 @@ export function formatClock(unixMs: number): string {
   return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}.${pad(d.getMilliseconds(), 3)}`;
 }
 
+/** `GET /api/feed`, or `every request` for `**` without a method. */
+export function ruleTarget(path: string, method: string | null | undefined): string {
+  const where = path === "**" ? "every request" : path;
+  return method ? `${method} ${where}` : where;
+}
+
 export function describeRule(a: AppliedModule): string {
-  const on = a.path === "**" ? "every request" : a.path;
-  const method = a.method ? `${a.method} ` : "";
   const odds = a.probability >= 100 ? "every time" : `${formatPercent(a.probability)} of the time`;
-  return `${a.module} on ${method}${on}, fires ${odds}`;
+  return `${a.module} on ${ruleTarget(a.path, a.method)}, fires ${odds}`;
 }
 
 /** One decimal at most, without rounding to the misleading 0% or 100%. */

@@ -91,6 +91,7 @@ describe("labels", () => {
 
   test("formatting", () => {
     expect(formatMs(0.4)).toBe("<1 ms");
+    expect(formatMs(0)).toBe("0 ms");
     expect(formatMs(1234.4)).toBe("1234 ms");
     expect(formatMs(12_345)).toBe("12.3 s");
     expect(formatMs(9_999.6)).toBe("10.0 s");

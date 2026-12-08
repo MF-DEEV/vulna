@@ -1,18 +1,60 @@
-import { createSignal, onCleanup } from "solid-js";
+import { createEffect, createSignal, on, onCleanup, onMount } from "solid-js";
 import type { RequestEvent } from "./bindings/RequestEvent";
+import { CommandPalette, type Command } from "./components/CommandPalette";
 import { Drawer } from "./components/Drawer";
 import { Log, type SelectedBy } from "./components/Log";
+import { RackView } from "./components/RackView";
 import { Readouts } from "./components/Readouts";
 import { Scope } from "./components/Scope";
-import { TopBar } from "./components/TopBar";
+import { TopBar, type View } from "./components/TopBar";
+import { api } from "./lib/api";
 import { createLive } from "./lib/live";
+import { focusById, focusModule } from "./lib/focus";
+import { createRack } from "./lib/rack";
+
+/** Only `#/…` hashes are routes; plain anchors (skip links) leave the view alone. */
+function viewFromHash(current: View): View {
+  const hash = window.location.hash.toLowerCase();
+  if (!hash.startsWith("#/")) return current;
+  return hash === "#/rack" ? "rack" : "monitor";
+}
 
 export function App() {
   const live = createLive();
   onCleanup(live.dispose);
+  const rack = createRack(live.rules);
+  const [view, setView] = createSignal<View>(viewFromHash("monitor"));
+  const [armError, setArmError] = createSignal<string | null>(null);
   const [selected, setSelected] = createSignal<RequestEvent | null>(null);
   const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
   const stacked = window.matchMedia("(max-width: 1100px)");
+  const online = () => live.connection() === "open";
+  let openPalette: () => void = () => undefined;
+  // Errors from before a disconnect may no longer hold once Vulna is back.
+  createEffect(
+    on(online, (now, before) => {
+      if (now && before === false) rack.clearErrors();
+    }),
+  );
+  const armed = () => live.status()?.armed ?? false;
+
+  const showView = (next: View) => {
+    setView(next);
+    const hash = next === "rack" ? "#/rack" : "#/monitor";
+    if (window.location.hash !== hash) history.replaceState(null, "", hash);
+  };
+  onMount(() => {
+    const onHash = () => setView((current) => viewFromHash(current));
+    window.addEventListener("hashchange", onHash);
+    onCleanup(() => {
+      window.removeEventListener("hashchange", onHash);
+    });
+  });
+
+  const arm = async (next: boolean) => {
+    const result = await api.arm(next);
+    setArmError(result.ok ? null : result.message);
+  };
 
   const select = (event: RequestEvent, by: SelectedBy) => {
     setSelected(event);
@@ -25,48 +67,133 @@ export function App() {
     }
   };
 
+  const commands = (): Command[] => [
+    {
+      id: "arm",
+      label: armed() ? "Disarm Vulna (SAFE)" : "Arm Vulna",
+      hint: "ARM switch",
+      disabled: !online(),
+      run: () => void arm(!armed()),
+    },
+    {
+      id: "monitor",
+      label: "Go to Monitor",
+      hint: "view",
+      run: () => {
+        showView("monitor");
+        focusById("log");
+      },
+    },
+    {
+      id: "rack",
+      label: "Go to Rack",
+      hint: "view",
+      run: () => {
+        showView("rack");
+        focusById("rack-title");
+      },
+    },
+    {
+      id: "add-latency",
+      label: "Add a Latency module",
+      hint: "rack",
+      disabled: !online(),
+      run: () => {
+        showView("rack");
+        void rack.add("latency").then((id) => {
+          if (id) focusModule(id);
+        });
+      },
+    },
+    {
+      id: "add-error",
+      label: "Add an Error module",
+      hint: "rack",
+      disabled: !online(),
+      run: () => {
+        showView("rack");
+        void rack.add("error").then((id) => {
+          if (id) focusModule(id);
+        });
+      },
+    },
+    ...rack.rules().map((rule) => ({
+      id: `toggle-${rule.id}`,
+      label: `Turn ${rule.id} ${rule.enabled ? "off" : "on"}`,
+      hint: `${rule.module} module`,
+      disabled: !online(),
+      run: () => {
+        rack.toggle(rule.id);
+      },
+    })),
+  ];
+
   return (
     <>
-      <a class="skip" href="#log">
-        Skip to the request log
+      <a class="skip" href={view() === "rack" ? "#rack-title" : "#log"}>
+        {view() === "rack" ? "Skip to the rack" : "Skip to the request log"}
       </a>
-      <TopBar status={live.status()} connection={live.connection()} />
-      <main
-        class="view"
-        classList={{ stale: live.connection() !== "open" && live.status() !== null }}
-      >
-        <h1 class="sr-only">Monitor</h1>
-        <Readouts
-          live={live.connection() === "open"}
-          samples={live.samples()}
-          rules={live.rules()}
-          armed={live.status()?.armed ?? false}
-        />
-        <div class="scope-head">
-          <span class="lbl">Traffic, last 60 s</span>
-          <div class="legend" aria-hidden="true">
-            <span>
-              <i class="l-pass" />
-              passed
-            </span>
-            <span>
-              <i class="l-hit" />
-              broken by a module
-            </span>
+      <TopBar
+        status={live.status()}
+        connection={live.connection()}
+        view={view()}
+        onView={showView}
+        onArm={arm}
+        armError={armError()}
+        onPalette={() => {
+          openPalette();
+        }}
+      />
+      <main class="view" classList={{ stale: !online() && live.status() !== null }}>
+        {/* The Monitor stays mounted so its chart and selection survive a tab switch. */}
+        <div
+          id="view-monitor"
+          role="tabpanel"
+          aria-labelledby="tab-monitor"
+          hidden={view() !== "monitor"}
+        >
+          <h1 class="sr-only">Monitor</h1>
+          <Readouts live={online()} samples={live.samples()} rules={live.rules()} armed={armed()} />
+          <div class="scope-head">
+            <span class="lbl">Traffic, last 60 s</span>
+            <div class="legend" aria-hidden="true">
+              <span>
+                <i class="l-pass" />
+                passed
+              </span>
+              <span>
+                <i class="l-hit" />
+                broken by a module
+              </span>
+            </div>
+          </div>
+          <Scope
+            events={live.events()}
+            selected={selected()}
+            onSelect={select}
+            reducedMotion={reducedMotion}
+            live={online()}
+          />
+          <div class="split" id="log" tabIndex={-1}>
+            <Log events={live.events()} selected={selected()} onSelect={select} />
+            <Drawer event={selected()} />
           </div>
         </div>
-        <Scope
-          events={live.events()}
-          selected={selected()}
-          onSelect={select}
-          reducedMotion={reducedMotion}
-          live={live.connection() === "open"}
-        />
-        <div class="split" id="log" tabIndex={-1}>
-          <Log events={live.events()} selected={selected()} onSelect={select} />
-          <Drawer event={selected()} />
+        <div id="view-rack" role="tabpanel" aria-labelledby="tab-rack" hidden={view() !== "rack"}>
+          <RackView
+            rack={rack}
+            armed={armed()}
+            online={online()}
+            savePath={live.status()?.config_path ?? null}
+          />
         </div>
       </main>
+      <CommandPalette
+        commands={commands()}
+        bindOpen={(open) => {
+          openPalette = open;
+        }}
+      />
     </>
   );
 }

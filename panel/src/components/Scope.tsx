@@ -213,7 +213,10 @@ export function Scope(props: Props) {
     let frame = 0;
     let interval: ReturnType<typeof setInterval> | undefined;
     const tick = () => {
-      if (props.live) u.setScale("x", { min: nowS() - WINDOW_S, max: nowS() });
+      // Hidden (another tab is showing): nothing to draw.
+      if (props.live && host.clientWidth > 0) {
+        u.setScale("x", { min: nowS() - WINDOW_S, max: nowS() });
+      }
     };
     if (props.reducedMotion) {
       interval = setInterval(tick, 1000);
