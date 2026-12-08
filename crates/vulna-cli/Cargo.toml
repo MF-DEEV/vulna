@@ -15,6 +15,8 @@ path = "src/main.rs"
 anyhow.workspace = true
 clap.workspace = true
 jiff.workspace = true
+rust-embed.workspace = true
+axum.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
 tracing.workspace = true
@@ -22,6 +24,9 @@ tracing-subscriber.workspace = true
 vulna-api.workspace = true
 vulna-core.workspace = true
 vulna-proxy.workspace = true
+
+[dev-dependencies]
+tower.workspace = true
 
 [lints]
 workspace = true

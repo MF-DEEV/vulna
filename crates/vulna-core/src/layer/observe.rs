@@ -113,6 +113,9 @@ where
                     rule_id: a.rule_id.to_string(),
                     module: a.kind,
                     tag: a.tag(),
+                    path: a.path.to_string(),
+                    method: a.method.as_deref().map(str::to_owned),
+                    probability: a.probability.get(),
                 })
                 .collect(),
             error: None,

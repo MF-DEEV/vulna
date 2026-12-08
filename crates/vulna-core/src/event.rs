@@ -19,13 +19,19 @@ pub struct UpstreamOutcome {
     pub error: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export)]
 pub struct AppliedModule {
     pub rule_id: String,
     pub module: ModuleKind,
     /// Short label such as `+1200ms` or `500`.
     pub tag: String,
+    /// The rule's path glob when it fired.
+    pub path: String,
+    /// The rule's method filter when it fired; any method when empty.
+    pub method: Option<String>,
+    /// The rule's probability in percent when it fired.
+    pub probability: f64,
 }
 
 /// One proxied request, recorded once response headers are sent to the client.

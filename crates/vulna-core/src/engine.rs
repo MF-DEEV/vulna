@@ -14,7 +14,7 @@ use bytes::Bytes;
 use http::{Request, StatusCode};
 use rand::{Rng, RngExt, SeedableRng, rngs::StdRng};
 
-use crate::rule::{CompiledModule, ModuleKind, RuleSet};
+use crate::rule::{CompiledModule, ModuleKind, Percent, RuleSet};
 
 /// The concrete effect of a fired rule, with randomness already resolved.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -24,11 +24,16 @@ pub enum Effect {
 }
 
 /// A rule that fired for a request.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Applied {
     pub rule_id: Arc<str>,
     pub kind: ModuleKind,
     pub effect: Effect,
+    /// The rule as it was when it fired, so it can be described later even if it
+    /// is edited or removed.
+    pub path: Arc<str>,
+    pub method: Option<Arc<str>>,
+    pub probability: Percent,
 }
 
 impl Applied {
@@ -44,7 +49,7 @@ impl Applied {
 
 /// Everything the engine decided for one request. Stored in the request extensions
 /// so each disturbance layer can pick up its own effect.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Decision {
     applied: Vec<Applied>,
 }
@@ -172,6 +177,9 @@ impl Engine {
                 rule_id: Arc::clone(rule.id()),
                 kind: rule.kind(),
                 effect,
+                path: Arc::clone(rule.path_glob()),
+                method: rule.method_name().cloned(),
+                probability: rule.probability(),
             });
         }
 
@@ -315,6 +323,21 @@ mod tests {
             engine.decide(&get("/")).applied()[0].tag(),
             "429".to_owned()
         );
+    }
+
+    #[test]
+    fn applied_rules_carry_a_snapshot() {
+        let mut cfg = error("orders", "/api/orders/**", 503, 100.0);
+        cfg.method = Some("post".into());
+        let engine = armed(vec![cfg], 0);
+        let decision = engine.decide(&Request::post("/api/orders/7").body(()).unwrap());
+        engine.replace_rules(RuleSet::default());
+
+        let applied = &decision.applied()[0];
+        assert_eq!(&*applied.rule_id, "orders");
+        assert_eq!(&*applied.path, "/api/orders/**");
+        assert_eq!(applied.method.as_deref(), Some("POST"));
+        assert_eq!(applied.probability, Percent::ALWAYS);
     }
 
     proptest! {

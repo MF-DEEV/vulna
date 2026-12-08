@@ -51,6 +51,25 @@ Vulna starts in SAFE mode and passes traffic through untouched. Start it with `-
 
 WebSockets and server-sent events are passed through. Run `vulna --help` for the rest of the flags.
 
+## Panel
+
+Open `http://localhost:8090` while Vulna runs. The Monitor view shows:
+- request rate, how many requests a module hit, p95 and recent 5xx
+- a 60-second chart where every request is a stick, with the ones a module touched hatched
+- a log you can filter and freeze
+- a detail drawer with the original and delivered status, upstream time next to the delay Vulna added, and the rule that fired
+
+Broken requests always carry a text tag, so nothing depends on colour. The panel works from about 400 px wide, and with the keyboard (arrow keys move through the log).
+
+The panel is built into the binary. Build it before the release binary, or the binary serves only the API:
+
+```
+cd panel && bun install && bun run build
+cargo build --release
+```
+
+For panel work, `bun run dev` in `panel/` serves it with hot reload and forwards `/api` to a running `vulna` on port 8090.
+
 ## Control API
 
 The control API runs next to the proxy, on `http://localhost:8090/api` by default. The web panel will be served from the same port.
@@ -93,7 +112,7 @@ cargo test
 
 cd panel
 bun install
-bun run typecheck && bun run lint && bun run format:check && bun run build
+bun run typecheck && bun run lint && bun run format:check && bun run test && bun run build
 ```
 
 ## License

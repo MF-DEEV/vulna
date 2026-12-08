@@ -1,0 +1,27 @@
+/*
+ * Design tokens. The visual style is not final; everything the panel draws reads
+ * from these, so restyling means editing this file.
+ */
+:root {
+  color-scheme: dark;
+  --bg: #0a0a0a;
+  --panel: #101010;
+  --panel-2: #151515;
+  --row-line: #181818;
+  --row-sel: #1d1d1d;
+  --line: #222;
+  --line-2: #333;
+  --fg: #ededed;
+  --muted: #8f8f8f;
+  --dim: #6b6b6b;
+  --chart-pass: #6b6b6b;
+  --hatch: repeating-linear-gradient(-45deg, var(--fg) 0 1px, transparent 1px 4px);
+  --hatch-soft: repeating-linear-gradient(-45deg, #3a3a3a 0 1px, transparent 1px 4px);
+
+  --f-display: "Departure Mono", ui-monospace, monospace;
+  --f-mono: "Geist Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  --f-sans: "Geist Sans", system-ui, sans-serif;
+
+  --ease-out: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --gutter: 20px;
+}

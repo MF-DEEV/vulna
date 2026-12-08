@@ -1,0 +1,109 @@
+//! The web panel, built by `bun run build` in `panel/` and embedded at compile
+//! time. Debug builds read the files from disk instead, so a rebuilt panel shows
+//! up without recompiling.
+
+use axum::{
+    Router,
+    http::{HeaderValue, StatusCode, Uri, header},
+    response::{IntoResponse, Response},
+};
+use rust_embed::RustEmbed;
+
+#[derive(RustEmbed)]
+#[folder = "../../panel/dist"]
+#[allow_missing = true]
+struct Assets;
+
+const INDEX: &str = "index.html";
+
+/// The panel's own policy: everything from this origin, styles inline (uPlot sets
+/// element styles), no framing.
+const CSP: &str = "default-src 'self'; connect-src 'self'; img-src 'self' data:; \
+                   style-src 'self' 'unsafe-inline'; font-src 'self'; object-src 'none'; \
+                   base-uri 'none'; frame-ancestors 'none'";
+
+/// Serves the panel for every path the API does not handle. Unknown paths get
+/// `index.html`, so client-side routes survive a reload.
+pub(crate) fn router() -> Router {
+    Router::new().fallback(serve)
+}
+
+/// Whether this binary was built with the panel inside.
+pub(crate) fn available() -> bool {
+    Assets::get(INDEX).is_some()
+}
+
+async fn serve(uri: Uri) -> Response {
+    let path = uri.path().trim_start_matches('/');
+    let (name, file) = match Assets::get(path).filter(|_| !path.is_empty()) {
+        Some(file) => (path, file),
+        None => match Assets::get(INDEX) {
+            Some(file) => (INDEX, file),
+            None => return not_built(),
+        },
+    };
+
+    let mut res = file.data.into_owned().into_response();
+    let headers = res.headers_mut();
+    if let Ok(mime) = HeaderValue::from_str(file.metadata.mimetype()) {
+        headers.insert(header::CONTENT_TYPE, mime);
+    }
+    // Vite fingerprints everything under assets/, so those never change.
+    let cache = if name.starts_with("assets/") {
+        "public, max-age=31536000, immutable"
+    } else {
+        "no-cache"
+    };
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static(cache));
+    headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    headers.insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static(CSP),
+    );
+    headers.insert(
+        header::REFERRER_POLICY,
+        HeaderValue::from_static("no-referrer"),
+    );
+    res
+}
+
+fn not_built() -> Response {
+    (
+        StatusCode::SERVICE_UNAVAILABLE,
+        [(header::CONTENT_TYPE, "text/plain; charset=utf-8")],
+        "This vulna binary was built without the panel. Run `bun install && bun run build` \
+         in panel/ and build vulna again. The control API is available under /api.\n",
+    )
+        .into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use axum::body::Body;
+    use tower::ServiceExt;
+
+    use super::*;
+
+    #[tokio::test]
+    async fn serves_index_for_unknown_paths_or_explains_why_not() {
+        let res = router()
+            .oneshot(
+                axum::http::Request::get("/monitor")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        if available() {
+            assert_eq!(res.status(), StatusCode::OK);
+            assert_eq!(res.headers()[header::CONTENT_TYPE], "text/html");
+            assert_eq!(res.headers()[header::CACHE_CONTROL], "no-cache");
+            assert!(res.headers().contains_key(header::CONTENT_SECURITY_POLICY));
+        } else {
+            assert_eq!(res.status(), StatusCode::SERVICE_UNAVAILABLE);
+        }
+    }
+}

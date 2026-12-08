@@ -1,0 +1,95 @@
+import { describe, expect, test } from "bun:test";
+import type { RequestEvent } from "../bindings/RequestEvent";
+import { chaosLabel, describeRule, formatMs, pathOnly, replacedStatus } from "./events";
+import { computeReadouts, percentile } from "./metrics";
+
+function event(over: Partial<RequestEvent> = {}): RequestEvent {
+  return {
+    id: 1,
+    seq: 1,
+    started_at_ms: 100_000,
+    method: "GET",
+    path: "/api/feed?x=1",
+    upstream: "api",
+    upstream_status: 200,
+    status: 200,
+    upstream_ms: 10,
+    injected_ms: 0,
+    total_ms: 10,
+    applied: [],
+    error: null,
+    upgrade: false,
+    ...over,
+  };
+}
+
+const slow = {
+  rule_id: "slow",
+  module: "latency" as const,
+  tag: "+1200ms",
+  path: "/api/feed",
+  method: "GET",
+  probability: 30,
+};
+
+describe("percentile", () => {
+  test("nearest rank", () => {
+    const xs = Array.from({ length: 100 }, (_, i) => i + 1);
+    expect(percentile(xs, 95)).toBe(95);
+    expect(percentile([5], 95)).toBe(5);
+    expect(percentile([], 95)).toBe(0);
+  });
+});
+
+describe("computeReadouts", () => {
+  test("uses a 10 s window for rate, hits and p95 and 60 s for 5xx", () => {
+    const now = 200_000;
+    const events = [
+      event({ started_at_ms: now - 1_000, total_ms: 50 }),
+      event({ started_at_ms: now - 2_000, total_ms: 1250, applied: [slow] }),
+      event({ started_at_ms: now - 30_000, status: 500, upstream_status: 200 }),
+      event({ started_at_ms: now - 70_000, status: 503 }),
+      event({ started_at_ms: now + 5_000 }),
+    ];
+    const r = computeReadouts(events, now);
+    expect(r.rps).toBeCloseTo(0.2);
+    expect(r.hitPct).toBe(50);
+    expect(r.p95).toBe(1250);
+    expect(r.serverErrors).toBe(1);
+  });
+
+  test("is all zero without traffic", () => {
+    expect(computeReadouts([], 0)).toEqual({ rps: 0, hitPct: 0, p95: 0, serverErrors: 0 });
+  });
+});
+
+describe("labels", () => {
+  test("broken requests always carry text", () => {
+    expect(chaosLabel(event({ applied: [slow] }))).toBe("+1200ms");
+    const err = { ...slow, module: "error" as const, tag: "500", rule_id: "e" };
+    expect(chaosLabel(event({ applied: [slow, err] }))).toBe("+1200ms · 500 injected");
+    expect(chaosLabel(event())).toBe("passed");
+    expect(chaosLabel(event({ status: null }))).toBe("client left");
+    expect(chaosLabel(event({ upstream_status: null, status: 502 }))).toBe("upstream down");
+  });
+
+  test("replaced status only when it differs", () => {
+    expect(replacedStatus(event({ status: 500 }))).toBe(200);
+    expect(replacedStatus(event())).toBeNull();
+    expect(replacedStatus(event({ status: null }))).toBeNull();
+  });
+
+  test("rule description", () => {
+    expect(describeRule(slow)).toBe("latency on GET /api/feed, fires 30% of the time");
+    expect(describeRule({ ...slow, method: null, path: "**", probability: 100 })).toBe(
+      "latency on every request, fires every time",
+    );
+  });
+
+  test("formatting", () => {
+    expect(formatMs(0.4)).toBe("<1 ms");
+    expect(formatMs(1234.4)).toBe("1234 ms");
+    expect(formatMs(12_345)).toBe("12.3 s");
+    expect(pathOnly("/a/b?c=1")).toBe("/a/b");
+  });
+});

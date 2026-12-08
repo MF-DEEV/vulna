@@ -1,0 +1,55 @@
+import type { AppliedModule } from "../bindings/AppliedModule";
+import type { RequestEvent } from "../bindings/RequestEvent";
+
+export const isBroken = (e: RequestEvent): boolean => e.applied.length > 0;
+
+/** Text label for one fired module, e.g. `+1200ms` or `500 injected`. */
+export function moduleTag(a: AppliedModule): string {
+  return a.module === "error" ? `${a.tag} injected` : a.tag;
+}
+
+/** Text label for the log's chaos column. Never empty for a broken request. */
+export function chaosLabel(e: RequestEvent): string {
+  if (e.applied.length > 0) return e.applied.map(moduleTag).join(" · ");
+  if (e.status === null) return "client left";
+  if (e.upstream_status === null) return "upstream down";
+  return "passed";
+}
+
+export const statusText = (e: RequestEvent): string =>
+  e.status === null ? "---" : String(e.status);
+
+/** The upstream status when a module replaced it, otherwise `null`. */
+export function replacedStatus(e: RequestEvent): number | null {
+  return e.upstream_status !== null && e.status !== null && e.upstream_status !== e.status
+    ? e.upstream_status
+    : null;
+}
+
+export function formatMs(ms: number): string {
+  if (ms >= 10_000) return `${(ms / 1000).toFixed(1)} s`;
+  if (ms >= 1) return `${String(Math.round(ms))} ms`;
+  return "<1 ms";
+}
+
+const pad = (n: number, width = 2) => String(n).padStart(width, "0");
+
+/** `14:02:11.381` in local time. */
+export function formatClock(unixMs: number): string {
+  const d = new Date(unixMs);
+  return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}.${pad(d.getMilliseconds(), 3)}`;
+}
+
+/** Strips the query string: rule globs match the path only. */
+export const pathOnly = (path: string): string => path.split("?")[0] ?? path;
+
+export function describeRule(a: AppliedModule): string {
+  const on = a.path === "**" ? "every request" : a.path;
+  const method = a.method ? `${a.method} ` : "";
+  const odds = a.probability >= 100 ? "every time" : `${formatPercent(a.probability)} of the time`;
+  return `${a.module} on ${method}${on}, fires ${odds}`;
+}
+
+export function formatPercent(p: number): string {
+  return `${Number.isInteger(p) ? String(p) : p.toFixed(1)}%`;
+}
