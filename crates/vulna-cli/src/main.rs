@@ -1,5 +1,6 @@
 mod cli;
 mod log;
+mod panel;
 
 use std::{net::SocketAddr, sync::Arc};
 
@@ -85,6 +86,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
     log::banner(&log::Banner {
         proxy: &proxy_addr,
         panel: &panel_addr,
+        panel_ui: panel::available(),
         upstreams: proxy.upstreams(),
         engine: &engine,
         config: cli.config_source(),
@@ -99,7 +101,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
 
     let panel = tokio::spawn(vulna_api::serve(
         panel_listener,
-        vulna_api::router(state),
+        vulna_api::router(state).merge(panel::router()),
         shutdown.clone().cancelled_owned(),
     ));
     let signal = {

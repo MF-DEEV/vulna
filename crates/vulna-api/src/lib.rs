@@ -54,6 +54,7 @@ pub struct AppState {
     hub: broadcast::Sender<ServerMessage>,
     info: Arc<ProxyInfo>,
     arm_lock: Arc<tokio::sync::Mutex<()>>,
+    run_id: u64,
     shutdown: CancellationToken,
 }
 
@@ -79,6 +80,10 @@ impl AppState {
             hub,
             info: Arc::new(info),
             arm_lock: Arc::default(),
+            // Start time in microseconds: unique per run and needs no RNG.
+            run_id: std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| u64::try_from(d.as_micros() % (1 << 53)).unwrap_or(0)),
             shutdown,
         }
     }
@@ -93,6 +98,7 @@ impl AppState {
     pub fn status(&self) -> Status {
         Status {
             version: env!("CARGO_PKG_VERSION").to_owned(),
+            run_id: self.run_id,
             armed: self.engine.is_armed(),
             proxy_url: self.info.proxy_url.clone(),
             upstreams: self.info.upstreams.clone(),

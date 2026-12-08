@@ -19,6 +19,8 @@ const BACKLOG: usize = 4096;
 pub(crate) struct Banner<'a> {
     pub(crate) proxy: &'a SocketAddr,
     pub(crate) panel: &'a SocketAddr,
+    /// Whether the binary carries the panel UI or only the API.
+    pub(crate) panel_ui: bool,
     pub(crate) upstreams: &'a Upstreams,
     pub(crate) engine: &'a Engine,
     pub(crate) config: Option<&'a Path>,
@@ -29,7 +31,16 @@ pub(crate) fn banner(b: &Banner<'_>) {
     let mut out = String::new();
     let _ = writeln!(out, "vulna {}", env!("CARGO_PKG_VERSION"));
     let _ = writeln!(out, "  proxy     http://{}", display_addr(b.proxy));
-    let _ = writeln!(out, "  panel     http://{}", display_addr(b.panel));
+    let _ = writeln!(
+        out,
+        "  panel     http://{}{}",
+        display_addr(b.panel),
+        if b.panel_ui {
+            ""
+        } else {
+            "  (API only, built without the panel UI)"
+        }
+    );
     if !b.panel.ip().is_loopback() {
         let _ = writeln!(
             out,
@@ -256,11 +267,17 @@ mod tests {
                 rule_id: "slow".into(),
                 module: ModuleKind::Latency,
                 tag: "+1300ms".into(),
+                path: "/api/**".into(),
+                method: None,
+                probability: 100.0,
             },
             AppliedModule {
                 rule_id: "orders-500".into(),
                 module: ModuleKind::Error,
                 tag: "500".into(),
+                path: "/api/orders".into(),
+                method: Some("GET".into()),
+                probability: 30.0,
             },
         ];
         assert_eq!(

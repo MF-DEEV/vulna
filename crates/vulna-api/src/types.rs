@@ -17,6 +17,9 @@ pub struct UpstreamInfo {
 #[ts(export)]
 pub struct Status {
     pub version: String,
+    /// Identifies this run of the process. Event `seq` numbers restart with it,
+    /// so a panel that sees a new value drops what it had.
+    pub run_id: u64,
     pub armed: bool,
     pub proxy_url: String,
     pub upstreams: Vec<UpstreamInfo>,

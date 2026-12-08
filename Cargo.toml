@@ -29,6 +29,7 @@ hyper = { version = "1.7", features = ["http1", "http2", "server", "client"] }
 hyper-rustls = { version = "0.27.7", default-features = false, features = ["http1", "aws-lc-rs", "rustls-platform-verifier", "logging", "tls12"] }
 hyper-util = { version = "0.1.17", features = ["tokio", "server-auto", "server-graceful", "client-legacy", "http1", "http2"] }
 jiff = "1"
+rust-embed = { version = "8.7", features = ["mime-guess"] }
 rustls = { version = "0.23.31", default-features = false, features = ["aws_lc_rs", "std", "tls12", "logging"] }
 proptest = "1.7"
 rand = "0.10"

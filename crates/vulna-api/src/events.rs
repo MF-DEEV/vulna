@@ -59,17 +59,16 @@ impl EventLog {
 
 impl EventSink for EventLog {
     fn record(&self, mut event: RequestEvent) {
-        {
-            let mut guard = self.buffer.lock().unwrap_or_else(PoisonError::into_inner);
-            let (buffer, last) = &mut *guard;
-            *last += 1;
-            event.seq = *last;
-            if buffer.len() == self.capacity {
-                buffer.pop_front();
-            }
-            buffer.push_back(event.clone());
+        let mut guard = self.buffer.lock().unwrap_or_else(PoisonError::into_inner);
+        let (buffer, last) = &mut *guard;
+        *last += 1;
+        event.seq = *last;
+        if buffer.len() == self.capacity {
+            buffer.pop_front();
         }
-        // No receivers just means no panel is open.
+        buffer.push_back(event.clone());
+        // Sent under the lock so subscribers see events in `seq` order; `send`
+        // never blocks. No receivers just means no panel is open.
         let _ = self.hub.send(ServerMessage::Event { event });
     }
 }
@@ -130,6 +129,31 @@ mod tests {
         assert_eq!(page(4, 2), [(5, 9)]);
         assert_eq!(page(5, 2), []);
         assert_eq!(page(u64::MAX, 2), []);
+    }
+
+    #[test]
+    fn concurrent_records_are_broadcast_in_seq_order() {
+        let (hub, mut rx) = broadcast::channel(100_000);
+        let log = std::sync::Arc::new(EventLog::new(100_000, hub));
+        let threads: Vec<_> = (0..8)
+            .map(|t| {
+                let log = std::sync::Arc::clone(&log);
+                std::thread::spawn(move || {
+                    for i in 0..2_000 {
+                        log.record(event(t * 10_000 + i));
+                    }
+                })
+            })
+            .collect();
+        for thread in threads {
+            thread.join().unwrap();
+        }
+        let mut last = 0;
+        while let Ok(ServerMessage::Event { event }) = rx.try_recv() {
+            assert_eq!(event.seq, last + 1);
+            last = event.seq;
+        }
+        assert_eq!(last, 16_000);
     }
 
     #[test]

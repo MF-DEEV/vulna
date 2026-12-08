@@ -5,4 +5,16 @@ export type AppliedModule = { rule_id: string, module: ModuleKind,
 /**
  * Short label such as `+1200ms` or `500`.
  */
-tag: string, };
+tag: string, 
+/**
+ * The rule's path glob when it fired.
+ */
+path: string, 
+/**
+ * The rule's method filter when it fired; any method when empty.
+ */
+method: string | null, 
+/**
+ * The rule's probability in percent when it fired.
+ */
+probability: number, };

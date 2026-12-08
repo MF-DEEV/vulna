@@ -302,6 +302,9 @@ fn is_cors_preflight(method: &Method, headers: &HeaderMap) -> bool {
 #[derive(Clone, Debug)]
 pub struct Rule {
     id: Arc<str>,
+    /// The path glob and method as written, for describing the rule in events.
+    path_glob: Arc<str>,
+    method_name: Option<Arc<str>>,
     enabled: bool,
     matcher: Matcher,
     probability: Percent,
@@ -374,6 +377,8 @@ impl Rule {
 
         Ok(Self {
             id: id.into(),
+            path_glob: glob.into(),
+            method_name: method.as_ref().map(|m| m.as_str().into()),
             enabled: config.enabled,
             matcher: Matcher {
                 method,
@@ -388,6 +393,16 @@ impl Rule {
     #[must_use]
     pub fn id(&self) -> &Arc<str> {
         &self.id
+    }
+
+    #[must_use]
+    pub fn path_glob(&self) -> &Arc<str> {
+        &self.path_glob
+    }
+
+    #[must_use]
+    pub fn method_name(&self) -> Option<&Arc<str>> {
+        self.method_name.as_ref()
     }
 
     #[must_use]

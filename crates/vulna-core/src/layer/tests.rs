@@ -116,6 +116,9 @@ async fn latency_holds_the_response() {
     assert!(e.total_ms >= 1505.0);
     assert_eq!(e.applied[0].module, ModuleKind::Latency);
     assert_eq!(e.applied[0].tag, "+1500ms");
+    assert_eq!(e.applied[0].path, "/api/**");
+    assert_eq!(e.applied[0].method, None);
+    assert_eq!(e.applied[0].probability, 100.0);
 }
 
 #[tokio::test(start_paused = true)]
