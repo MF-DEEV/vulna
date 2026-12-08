@@ -59,7 +59,9 @@ Open `http://localhost:8090` while Vulna runs. The Monitor view shows:
 - a log you can filter and freeze
 - a detail drawer with the original and delivered status, upstream time next to the delay Vulna added, and the rule that fired
 
-Broken requests always carry a text tag, so nothing depends on colour. The panel works from about 400 px wide, and with the keyboard (arrow keys move through the log).
+The Rack view edits the rules live: every rule is a module with a fader, knobs, a status picker, a method and path, an on/off switch and a remove button. "Add module" adds a Latency or Error module. Changes apply to the running proxy right away and are saved to `vulna.toml`. If a change is refused (an invalid path, or a file edited by hand), the reason shows next to the control and the module goes back to what Vulna actually runs. The ARM switch in the top bar turns rule application on and off, and ⌘K (Ctrl K) opens a command palette for the common actions.
+
+Broken requests always carry a text tag, so nothing depends on colour. The panel works from about 400 px wide and with the keyboard alone: arrow keys move through the log, and knobs and faders take arrows, Page Up/Down, Home and End as well as dragging and the scroll wheel.
 
 The panel is built into the binary. Build it before the release binary, or the binary serves only the API:
 

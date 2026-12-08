@@ -206,10 +206,20 @@ pub fn persist(
         let mut position = next_position(doc.as_table());
         let mut out = ArrayOfTables::new();
         for (rule, fresh) in rules.iter().zip(fresh) {
-            let mut table = existing
-                .iter()
-                .find(|(old, _)| old.as_ref() == Some(rule))
-                .map_or(fresh, |(_, table)| table.clone());
+            let unchanged = existing.iter().find(|(old, _)| old.as_ref() == Some(rule));
+            let mut table = if let Some((_, unchanged)) = unchanged {
+                unchanged.clone()
+            } else {
+                // An edited rule is rewritten, but keeps the comment above it.
+                let mut fresh = fresh;
+                let previous = existing
+                    .iter()
+                    .find(|(old, _)| old.as_ref().is_some_and(|old| old.id == rule.id));
+                if let Some(prefix) = previous.and_then(|(_, t)| t.decor().prefix().cloned()) {
+                    fresh.decor_mut().set_prefix(prefix);
+                }
+                fresh
+            };
             table.set_position(Some(position));
             position += 1;
             for (_, item) in table.iter_mut() {
@@ -408,6 +418,7 @@ mod tests {
         assert!(text.contains("id = \"slow\" # keep me"), "{text}");
         assert!(text.contains("header = { name = \"x\" }"), "{text}");
         assert!(!text.contains("and me"), "{text}");
+        assert!(text.contains("\n\n[[rule]]\nid = \"boom\""), "{text}");
         assert_eq!(rules_in(&path), rules);
 
         let before = rules.clone();
@@ -416,6 +427,30 @@ mod tests {
         let text = std::fs::read_to_string(&path).unwrap();
         assert!(text.contains("# keep me"), "{text}");
         assert_eq!(rules_in(&path), rules);
+    }
+
+    #[test]
+    fn an_edited_rule_keeps_the_comment_above_it() {
+        let dir = temp_dir("edited-comment");
+        let path = dir.0.join("vulna.toml");
+        std::fs::write(
+            &path,
+            "seed = 1\n\n# slow feed for the demo\n[[rule]]\nid = \"slow\"\nmodule = \"latency\"\ndelay_ms = 10\n",
+        )
+        .unwrap();
+        let before = rules_in(&path);
+        let mut rules = before.clone();
+        rules[0].module = Module::Latency {
+            delay_ms: 200,
+            jitter_ms: 0,
+        };
+        persist(&path, Some(&before), &rules).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(
+            text.contains("# slow feed for the demo\n[[rule]]"),
+            "{text}"
+        );
+        assert!(text.contains("delay_ms = 200"), "{text}");
     }
 
     #[test]

@@ -55,8 +55,8 @@ export function Readouts(props: {
         </span>
         <span class="sub">
           {props.armed
-            ? "Rules from vulna.toml, no scenario loaded"
-            : "Vulna is in SAFE mode, so traffic passes untouched"}
+            ? "Rules from the rack, no scenario loaded"
+            : "SAFE: flip the ARM switch to apply the rack"}
         </span>
       </div>
     </div>

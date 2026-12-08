@@ -1,6 +1,7 @@
-import { Show } from "solid-js";
+import { createSignal, For, Show } from "solid-js";
 import type { Status } from "../bindings/Status";
 import type { Connection } from "../lib/live";
+import { isMac } from "./CommandPalette";
 
 function host(url: string): string {
   try {
@@ -10,7 +11,40 @@ function host(url: string): string {
   }
 }
 
-export function TopBar(props: { status: Status | null; connection: Connection }) {
+export type View = "monitor" | "rack";
+
+const VIEWS: readonly { view: View; label: string }[] = [
+  { view: "monitor", label: "MONITOR" },
+  { view: "rack", label: "RACK" },
+];
+
+interface Props {
+  status: Status | null;
+  connection: Connection;
+  view: View;
+  onView: (view: View) => void;
+  /** Flips the ARM switch; resolves to an error message when it fails. */
+  onArm: (armed: boolean) => Promise<string | null>;
+  onPalette: () => void;
+}
+
+export function TopBar(props: Props) {
+  const [armError, setArmError] = createSignal<string | null>(null);
+  const [arming, setArming] = createSignal(false);
+  const toggleArm = async () => {
+    setArming(true);
+    setArmError(await props.onArm(!(props.status?.armed ?? false)));
+    setArming(false);
+  };
+  const onTabKey = (ev: KeyboardEvent) => {
+    if (ev.key !== "ArrowRight" && ev.key !== "ArrowLeft") return;
+    const index = VIEWS.findIndex((v) => v.view === props.view);
+    const next = VIEWS[(index + (ev.key === "ArrowRight" ? 1 : VIEWS.length - 1)) % VIEWS.length];
+    if (!next) return;
+    ev.preventDefault();
+    props.onView(next.view);
+    document.getElementById(`tab-${next.view}`)?.focus();
+  };
   const online = () => props.connection === "open";
   const armed = () => props.status?.armed ?? false;
   const upstream = () => {
@@ -47,16 +81,41 @@ export function TopBar(props: { status: Status | null; connection: Connection })
         )}
       </Show>
       <nav class="tabs" aria-label="Views">
-        <span class="tab" aria-current="page">
-          MONITOR
-        </span>
-        <span class="tab" aria-disabled="true">
-          RACK<small>soon</small>
-        </span>
+        <div role="tablist" aria-label="Views" class="tablist" onKeyDown={onTabKey}>
+          <For each={VIEWS}>
+            {(v) => (
+              <button
+                type="button"
+                class="tab"
+                role="tab"
+                id={`tab-${v.view}`}
+                aria-selected={props.view === v.view}
+                aria-controls={`view-${v.view}`}
+                tabIndex={props.view === v.view ? 0 : -1}
+                onClick={() => {
+                  props.onView(v.view);
+                }}
+              >
+                {v.label}
+              </button>
+            )}
+          </For>
+        </div>
         <span class="tab" aria-disabled="true">
           SCENARIOS<small>soon</small>
         </span>
       </nav>
+      <button
+        type="button"
+        class="palette-open mono"
+        onClick={() => {
+          props.onPalette();
+        }}
+        aria-keyshortcuts="Meta+K Control+K"
+      >
+        {isMac() ? "⌘K" : "Ctrl K"}
+        <span class="sr-only"> Open the command palette</span>
+      </button>
       <Show when={props.connection !== "open"}>
         <span class="conn mono" role="status">
           {props.connection === "connecting" && !props.status
@@ -64,26 +123,36 @@ export function TopBar(props: { status: Status | null; connection: Connection })
             : "lost connection, retrying"}
         </span>
       </Show>
-      <div
-        class="arm"
-        role="status"
-        aria-label={
-          online()
-            ? armed()
-              ? "Armed: rules apply"
-              : "Safe: traffic untouched"
-            : "Unknown: not connected to Vulna"
-        }
-      >
-        <span class="arm-track" aria-hidden="true">
-          <span class="arm-knob" />
-        </span>
-        <span class="arm-text">
-          <span class="disp">{online() ? (armed() ? "ARMED" : "SAFE") : "?"}</span>
-          <span class="lbl">
-            {online() ? (armed() ? "breaking traffic" : "traffic untouched") : "state unknown"}
+      <div class="arm-wrap">
+        <button
+          type="button"
+          class="arm"
+          role="switch"
+          aria-checked={online() && armed()}
+          aria-label="Arm Vulna"
+          aria-describedby={armError() ? "arm-error" : "arm-sub"}
+          disabled={!online() || arming()}
+          onClick={() => void toggleArm()}
+        >
+          <span class="arm-track" aria-hidden="true">
+            <span class="arm-knob" />
           </span>
-        </span>
+          <span class="arm-text">
+            <span class="disp" aria-hidden="true">
+              {online() ? (armed() ? "ARMED" : "SAFE") : "?"}
+            </span>
+            <span class="lbl" id="arm-sub">
+              {online() ? (armed() ? "breaking traffic" : "traffic untouched") : "state unknown"}
+            </span>
+          </span>
+        </button>
+        <Show when={armError()}>
+          {(message) => (
+            <p class="field-error arm-error" role="alert" id="arm-error">
+              {message()}
+            </p>
+          )}
+        </Show>
       </div>
     </header>
   );
