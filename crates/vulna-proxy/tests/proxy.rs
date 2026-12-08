@@ -51,6 +51,20 @@ async fn upstream_handler(req: Request<Incoming>) -> Result<Response<TestBody>, 
         return Ok(res);
     }
 
+    if req.uri().path() == "/count" {
+        let mut body = req.into_body();
+        let (mut bytes, mut frames) = (0usize, 0usize);
+        while let Some(frame) = body.frame().await {
+            if let Ok(data) = frame.unwrap().into_data() {
+                bytes += data.len();
+                frames += 1;
+            }
+        }
+        return Ok(Response::new(full(format!(
+            "{bytes} bytes in {frames} frames"
+        ))));
+    }
+
     let header = |name: &str| {
         req.headers()
             .get(name)
@@ -70,6 +84,9 @@ async fn upstream_handler(req: Request<Incoming>) -> Result<Response<TestBody>, 
     let text = format!("{head} {}", String::from_utf8_lossy(&body));
     Ok(Response::builder()
         .header("x-upstream", "1")
+        .header("connection", "x-hop")
+        .header("x-hop", "1")
+        .header("keep-alive", "timeout=5")
         .body(full(text))
         .unwrap())
 }
@@ -153,6 +170,10 @@ impl Harness {
     async fn with_http_upstream(rules: Vec<RuleConfig>, seed: u64) -> Self {
         let up = spawn_http_upstream().await;
         Self::start(vec![upstream("api", up, "/")], rules, seed).await
+    }
+
+    fn client() -> Client<hyper_util::client::legacy::connect::HttpConnector, TestBody> {
+        Client::builder(TokioExecutor::new()).build_http()
     }
 
     fn url(&self, path: &str) -> String {
@@ -305,12 +326,12 @@ async fn injects_errors_reproducibly_with_a_seed() {
     assert!((8..=30).contains(&injected), "injected {injected} of 60");
 
     let events = h.events();
-    let failed = events.iter().filter(|e| e.status == 500).count();
+    let failed = events.iter().filter(|e| e.status == Some(500)).count();
     assert_eq!(failed, injected);
     assert!(
         events
             .iter()
-            .filter(|e| e.status == 500)
+            .filter(|e| e.status == Some(500))
             .all(|e| e.upstream_status == Some(200) && e.applied[0].rule_id == "orders-500")
     );
 }
@@ -434,6 +455,194 @@ async fn tunnels_websockets() {
     let events = h.events();
     assert_eq!(events.len(), 1);
     assert!(events[0].upgrade);
-    assert_eq!(events[0].status, 101);
+    assert_eq!(events[0].status, Some(101));
     assert_eq!(events[0].upstream.as_deref(), Some("live"));
+}
+
+#[tokio::test]
+async fn streams_request_bodies() {
+    let h = Harness::with_http_upstream(vec![], 0).await;
+    let (mut tx, body) = Channel::<Bytes, Infallible>::new(1);
+    let sender = tokio::spawn(async move {
+        for _ in 0..16 {
+            tx.send_data(Bytes::from(vec![b'x'; 64 * 1024]))
+                .await
+                .unwrap();
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    });
+    let req = Request::post(h.url("/count"))
+        .body(body.boxed_unsync())
+        .unwrap();
+    let res = Harness::client().request(req).await.unwrap();
+    sender.await.unwrap();
+    let text = res.into_body().collect().await.unwrap().to_bytes();
+    let text = String::from_utf8(text.to_vec()).unwrap();
+    let (bytes, frames) = text.split_once(" bytes in ").unwrap();
+    assert_eq!(bytes, (16 * 64 * 1024).to_string());
+    // Buffering the whole upload would arrive as one or two frames.
+    let frames: usize = frames.trim_end_matches(" frames").parse().unwrap();
+    assert!(frames >= 8, "{text}");
+}
+
+#[tokio::test]
+async fn matches_on_method_and_header_end_to_end() {
+    let mut beta_only = rule(
+        "beta-503",
+        "/api/**",
+        100.0,
+        Module::Error {
+            status: 503,
+            body: None,
+        },
+    );
+    beta_only.method = Some("post".into());
+    beta_only.header = Some(vulna_core::HeaderMatch {
+        name: "x-beta".into(),
+        value: Some("1".into()),
+    });
+    let h = Harness::with_http_upstream(vec![beta_only], 0).await;
+    let send = |method: Method, beta: Option<&'static str>| {
+        let mut req = Request::builder().method(method).uri(h.url("/api/orders"));
+        if let Some(v) = beta {
+            req = req.header("x-beta", v);
+        }
+        h.request(req.body(Full::default()).unwrap())
+    };
+    assert_eq!(send(Method::POST, Some("1")).await.0.status(), 503);
+    assert_eq!(send(Method::POST, Some("0")).await.0.status(), 200);
+    assert_eq!(send(Method::POST, None).await.0.status(), 200);
+    assert_eq!(send(Method::GET, Some("1")).await.0.status(), 200);
+}
+
+#[tokio::test]
+async fn serves_h2c_clients() {
+    let h = Harness::with_http_upstream(vec![], 0).await;
+    let client = Client::builder(TokioExecutor::new())
+        .http2_only(true)
+        .build_http::<Full<Bytes>>();
+    let req = Request::get(h.url("/api/h2"))
+        .header("cookie", "a=1")
+        .header("cookie", "b=2")
+        .body(Full::default())
+        .unwrap();
+    let res = client.request(req).await.unwrap();
+    assert_eq!(res.version(), http::Version::HTTP_2);
+    assert_eq!(res.status(), StatusCode::OK);
+    let body = res.into_body().collect().await.unwrap().to_bytes();
+    assert!(String::from_utf8_lossy(&body).starts_with("GET /api/h2 127.0.0.1:"));
+}
+
+#[tokio::test]
+async fn strips_upstream_prefixes() {
+    let up = spawn_http_upstream().await;
+    let mut auth = upstream("auth", up, "/auth");
+    auth.strip_prefix = true;
+    let h = Harness::start(vec![auth], vec![], 0).await;
+    let (status, body, _) = h.get("/auth/login?next=%2F").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body.starts_with("GET /login?next=%2F "), "{body}");
+}
+
+#[tokio::test]
+async fn injected_error_on_a_websocket_is_a_plain_response() {
+    let ws = spawn_ws_upstream().await;
+    let h = Harness::start(
+        vec![upstream("live", ws, "/")],
+        vec![rule(
+            "ws-503",
+            "/ws",
+            100.0,
+            Module::Error {
+                status: 503,
+                body: None,
+            },
+        )],
+        0,
+    )
+    .await;
+    let err = tokio_tungstenite::connect_async(format!("ws://{}/ws", h.addr))
+        .await
+        .unwrap_err();
+    match err {
+        tokio_tungstenite::tungstenite::Error::Http(res) => {
+            assert_eq!(res.status(), StatusCode::SERVICE_UNAVAILABLE);
+        }
+        other => panic!("expected an HTTP error, got {other:?}"),
+    }
+    let events = h.events();
+    assert!(events[0].upgrade);
+    assert_eq!(events[0].status, Some(503));
+    assert_eq!(events[0].upstream_status, Some(101));
+}
+
+#[tokio::test]
+async fn injected_error_still_applies_when_the_upstream_is_down() {
+    let closed = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let dead = closed.local_addr().unwrap();
+    drop(closed);
+    let h = Harness::start(
+        vec![upstream("dead", dead, "/")],
+        vec![rule(
+            "boom",
+            "**",
+            100.0,
+            Module::Error {
+                status: 429,
+                body: None,
+            },
+        )],
+        0,
+    )
+    .await;
+    assert_eq!(h.get("/x").await.0, StatusCode::TOO_MANY_REQUESTS);
+    let e = &h.events()[0];
+    assert_eq!(e.status, Some(429));
+    assert_eq!(e.upstream_status, None);
+    assert!(e.error.is_some());
+}
+
+#[tokio::test]
+async fn records_requests_the_client_abandons() {
+    use tokio::io::AsyncWriteExt;
+
+    let h = Harness::with_http_upstream(
+        vec![rule(
+            "slow",
+            "**",
+            100.0,
+            Module::Latency {
+                delay_ms: 2000,
+                jitter_ms: 0,
+            },
+        )],
+        0,
+    )
+    .await;
+    let mut stream = tokio::net::TcpStream::connect(h.addr).await.unwrap();
+    stream
+        .write_all(b"GET /api/feed HTTP/1.1\r\nhost: x\r\n\r\n")
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    drop(stream);
+
+    let deadline = Instant::now() + Duration::from_secs(1);
+    while h.events().is_empty() && Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let events = h.events();
+    assert_eq!(events.len(), 1, "abandoned request was not recorded");
+    assert_eq!(events[0].status, None);
+    assert_eq!(events[0].applied[0].rule_id, "slow");
+}
+
+#[tokio::test]
+async fn strips_hop_by_hop_headers_from_responses() {
+    let h = Harness::with_http_upstream(vec![], 0).await;
+    let req = Request::get(h.url("/api/x")).body(Full::default()).unwrap();
+    let (res, _) = h.request(req).await;
+    assert!(!res.headers().contains_key("keep-alive"));
+    assert!(!res.headers().contains_key("x-hop"));
+    assert_eq!(res.headers()["x-upstream"], "1");
 }

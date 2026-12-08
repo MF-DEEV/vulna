@@ -7,7 +7,7 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-use http::{Request, Response, header};
+use http::{Request, Response};
 use tokio::time::Instant;
 use tower::{Layer, Service};
 
@@ -15,6 +15,7 @@ use super::BoxFuture;
 use crate::{
     engine::Decision,
     event::{AppliedModule, EventSink, RequestEvent, UpstreamOutcome},
+    headers::upgrade_protocol,
 };
 
 /// Records a [`RequestEvent`] for every response that leaves the pipeline.
@@ -83,53 +84,83 @@ where
     }
 
     fn call(&mut self, req: Request<B>) -> Self::Future {
-        let id = self.layer.next_id.fetch_add(1, Ordering::Relaxed);
-        let started = Instant::now();
-        let started_at_ms = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
-        let method = req.method().to_string();
-        let path = req
-            .uri()
-            .path_and_query()
-            .map_or_else(|| req.uri().path().to_owned(), ToString::to_string);
-        let upgrade = req.headers().contains_key(header::UPGRADE);
         let decision = req
             .extensions()
             .get::<Arc<Decision>>()
             .cloned()
             .unwrap_or_default();
-        let sink = Arc::clone(&self.layer.sink);
+        let event = RequestEvent {
+            id: self.layer.next_id.fetch_add(1, Ordering::Relaxed),
+            started_at_ms: SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX)),
+            method: req.method().to_string(),
+            path: req
+                .uri()
+                .path_and_query()
+                .map_or_else(|| req.uri().path().to_owned(), ToString::to_string),
+            upstream: None,
+            upstream_status: None,
+            status: None,
+            upstream_ms: 0.0,
+            injected_ms: decision.delay().map_or(0.0, millis),
+            total_ms: 0.0,
+            applied: decision
+                .applied()
+                .iter()
+                .map(|a| AppliedModule {
+                    rule_id: a.rule_id.to_string(),
+                    module: a.kind,
+                    tag: a.tag(),
+                })
+                .collect(),
+            error: None,
+            upgrade: upgrade_protocol(req.headers()).is_some(),
+        };
+        let mut pending = Pending {
+            sink: Arc::clone(&self.layer.sink),
+            started: Instant::now(),
+            event: Some(event),
+        };
         let fut = self.inner.call(req);
 
         Box::pin(async move {
-            let res = fut.await?;
-            let outcome = res.extensions().get::<UpstreamOutcome>();
-            let event = RequestEvent {
-                id,
-                started_at_ms,
-                method,
-                path,
-                upstream: outcome.and_then(|o| o.upstream.as_deref().map(str::to_owned)),
-                upstream_status: outcome.and_then(|o| o.status),
-                status: res.status().as_u16(),
-                upstream_ms: outcome.map_or(0.0, |o| millis(o.elapsed)),
-                injected_ms: decision.delay().map_or(0.0, millis),
-                total_ms: millis(started.elapsed()),
-                applied: decision
-                    .applied()
-                    .iter()
-                    .map(|a| AppliedModule {
-                        rule_id: a.rule_id.to_string(),
-                        module: a.kind,
-                        tag: a.tag(),
-                    })
-                    .collect(),
-                error: outcome.and_then(|o| o.error.clone()),
-                upgrade,
-            };
-            sink.record(event);
-            Ok(res)
+            let result = fut.await;
+            let mut event = pending.event.take().expect("event is taken only once");
+            event.total_ms = millis(pending.started.elapsed());
+            match &result {
+                Ok(res) => {
+                    event.status = Some(res.status().as_u16());
+                    if let Some(outcome) = res.extensions().get::<UpstreamOutcome>() {
+                        event.upstream = outcome.upstream.as_deref().map(str::to_owned);
+                        event.upstream_status = outcome.status;
+                        event.upstream_ms = millis(outcome.elapsed);
+                        event.error.clone_from(&outcome.error);
+                    }
+                }
+                Err(_) => event.error = Some("request failed inside the proxy".to_owned()),
+            }
+            pending.sink.record(event);
+            result
         })
+    }
+}
+
+/// Records the event even if the request future is dropped before completing,
+/// which is what hyper does when the client disconnects (for example while an
+/// injected delay is running).
+struct Pending {
+    sink: Arc<dyn EventSink>,
+    started: Instant,
+    event: Option<RequestEvent>,
+}
+
+impl Drop for Pending {
+    fn drop(&mut self) {
+        if let Some(mut event) = self.event.take() {
+            event.total_ms = millis(self.started.elapsed());
+            event.error = Some("client closed the connection before the response".to_owned());
+            self.sink.record(event);
+        }
     }
 }

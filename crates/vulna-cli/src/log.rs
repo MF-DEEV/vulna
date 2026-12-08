@@ -89,7 +89,9 @@ impl TerminalLog {
 
 impl EventSink for TerminalLog {
     fn record(&self, event: RequestEvent) {
-        if self.tx.try_send(event).is_err() {
+        // A closed channel means stdout went away (e.g. piped into `head`); there
+        // is nobody left to warn.
+        if let Err(mpsc::error::TrySendError::Full(_)) = self.tx.try_send(event) {
             let dropped = self.dropped.fetch_add(1, Ordering::Relaxed) + 1;
             if dropped.is_power_of_two() {
                 tracing::warn!(dropped, "terminal log is falling behind, skipping lines");
@@ -131,11 +133,9 @@ pub(crate) fn format_event(out: &mut String, event: &RequestEvent, tz: &TimeZone
                     .to_string()
             },
         );
-    let status = if event.upgrade && event.status == 101 {
-        "101".to_owned()
-    } else {
-        event.status.to_string()
-    };
+    let status = event
+        .status
+        .map_or_else(|| "---".to_owned(), |s| s.to_string());
     let disturbed = event.is_disturbed();
     let (bold, dim, reset) = match style {
         Style::Ansi => ("\x1b[1m", "\x1b[2m", "\x1b[0m"),
@@ -162,7 +162,10 @@ pub(crate) fn format_event(out: &mut String, event: &RequestEvent, tz: &TimeZone
                 applied.tag, applied.module, applied.rule_id
             );
         }
-        if let Some(original) = event.upstream_status.filter(|s| *s != event.status) {
+        if let Some(original) = event
+            .upstream_status
+            .filter(|s| event.status.is_some_and(|delivered| delivered != *s))
+        {
             let _ = write!(out, " (upstream {original})");
         }
     }
@@ -172,7 +175,7 @@ pub(crate) fn format_event(out: &mut String, event: &RequestEvent, tz: &TimeZone
 }
 
 fn format_duration(ms: f64) -> String {
-    if ms >= 1000.0 {
+    if ms >= 999.5 {
         format!("{:.2}s", ms / 1000.0)
     } else if ms < 1.0 {
         "<1ms".to_owned()
@@ -195,7 +198,7 @@ mod tests {
             path: "/api/orders?page=2".into(),
             upstream: Some("api".into()),
             upstream_status: Some(200),
-            status: 200,
+            status: Some(200),
             upstream_ms: 12.0,
             injected_ms: 0.0,
             total_ms: 12.4,
@@ -222,7 +225,7 @@ mod tests {
     #[test]
     fn disturbed_request_carries_text_tags() {
         let mut e = event();
-        e.status = 500;
+        e.status = Some(500);
         e.total_ms = 1310.0;
         e.applied = vec![
             AppliedModule {
@@ -246,14 +249,26 @@ mod tests {
     fn durations_are_compact() {
         assert_eq!(format_duration(0.4), "<1ms");
         assert_eq!(format_duration(12.4), "12ms");
-        assert_eq!(format_duration(999.6), "1000ms");
+        assert_eq!(format_duration(999.4), "999ms");
+        assert_eq!(format_duration(999.6), "1.00s");
         assert_eq!(format_duration(1310.0), "1.31s");
+    }
+
+    #[test]
+    fn abandoned_request_has_no_status() {
+        let mut e = event();
+        e.status = None;
+        e.error = Some("client closed the connection before the response".into());
+        assert_eq!(
+            line(&e),
+            "05:46:40.123  GET     ---     12ms  /api/orders?page=2  client closed the connection before the response"
+        );
     }
 
     #[test]
     fn upstream_failure_shows_the_error() {
         let mut e = event();
-        e.status = 502;
+        e.status = Some(502);
         e.upstream_status = None;
         e.error = Some("connection refused".into());
         assert!(line(&e).ends_with("502     12ms  /api/orders?page=2  connection refused"));

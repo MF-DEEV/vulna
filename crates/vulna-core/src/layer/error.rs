@@ -13,6 +13,7 @@ use crate::{body, body::ProxyBody, engine::Decision};
 ///
 /// The upstream is still called, so the original status stays visible in the
 /// [`UpstreamOutcome`](crate::UpstreamOutcome) carried over in the extensions.
+/// CORS headers (`access-control-*`, `vary`) are kept from the upstream response.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct InjectErrorLayer;
 
@@ -66,6 +67,13 @@ where
             *replaced.status_mut() = status;
             *replaced.extensions_mut() = parts.extensions;
             let headers = replaced.headers_mut();
+            // Without the upstream's CORS headers a browser hides the injected status
+            // behind a generic network error.
+            for (name, value) in &parts.headers {
+                if name.as_str().starts_with("access-control-") || name == header::VARY {
+                    headers.append(name, value.clone());
+                }
+            }
             headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
             headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
             Ok(replaced)

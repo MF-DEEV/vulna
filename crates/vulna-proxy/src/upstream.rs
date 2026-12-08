@@ -20,6 +20,14 @@ pub enum UpstreamError {
     Prefix { name: String, prefix: String },
     #[error("upstream `{name}`: url must not contain a query or fragment")]
     Query { name: String },
+    #[error("upstream `{name}`: credentials in the url are not supported")]
+    Userinfo { name: String },
+    #[error("upstreams `{first}` and `{second}` share the prefix `{prefix}`")]
+    DuplicatePrefix {
+        first: String,
+        second: String,
+        prefix: String,
+    },
     #[error("no upstream configured")]
     Empty,
 }
@@ -68,6 +76,11 @@ impl Upstream {
             .authority()
             .cloned()
             .ok_or_else(|| url_error("missing host".into()))?;
+        if authority.as_str().contains('@') {
+            return Err(UpstreamError::Userinfo {
+                name: config.name.clone(),
+            });
+        }
         if uri.query().is_some() || config.url.contains('#') {
             return Err(UpstreamError::Query {
                 name: config.name.clone(),
@@ -167,6 +180,15 @@ impl Upstreams {
             .iter()
             .map(Upstream::from_config)
             .collect::<Result<Vec<_>, _>>()?;
+        for (i, upstream) in upstreams.iter().enumerate() {
+            if let Some(first) = upstreams[..i].iter().find(|u| u.prefix == upstream.prefix) {
+                return Err(UpstreamError::DuplicatePrefix {
+                    first: first.name.to_string(),
+                    second: upstream.name.to_string(),
+                    prefix: upstream.prefix.clone(),
+                });
+            }
+        }
         upstreams.sort_by_key(|u| std::cmp::Reverse(u.prefix.len()));
         Ok(Self { upstreams })
     }
@@ -241,6 +263,19 @@ mod tests {
         assert_eq!(target(&kept, "/auth/login"), "http://h:1/auth/login");
     }
 
+    proptest::proptest! {
+        #[test]
+        fn target_is_always_a_valid_upstream_uri(path in "/[ -~]{0,40}", strip: bool, prefix in "/[a-z]{0,6}") {
+            let Ok(uri) = path.parse::<Uri>() else { return Ok(()) };
+            let up = Upstream::from_config(&cfg("p", "https://h:8443/base", &prefix, strip)).unwrap();
+            let target = up.target(&uri);
+            proptest::prop_assert_eq!(target.scheme_str(), Some("https"));
+            proptest::prop_assert_eq!(target.authority().unwrap().as_str(), "h:8443");
+            proptest::prop_assert!(target.path().starts_with("/base/"));
+            proptest::prop_assert_eq!(target.query(), uri.query());
+        }
+    }
+
     #[test]
     fn rejects_bad_urls() {
         let err = |url: &str, prefix: &str| {
@@ -263,6 +298,17 @@ mod tests {
             err("http://h", "api"),
             UpstreamError::Prefix { .. }
         ));
+        assert!(matches!(
+            err("http://u:pw@h", "/"),
+            UpstreamError::Userinfo { .. }
+        ));
         assert_eq!(Upstreams::new(&[]).unwrap_err(), UpstreamError::Empty);
+        assert!(matches!(
+            Upstreams::new(&[
+                cfg("a", "http://a", "/api", false),
+                cfg("b", "http://b", "/api/", false)
+            ]),
+            Err(UpstreamError::DuplicatePrefix { .. })
+        ));
     }
 }

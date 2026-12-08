@@ -37,8 +37,9 @@ pub struct RequestEvent {
     pub path: String,
     pub upstream: Option<String>,
     pub upstream_status: Option<u16>,
-    /// Status the client actually received.
-    pub status: u16,
+    /// Status the client actually received; `None` when the client went away
+    /// before a response was sent.
+    pub status: Option<u16>,
     pub upstream_ms: f64,
     pub injected_ms: f64,
     pub total_ms: f64,

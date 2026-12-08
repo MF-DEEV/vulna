@@ -116,7 +116,12 @@ impl fmt::Display for ModuleKind {
 }
 
 /// A rule as it appears in `vulna.toml` and in the control API.
+///
+/// Module parameters sit next to the common fields (`module = "latency"`,
+/// `delay_ms = 1200`). Deserialization goes through [`RawRule`] so that unknown or
+/// misplaced keys are rejected, which `#[serde(flatten)]` alone cannot do.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(try_from = "RawRule")]
 pub struct RuleConfig {
     pub id: String,
     #[serde(default = "enabled_by_default")]
@@ -134,6 +139,78 @@ pub struct RuleConfig {
     pub probability: Percent,
     #[serde(flatten)]
     pub module: Module,
+}
+
+/// Flat, strict shape of a rule on the wire. Every module parameter is listed here,
+/// and [`RuleConfig::try_from`] checks that only the ones belonging to `module` are set.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawRule {
+    id: String,
+    #[serde(default = "enabled_by_default")]
+    enabled: bool,
+    #[serde(default)]
+    method: Option<String>,
+    #[serde(default = "match_all_paths")]
+    path: String,
+    #[serde(default)]
+    header: Option<HeaderMatch>,
+    #[serde(default)]
+    probability: Percent,
+    module: ModuleKind,
+    delay_ms: Option<u64>,
+    jitter_ms: Option<u64>,
+    status: Option<u16>,
+    body: Option<String>,
+}
+
+impl TryFrom<RawRule> for RuleConfig {
+    type Error = String;
+
+    fn try_from(raw: RawRule) -> Result<Self, Self::Error> {
+        let id = raw.id;
+        let kind = raw.module;
+        let unexpected =
+            |field: &str| format!("rule `{id}`: `{field}` does not apply to {kind} rules");
+        let missing = |field: &str| format!("rule `{id}`: `{field}` is required for {kind} rules");
+
+        let module = match kind {
+            ModuleKind::Latency => {
+                if raw.status.is_some() {
+                    return Err(unexpected("status"));
+                }
+                if raw.body.is_some() {
+                    return Err(unexpected("body"));
+                }
+                Module::Latency {
+                    delay_ms: raw.delay_ms.ok_or_else(|| missing("delay_ms"))?,
+                    jitter_ms: raw.jitter_ms.unwrap_or(0),
+                }
+            }
+            ModuleKind::Error => {
+                if raw.delay_ms.is_some() {
+                    return Err(unexpected("delay_ms"));
+                }
+                if raw.jitter_ms.is_some() {
+                    return Err(unexpected("jitter_ms"));
+                }
+                Module::Error {
+                    status: raw.status.ok_or_else(|| missing("status"))?,
+                    body: raw.body,
+                }
+            }
+        };
+
+        Ok(Self {
+            id,
+            enabled: raw.enabled,
+            method: raw.method,
+            path: raw.path,
+            header: raw.header,
+            probability: raw.probability,
+            module,
+        })
+    }
 }
 
 fn enabled_by_default() -> bool {
@@ -175,8 +252,13 @@ struct Matcher {
 
 impl Matcher {
     fn matches(&self, method: &Method, path: &str, headers: &HeaderMap) -> bool {
-        if self.method.as_ref().is_some_and(|m| m != method) {
-            return false;
+        match &self.method {
+            Some(expected) if expected != method => return false,
+            // Breaking a CORS preflight makes the browser report a network error, so
+            // the app never sees the injected failure. Preflights are only touched by
+            // rules that ask for OPTIONS explicitly.
+            None if is_cors_preflight(method, headers) => return false,
+            _ => {}
         }
         if !self.path.is_match(path) {
             return false;
@@ -187,6 +269,12 @@ impl Matcher {
             Some((name, Some(value))) => headers.get_all(name).iter().any(|v| v == value),
         }
     }
+}
+
+fn is_cors_preflight(method: &Method, headers: &HeaderMap) -> bool {
+    method == Method::OPTIONS
+        && headers.contains_key(http::header::ORIGIN)
+        && headers.contains_key(http::header::ACCESS_CONTROL_REQUEST_METHOD)
 }
 
 /// A validated, compiled rule.
@@ -225,7 +313,15 @@ impl Rule {
             })
             .transpose()?;
 
-        let path = GlobBuilder::new(&config.path)
+        let glob = config.path.trim();
+        if !(glob.starts_with('/') || glob.starts_with('*')) {
+            return Err(RuleError::Path {
+                id: id.to_owned(),
+                glob: config.path.clone(),
+                reason: "must start with `/` or `*`".to_owned(),
+            });
+        }
+        let path = GlobBuilder::new(glob)
             .literal_separator(true)
             .build()
             .map_err(|e| RuleError::Path {
@@ -248,7 +344,7 @@ impl Rule {
                 let value = h
                     .value
                     .as_deref()
-                    .map(HeaderValue::from_str)
+                    .map(|v| HeaderValue::from_str(v.trim()))
                     .transpose()
                     .map_err(|e| invalid(format!("value: {e}")))?;
                 Ok((name, value))
@@ -481,9 +577,100 @@ mod tests {
             Err(RuleError::Status { status: 200, .. })
         ));
 
+        assert!(matches!(
+            Rule::compile(&rule("")),
+            Err(RuleError::Path { .. })
+        ));
+        assert!(matches!(
+            Rule::compile(&rule("api/**")),
+            Err(RuleError::Path { .. })
+        ));
+
         let mut cfg = rule("**");
         cfg.id = "  ".into();
         assert_eq!(Rule::compile(&cfg).unwrap_err(), RuleError::EmptyId);
+    }
+
+    #[test]
+    fn double_star_needs_something_after_the_prefix() {
+        let r = Rule::compile(&rule("/api/**")).unwrap();
+        assert!(!r.matches(&req("GET", "/api")));
+        assert!(r.matches(&req("GET", "/api/")));
+    }
+
+    #[test]
+    fn cors_preflights_need_an_explicit_options_rule() {
+        let preflight = Request::builder()
+            .method("OPTIONS")
+            .uri("/api/orders")
+            .header("origin", "http://localhost:5173")
+            .header("access-control-request-method", "POST")
+            .body(())
+            .unwrap();
+        let any = Rule::compile(&rule("**")).unwrap();
+        assert!(!any.matches(&preflight));
+        assert!(any.matches(&req("OPTIONS", "/api/orders")));
+
+        let mut cfg = rule("**");
+        cfg.method = Some("OPTIONS".into());
+        assert!(Rule::compile(&cfg).unwrap().matches(&preflight));
+    }
+
+    #[test]
+    fn unknown_and_misplaced_keys_are_rejected() {
+        let parse =
+            |toml_src: &str| toml::from_str::<RuleConfig>(toml_src).map_err(|e| e.to_string());
+        let ok = parse("id = \"a\"\nmodule = \"latency\"\ndelay_ms = 5\n").unwrap();
+        assert_eq!(
+            ok.module,
+            Module::Latency {
+                delay_ms: 5,
+                jitter_ms: 0
+            }
+        );
+
+        let typo = parse("id = \"a\"\nmodule = \"error\"\nstatus = 500\nprobabilty = 5\n");
+        assert!(typo.unwrap_err().contains("probabilty"));
+
+        let misplaced = parse("id = \"a\"\nmodule = \"latency\"\ndelay_ms = 5\nstatus = 500\n");
+        assert!(
+            misplaced
+                .unwrap_err()
+                .contains("`status` does not apply to latency rules")
+        );
+
+        let missing = parse("id = \"a\"\nmodule = \"error\"\n");
+        assert!(
+            missing
+                .unwrap_err()
+                .contains("`status` is required for error rules")
+        );
+    }
+
+    #[test]
+    fn serializes_back_to_the_flat_shape() {
+        let mut cfg = rule("/x");
+        cfg.module = Module::Error {
+            status: 503,
+            body: None,
+        };
+        let text = toml::to_string(&cfg).unwrap();
+        assert!(text.contains("module = \"error\""), "{text}");
+        assert!(text.contains("status = 503"), "{text}");
+        assert_eq!(toml::from_str::<RuleConfig>(&text).unwrap(), cfg);
+    }
+
+    proptest::proptest! {
+        #[test]
+        fn matching_never_panics(glob in "[/a-z*?{},\\[\\]!.-]{0,24}", path in "\\PC{0,64}") {
+            let mut cfg = rule("**");
+            cfg.path = glob;
+            if let Ok(r) = Rule::compile(&cfg) {
+                if let Ok(req) = Request::get(format!("/{}", path.trim_start_matches('/'))).body(()) {
+                    let _ = r.matches(&req);
+                }
+            }
+        }
     }
 
     #[test]

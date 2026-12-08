@@ -25,7 +25,7 @@ use hyper_util::{
 };
 use tower::Service;
 use tracing::debug;
-use vulna_core::{BoxError, ProxyBody, UpstreamOutcome, body};
+use vulna_core::{BoxError, ProxyBody, UpstreamOutcome, body, headers::upgrade_protocol};
 
 use crate::upstream::Upstreams;
 
@@ -80,10 +80,14 @@ impl Forward {
         });
         let client_addr = req.extensions().get::<ClientAddr>().copied();
 
+        let from_h2 = req.version() == Version::HTTP_2;
         *req.uri_mut() = target;
         *req.version_mut() = Version::HTTP_11;
         let headers = req.headers_mut();
         strip_hop_by_hop(headers);
+        if from_h2 {
+            join_cookies(headers);
+        }
         if let Some(protocol) = upgrade {
             headers.insert(CONNECTION, HeaderValue::from_static("upgrade"));
             headers.insert(UPGRADE, protocol);
@@ -171,19 +175,6 @@ async fn tunnel(
     }
 }
 
-/// The `Upgrade` protocol if the request asks for one (`Connection: upgrade`).
-fn upgrade_protocol(headers: &HeaderMap) -> Option<HeaderValue> {
-    let wants_upgrade = headers
-        .get_all(CONNECTION)
-        .iter()
-        .filter_map(|v| v.to_str().ok())
-        .flat_map(|v| v.split(','))
-        .any(|token| token.trim().eq_ignore_ascii_case("upgrade"));
-    wants_upgrade
-        .then(|| headers.get(UPGRADE).cloned())
-        .flatten()
-}
-
 const HOP_BY_HOP: [HeaderName; 8] = [
     CONNECTION,
     HeaderName::from_static("keep-alive"),
@@ -214,18 +205,37 @@ fn strip_hop_by_hop(headers: &mut HeaderMap) {
     headers.remove(UPGRADE);
 }
 
+/// HTTP/2 allows one `cookie` field per pair; HTTP/1.1 needs a single header
+/// (RFC 9113 §8.2.3).
+fn join_cookies(headers: &mut HeaderMap) {
+    if headers.get_all(header::COOKIE).iter().nth(1).is_none() {
+        return;
+    }
+    let joined = headers
+        .get_all(header::COOKIE)
+        .iter()
+        .map(HeaderValue::as_bytes)
+        .collect::<Vec<_>>()
+        .join(&b"; "[..]);
+    if let Ok(value) = HeaderValue::from_bytes(&joined) {
+        headers.insert(header::COOKIE, value);
+    }
+}
+
 fn set_forwarded(headers: &mut HeaderMap, client: Option<ClientAddr>, host: Option<HeaderValue>) {
     static X_FORWARDED_FOR: HeaderName = HeaderName::from_static("x-forwarded-for");
     static X_FORWARDED_HOST: HeaderName = HeaderName::from_static("x-forwarded-host");
     static X_FORWARDED_PROTO: HeaderName = HeaderName::from_static("x-forwarded-proto");
 
     if let Some(ClientAddr(addr)) = client {
-        let ip = addr.ip().to_string();
-        let value = match headers.get(&X_FORWARDED_FOR).and_then(|v| v.to_str().ok()) {
-            Some(existing) => format!("{existing}, {ip}"),
-            None => ip,
-        };
-        if let Ok(value) = HeaderValue::from_str(&value) {
+        let mut chain: Vec<String> = headers
+            .get_all(&X_FORWARDED_FOR)
+            .iter()
+            .filter_map(|v| v.to_str().ok())
+            .map(str::to_owned)
+            .collect();
+        chain.push(addr.ip().to_string());
+        if let Ok(value) = HeaderValue::from_str(&chain.join(", ")) {
             headers.insert(&X_FORWARDED_FOR, value);
         }
     }
@@ -288,24 +298,26 @@ mod tests {
     }
 
     #[test]
-    fn detects_upgrade_requests() {
+    fn joins_h2_cookie_fields() {
         let mut h = HeaderMap::new();
-        h.insert(UPGRADE, HeaderValue::from_static("websocket"));
-        assert_eq!(upgrade_protocol(&h), None);
-        h.insert(CONNECTION, HeaderValue::from_static("keep-alive, Upgrade"));
-        assert_eq!(upgrade_protocol(&h).unwrap(), "websocket");
+        h.append(header::COOKIE, HeaderValue::from_static("a=1"));
+        h.append(header::COOKIE, HeaderValue::from_static("b=2"));
+        join_cookies(&mut h);
+        assert_eq!(h.get_all(header::COOKIE).iter().count(), 1);
+        assert_eq!(h[header::COOKIE], "a=1; b=2");
     }
 
     #[test]
     fn appends_to_x_forwarded_for() {
         let mut h = HeaderMap::new();
-        h.insert("x-forwarded-for", HeaderValue::from_static("10.0.0.1"));
+        h.append("x-forwarded-for", HeaderValue::from_static("10.0.0.1"));
+        h.append("x-forwarded-for", HeaderValue::from_static("10.0.0.2"));
         set_forwarded(
             &mut h,
             Some(ClientAddr("127.0.0.1:5000".parse().unwrap())),
             Some(HeaderValue::from_static("localhost:8080")),
         );
-        assert_eq!(h["x-forwarded-for"], "10.0.0.1, 127.0.0.1");
+        assert_eq!(h["x-forwarded-for"], "10.0.0.1, 10.0.0.2, 127.0.0.1");
         assert_eq!(h["x-forwarded-host"], "localhost:8080");
         assert_eq!(h["x-forwarded-proto"], "http");
     }

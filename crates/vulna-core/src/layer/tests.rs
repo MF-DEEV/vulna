@@ -33,6 +33,12 @@ fn rule(id: &str, module: Module) -> RuleConfig {
 async fn upstream(_: Request<()>) -> Result<Response<ProxyBody>, Infallible> {
     tokio::time::sleep(Duration::from_millis(5)).await;
     let mut res = Response::new(body::full(r#"{"ok":true}"#));
+    res.headers_mut().insert(
+        "access-control-allow-origin",
+        http::HeaderValue::from_static("http://localhost:5173"),
+    );
+    res.headers_mut()
+        .insert("x-upstream-only", http::HeaderValue::from_static("1"));
     res.extensions_mut().insert(UpstreamOutcome {
         upstream: Some("api".into()),
         status: Some(200),
@@ -126,7 +132,7 @@ async fn error_replaces_status_and_keeps_the_original() {
     assert_eq!(body, "down for maintenance");
 
     let events = events.lock().unwrap();
-    assert_eq!(events[0].status, 503);
+    assert_eq!(events[0].status, Some(503));
     assert_eq!(events[0].upstream_status, Some(200));
     assert_eq!(events[0].applied[0].rule_id, "boom");
 }
@@ -171,4 +177,60 @@ async fn event_ids_increase() {
     }
     let ids: Vec<u64> = events.lock().unwrap().iter().map(|e| e.id).collect();
     assert_eq!(ids, [1, 2, 3]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn injected_errors_keep_cors_headers_only() {
+    let (engine, events) = setup(vec![rule(
+        "boom",
+        Module::Error {
+            status: 500,
+            body: None,
+        },
+    )]);
+    let svc = pipeline(engine, Arc::new(move |e| events.lock().unwrap().push(e)))
+        .service(service_fn(upstream));
+    let res = svc
+        .oneshot(Request::get("/api/x").body(()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(
+        res.headers()["access-control-allow-origin"],
+        "http://localhost:5173"
+    );
+    assert!(!res.headers().contains_key("x-upstream-only"));
+    assert_eq!(res.headers()["content-type"], "application/json");
+}
+
+#[tokio::test(start_paused = true)]
+async fn dropped_requests_are_still_recorded() {
+    let (engine, events) = setup(vec![rule(
+        "slow",
+        Module::Latency {
+            delay_ms: 10_000,
+            jitter_ms: 0,
+        },
+    )]);
+    let sink_events = Arc::clone(&events);
+    let svc = pipeline(
+        engine,
+        Arc::new(move |e| sink_events.lock().unwrap().push(e)),
+    )
+    .service(service_fn(upstream));
+    let call = svc.oneshot(Request::get("/api/feed").body(()).unwrap());
+    // The client gives up after one second, long before the 10 s delay ends.
+    assert!(
+        tokio::time::timeout(Duration::from_secs(1), call)
+            .await
+            .is_err()
+    );
+
+    let events = events.lock().unwrap();
+    assert_eq!(events.len(), 1);
+    let e = &events[0];
+    assert_eq!(e.status, None);
+    assert_eq!(e.applied[0].rule_id, "slow");
+    assert!(e.error.as_deref().unwrap().contains("client closed"));
+    assert!((1000.0..1100.0).contains(&e.total_ms), "{}", e.total_ms);
 }

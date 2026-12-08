@@ -26,17 +26,17 @@ pub(crate) struct Cli {
     #[arg(short, long, value_name = "PATH", env = "VULNA_CONFIG")]
     pub(crate) config: Option<PathBuf>,
 
-    /// Proxy port [default: 8080].
+    /// Proxy port [default: 8080, or the port in vulna.toml].
     #[arg(short, long, value_name = "PORT", env = "VULNA_PORT")]
     pub(crate) port: Option<u16>,
 
-    /// Address the proxy binds to [default: 127.0.0.1]. Use 0.0.0.0 to reach it
-    /// from another device on the network.
+    /// Address the proxy binds to [default: 127.0.0.1, or the address in vulna.toml].
+    /// Use 0.0.0.0 to reach it from another device on the network.
     #[arg(long, value_name = "IP", env = "VULNA_HOST")]
     pub(crate) host: Option<IpAddr>,
 
     /// Seed for rule probabilities, for reproducible runs.
-    #[arg(long, value_name = "N")]
+    #[arg(long, value_name = "N", env = "VULNA_SEED")]
     pub(crate) seed: Option<u64>,
 
     /// Start armed, so rules apply right away.
@@ -74,14 +74,27 @@ impl Cli {
 
     fn apply(&self, config: &mut Config) {
         if let Some(target) = &self.target {
-            match config.upstreams.iter_mut().find(|u| u.prefix.trim() == "/") {
-                Some(root) => root.url.clone_from(target),
-                None => config.upstreams.push(UpstreamConfig {
-                    name: "target".to_owned(),
+            let is_root = |u: &UpstreamConfig| u.prefix.trim().trim_end_matches('/').is_empty();
+            if let Some(root) = config.upstreams.iter_mut().find(|u| is_root(u)) {
+                root.url.clone_from(target);
+            } else {
+                // n names are taken at most, so one of the first n + 1 candidates is free.
+                let name = (1..=config.upstreams.len() + 1)
+                    .map(|n| {
+                        if n == 1 {
+                            "target".to_owned()
+                        } else {
+                            format!("target-{n}")
+                        }
+                    })
+                    .find(|name| config.upstreams.iter().all(|u| &u.name != name))
+                    .expect("a free name exists among n + 1 candidates");
+                config.upstreams.push(UpstreamConfig {
+                    name,
                     url: target.clone(),
                     prefix: "/".to_owned(),
                     strip_prefix: false,
-                }),
+                });
             }
         }
         if let Some(host) = self.host {
@@ -133,6 +146,24 @@ mod tests {
         assert_eq!(config.proxy.listen, "127.0.0.1:9000".parse().unwrap());
         assert!(config.armed);
         assert_eq!(config.seed, Some(7));
+    }
+
+    #[test]
+    fn target_recognises_any_spelling_of_the_root_prefix() {
+        let mut config = Config::from_toml(
+            "[[upstream]]\nname = \"api\"\nurl = \"http://old\"\nprefix = \"//\"\n[[upstream]]\nname = \"target\"\nurl = \"http://t\"\nprefix = \"/t\"\n",
+        )
+        .unwrap();
+        parse(&["-t", "http://new"]).apply(&mut config);
+        assert_eq!(config.upstreams.len(), 2);
+        assert_eq!(config.upstreams[0].url, "http://new");
+
+        let mut config = Config::from_toml(
+            "[[upstream]]\nname = \"target\"\nurl = \"http://t\"\nprefix = \"/t\"\n",
+        )
+        .unwrap();
+        parse(&["-t", "http://new"]).apply(&mut config);
+        assert_eq!(config.upstreams[1].name, "target-2");
     }
 
     #[test]

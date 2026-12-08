@@ -1,6 +1,6 @@
 # Vulna
 
-Vulna is a local reverse proxy with a web panel. You put it between your app and its API, then break the traffic on purpose: add latency, return 500s, drop connections, mangle JSON, go offline. The panel shows each request as it passes, so you can see how the app copes.
+Vulna is a local reverse proxy for breaking your app's API traffic on purpose. You put it between your app and its API, add latency or return 500s, and watch how the app copes. Dropped connections, mangled JSON, offline mode and a web panel are planned; see the roadmap in [docs/PLAN.md](docs/PLAN.md).
 
 ```
 vulna --target https://api.example.com
@@ -9,7 +9,11 @@ vulna --target https://api.example.com
 Point your app's API URL at the proxy (`http://localhost:8080` by default) and every request shows up in the terminal. Rules live in `vulna.toml` next to your app, so the whole team breaks things the same way:
 
 ```toml
-seed = 42  # optional, makes probabilities reproducible
+seed = 42                 # optional, makes probabilities reproducible
+armed = false             # same as --arm when true
+
+[proxy]
+listen = "127.0.0.1:8080" # the default
 
 [[upstream]]
 name = "api"
@@ -35,10 +39,12 @@ module = "error"
 path = "/api/orders/**"
 probability = 30          # percent, default 100
 status = 500              # any 4xx or 5xx
+body = '{"error":"boom"}'   # optional, defaults to a small JSON error
 header = { name = "x-beta", value = "1" }  # optional
+enabled = true            # the default
 ```
 
-Vulna starts in SAFE mode and passes traffic through untouched. Start it with `--arm` to apply the rules. Each rule rolls its own probability, and at most one rule per module fires on a request, so a request can be both slow and failing. The injected error still goes to the upstream first, so the log shows what the upstream answered next to what your app got.
+Vulna starts in SAFE mode and passes traffic through untouched. Start it with `--arm` (or set `armed = true`) to apply the rules. Each rule rolls its own probability, and at most one rule per module fires on a request, so a request can be both slow and failing. The injected error still goes to the upstream first, so the log shows what the upstream answered next to what your app got. CORS headers from the upstream are kept on injected errors, and rules without a `method` leave CORS preflights alone, so a browser app sees the real status instead of a network error. Unknown or misspelled keys in `vulna.toml` are an error.
 
 WebSockets and server-sent events are passed through. Run `vulna --help` for the rest of the flags.
 
