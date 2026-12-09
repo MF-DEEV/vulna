@@ -343,7 +343,7 @@ fn clock(started_at_ms: u64, tz: &TimeZone) -> String {
 fn format_bytes(bytes: u64) -> String {
     if bytes < 1024 {
         format!("{bytes} B")
-    } else if bytes < 1024 * 1024 && bytes % 1024 == 0 {
+    } else if bytes < 1024 * 1024 && bytes.is_multiple_of(1024) {
         format!("{} KiB", bytes / 1024)
     } else if bytes < 1024 * 1024 {
         format!("{:.1} KiB", bytes as f64 / 1024.0)

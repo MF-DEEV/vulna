@@ -1534,10 +1534,10 @@ mod tests {
         fn matching_never_panics(glob in "[/a-z*?{},\\[\\]!.-]{0,24}", path in "\\PC{0,64}") {
             let mut cfg = rule("**");
             cfg.path = glob;
-            if let Ok(r) = Rule::compile(&cfg) {
-                if let Ok(req) = Request::get(format!("/{}", path.trim_start_matches('/'))).body(()) {
-                    let _ = r.matches(&req);
-                }
+            if let Ok(r) = Rule::compile(&cfg)
+                && let Ok(req) = Request::get(format!("/{}", path.trim_start_matches('/'))).body(())
+            {
+                let _ = r.matches(&req);
             }
         }
     }
