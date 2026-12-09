@@ -20,6 +20,8 @@ export function MiniSphere(props: {
   on: boolean;
   live: boolean;
   fires: FireSource;
+  /** Bigger points, for a sphere drawn larger than a card's. */
+  pointScale?: number;
 }) {
   let canvas!: HTMLCanvasElement;
   const [handle, setHandle] = createSignal<MiniHandle | null>(null);
@@ -31,7 +33,13 @@ export function MiniSphere(props: {
   const name = untrack(() => props.rule);
   for (let i = 0; i < name.length; i++) hash = (hash * 31 + name.charCodeAt(i)) % 997;
   const seed = hash / 997;
-  const params = () => ({ kind: props.kind, on: props.on, live: props.live, seed });
+  const params = () => ({
+    kind: props.kind,
+    on: props.on,
+    live: props.live,
+    seed,
+    pointScale: props.pointScale ?? 1,
+  });
 
   const drawStill = () => {
     drawStaticSphere(canvas, {

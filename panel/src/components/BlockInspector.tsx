@@ -21,8 +21,10 @@ import {
   TRACKS,
 } from "../lib/timeline";
 import { Choice } from "./Choice";
+import { TRACK_ICON } from "./CueList";
 import { ModuleBody, ModulePatch, type ControlsProps } from "./ModuleControls";
 import { TimeField } from "./TimeField";
+import { StatusChip } from "./ui/StatusChip";
 
 const KINDS: readonly ModuleKind[] = [
   "latency",
@@ -156,7 +158,13 @@ export function BlockInspector(props: {
   return (
     <Show when={block()}>
       {(b) => (
-        <section class="insp" aria-labelledby="insp-title">
+        <section class="insp frame" aria-labelledby="insp-title">
+          <StatusChip
+            class="insp-chip"
+            tone="pick"
+            label={`${(TRACKS.find((t) => t.track === b().track)?.label ?? b().track).toUpperCase()} TRACK`}
+            icon={TRACK_ICON[b().track]}
+          />
           <header class="insp-h">
             <h2 id="insp-title" class="disp" tabIndex={-1}>
               Block {n()}

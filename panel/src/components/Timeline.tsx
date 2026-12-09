@@ -1,4 +1,6 @@
-import { createSignal, For, Index, onCleanup, onMount, Show } from "solid-js";
+import { IconPlus } from "@tabler/icons-solidjs";
+import { createMemo, createSignal, For, Index, onCleanup, onMount, Show } from "solid-js";
+import { Dynamic } from "solid-js/web";
 import type { ScenarioConfig } from "../bindings/ScenarioConfig";
 import type { Track } from "../bindings/Track";
 import {
@@ -13,6 +15,7 @@ import {
   TRACKS,
   viewSpan,
 } from "../lib/timeline";
+import { TRACK_ICON } from "./CueList";
 
 /** Keyboard steps: arrows move by a second, Alt+arrows by a tenth. */
 const STEP_MS = 1000;
@@ -43,6 +46,8 @@ export interface TimelineProps {
   playhead: number;
   /** Whether this scenario is the one loaded in the player. */
   loaded: boolean;
+  /** Whether the player is moving through it right now. */
+  playing: boolean;
   /** Blocks under the playhead while loaded. */
   active: readonly number[];
   selected: number | null;
@@ -70,7 +75,7 @@ export function Timeline(props: TimelineProps) {
 
   const shown = () => preview() ?? props.scenario;
   // The span stays put during a drag, so the block under the pointer doesn't slide.
-  const span = () => drag()?.span ?? viewSpan(shown());
+  const span = createMemo(() => drag()?.span ?? viewSpan(shown()));
   const length = () => scenarioLength(shown());
   const pct = (ms: number) => `${String((ms / span()) * 100)}%`;
   const tickList = () => ticks(span(), laneWidth() < 420 ? 4 : 8);
@@ -216,6 +221,8 @@ export function Timeline(props: TimelineProps) {
     props.announce(`Block ${String(index + 1)}: ${where(next, index)}.`);
   };
 
+  /** The ruler's value: whole seconds while playing. */
+  const heard = () => (props.playing ? Math.floor(props.playhead / 1000) * 1000 : props.playhead);
   const seekTo = (ms: number) => {
     const max = Math.max(length() - 1, 0);
     props.onSeek(Math.round(Math.min(Math.max(ms, 0), max)));
@@ -224,8 +231,8 @@ export function Timeline(props: TimelineProps) {
 
   return (
     <div
-      class="tl"
-      classList={{ dragging: drag()?.moved === true, ro: props.readOnly }}
+      class="tl frame"
+      classList={{ dragging: drag()?.moved === true, ro: props.readOnly, playing: props.playing }}
       style={{ "--tracks": String(TRACKS.length) }}
     >
       <div class="tl-corner lbl" aria-hidden="true">
@@ -239,8 +246,8 @@ export function Timeline(props: TimelineProps) {
         aria-label={props.loaded ? "Playhead" : "Start position"}
         aria-valuemin={0}
         aria-valuemax={length()}
-        aria-valuenow={Math.round(props.playhead)}
-        aria-valuetext={`${formatClock(props.playhead)} of ${formatClock(length())}`}
+        aria-valuenow={Math.round(heard())}
+        aria-valuetext={`${formatClock(heard())} of ${formatClock(length())}`}
         aria-disabled={length() === 0 ? "true" : undefined}
         onPointerDown={(ev) => {
           if (ev.button !== 0 || length() === 0 || !ruler) return;
@@ -283,15 +290,25 @@ export function Timeline(props: TimelineProps) {
         </Show>
         <span
           class="tl-head"
-          classList={{ cue: !props.loaded }}
+          classList={{ cue: !props.loaded, flip: props.playhead / span() > 0.85 }}
           style={{ left: pct(props.playhead) }}
           aria-hidden="true"
-        />
+        >
+          <span class="tl-tag mono">{formatClock(props.playhead)}</span>
+        </span>
       </div>
       <For each={TRACKS}>
         {(t, row) => (
           <div class="tl-track" style={{ "grid-row": String(row() + 2) }}>
-            <span class="lbl">{t.label}</span>
+            <span class="tl-track-l">
+              <Dynamic
+                component={TRACK_ICON[t.track]}
+                size={16}
+                strokeWidth={1.5}
+                aria-hidden="true"
+              />
+              <span class="lbl">{t.label}</span>
+            </span>
             <button
               type="button"
               class="tl-add"
@@ -302,7 +319,7 @@ export function Timeline(props: TimelineProps) {
                 props.onAdd(t.track, props.playhead);
               }}
             >
-              +
+              <IconPlus size={16} strokeWidth={1.6} aria-hidden="true" />
             </button>
           </div>
         )}

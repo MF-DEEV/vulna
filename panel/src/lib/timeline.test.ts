@@ -8,6 +8,8 @@ import {
   activeLabel,
   addBlock,
   copyId,
+  cueAt,
+  cueList,
   describeBlock,
   endOf,
   formatClock,
@@ -206,5 +208,43 @@ describe("timeline", () => {
     expect(copyId("preset:bad-deploy", [])).toBe("bad-deploy");
     expect(copyId("preset:bad-deploy", ["bad-deploy"])).toBe("bad-deploy-2");
     expect(copyId("mine", ["mine"])).toBe("mine-2");
+  });
+});
+
+describe("cueList", () => {
+  test("lists starts and ends in time order, an end before a start at the same time", () => {
+    const s = scenario(
+      block("api", 5000, 5000),
+      block("network", 0, 5000),
+      block("data", 5000, 1000),
+    );
+    expect(cueList(s)).toEqual([
+      { at: 0, index: 1, edge: "start" },
+      { at: 5000, index: 1, edge: "end" },
+      { at: 5000, index: 0, edge: "start" },
+      { at: 5000, index: 2, edge: "start" },
+      { at: 6000, index: 2, edge: "end" },
+      { at: 10000, index: 0, edge: "end" },
+    ]);
+  });
+
+  test("an empty scenario has no cues", () => {
+    expect(cueList(scenario())).toEqual([]);
+  });
+});
+
+describe("cueAt", () => {
+  const cues = cueList(scenario(block("network", 1000, 2000), block("api", 2000, 3000)));
+
+  test("finds the last cue at or before a moment", () => {
+    expect(cueAt(cues, 0)).toBe(-1);
+    expect(cueAt(cues, 1000)).toBe(0);
+    expect(cueAt(cues, 2500)).toBe(1);
+    expect(cueAt(cues, 3000)).toBe(2);
+    expect(cueAt(cues, 99_000)).toBe(3);
+  });
+
+  test("an empty list has nothing", () => {
+    expect(cueAt([], 500)).toBe(-1);
   });
 });

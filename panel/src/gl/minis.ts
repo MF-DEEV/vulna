@@ -26,6 +26,8 @@ export interface MiniParams {
   /** Vulna is armed and connected, so the rule can fire. */
   live: boolean;
   seed: number;
+  /** Bigger points, for a sphere drawn larger than a card's. */
+  pointScale?: number;
 }
 
 export interface MiniHandle {
@@ -354,7 +356,7 @@ function draw(s: Shared, mini: Mini, now: number, dt: number): void {
   u.uFireDir.value = lastFire?.dir ?? [0, 1, 0];
   u.uRate.value = Math.min(1, mini.fires.length / 30);
   u.uOn.value = on ? 1 : 0;
-  u.uScale.value = renderer.dpr;
+  u.uScale.value = renderer.dpr * (p.pointScale ?? 1);
   u.uColor.value = !on
     ? colors.safe
     : p.kind === "mutate"
