@@ -49,8 +49,13 @@ async fn bind(addr: SocketAddr, what: &str) -> anyhow::Result<(TcpListener, Sock
 
 impl Session {
     /// Loads the config, binds every listener, prints the banner and starts
-    /// serving. `save` is where rule and scenario edits go.
-    pub(crate) async fn start(options: &Options, save: Option<PathBuf>) -> anyhow::Result<Self> {
+    /// serving. `save` is where rule and scenario edits go. A run keeps
+    /// stdout for its command.
+    pub(crate) async fn start(
+        options: &Options,
+        save: Option<PathBuf>,
+        run: bool,
+    ) -> anyhow::Result<Self> {
         let config = options.resolve_config()?;
         let upstreams = Upstreams::new(&config.upstreams).map_err(|e| match e {
             vulna_proxy::UpstreamError::Empty => anyhow::anyhow!(
@@ -92,18 +97,21 @@ impl Session {
             shutdown.clone(),
         );
 
-        log::banner(&log::Banner {
-            proxy: &proxy_addr,
-            panel: &panel_addr,
-            panel_ui: panel::available(),
-            upstreams: proxy.upstreams(),
-            frontend: frontend.as_ref().map(|(f, _, addr)| (f, addr)),
-            device: &device.status(),
-            engine: &engine,
-            scenarios: config.scenarios.len(),
-            config: options.config_source(),
-            save: save.as_deref(),
-        });
+        log::banner(
+            &log::Banner {
+                proxy: &proxy_addr,
+                panel: &panel_addr,
+                panel_ui: panel::available(),
+                upstreams: proxy.upstreams(),
+                frontend: frontend.as_ref().map(|(f, _, addr)| (f, addr)),
+                device: &device.status(),
+                engine: &engine,
+                scenarios: config.scenarios.len(),
+                config: options.config_source(),
+                save: save.as_deref(),
+            },
+            run,
+        );
 
         let mut sinks: Vec<Arc<dyn EventSink>> = vec![state.event_sink()];
         if !options.quiet {
@@ -280,25 +288,29 @@ async fn drained(task: JoinHandle<anyhow::Result<()>>, what: &str) -> anyhow::Re
 pub(crate) enum Signal {
     Interrupt,
     Terminate,
+    Hangup,
 }
 
 impl Signal {
     /// The signal's number, for `128 + n` exit codes.
     pub(crate) fn number(self) -> u8 {
         match self {
+            Self::Hangup => 1,
             Self::Interrupt => 2,
             Self::Terminate => 15,
         }
     }
 }
 
-/// Ctrl-C and, on Unix, SIGTERM, listened for from creation on, so none is
-/// missed between two waits.
+/// Ctrl-C and, on Unix, SIGTERM and SIGHUP (the terminal went away),
+/// listened for from creation on, so none is missed between two waits.
 pub(crate) struct Signals {
     #[cfg(unix)]
     interrupt: tokio::signal::unix::Signal,
     #[cfg(unix)]
     terminate: tokio::signal::unix::Signal,
+    #[cfg(unix)]
+    hangup: tokio::signal::unix::Signal,
 }
 
 impl std::fmt::Debug for Signals {
@@ -317,6 +329,7 @@ impl Signals {
                     .context("failed to listen for Ctrl-C")?,
                 terminate: signal(SignalKind::terminate())
                     .context("failed to listen for SIGTERM")?,
+                hangup: signal(SignalKind::hangup()).context("failed to listen for SIGHUP")?,
             })
         }
         #[cfg(not(unix))]
@@ -330,6 +343,7 @@ impl Signals {
             tokio::select! {
                 Some(()) = self.interrupt.recv() => Signal::Interrupt,
                 Some(()) = self.terminate.recv() => Signal::Terminate,
+                Some(()) = self.hangup.recv() => Signal::Hangup,
                 else => std::future::pending().await,
             }
         }

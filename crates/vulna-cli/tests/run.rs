@@ -81,12 +81,17 @@ fn vulna(dir: &Path, args: &[&str]) -> Command {
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::piped());
+    strip_vulna_env(&mut command);
+    command
+}
+
+/// Keeps the developer's own `VULNA_*` settings out of the tests.
+fn strip_vulna_env(command: &mut Command) {
     for (key, _) in std::env::vars_os() {
         if key.to_string_lossy().starts_with("VULNA_") {
             command.env_remove(key);
         }
     }
-    command
 }
 
 /// Waits for `child` to exit, killing it after `limit`.
@@ -472,6 +477,193 @@ fn ctrl_c_reaches_background_jobs_too() {
 }
 
 #[test]
+fn a_signal_while_leftovers_go_still_counts() {
+    let dir = temp_dir("reap-signal");
+    let up = upstream();
+    // The command exits at once and leaves a job that ignores SIGTERM, so
+    // Vulna waits out the grace for it; Ctrl-C then ends the wait.
+    let script = "(trap '' TERM; exec sleep 300) & echo $! > sleeper.pid; exit 0";
+    let mut child = vulna(
+        &dir.0,
+        &[
+            "-t",
+            &up,
+            "--duration",
+            "60s",
+            "--grace",
+            "30s",
+            "-r",
+            "r.json",
+            "--",
+            "sh",
+            "-c",
+            script,
+        ],
+    )
+    .spawn()
+    .unwrap();
+    let pid_file = dir.0.join("sleeper.pid");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let sleeper = loop {
+        if let Ok(pid) = std::fs::read_to_string(&pid_file)
+            && !pid.trim().is_empty()
+        {
+            break pid.trim().to_owned();
+        }
+        assert!(Instant::now() < deadline, "the command never started");
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    std::thread::sleep(Duration::from_millis(500));
+    Command::new("kill")
+        .args(["-INT", &child.id().to_string()])
+        .status()
+        .unwrap();
+    let status = wait(&mut child, Duration::from_secs(15));
+    assert_eq!(status.code(), Some(130));
+    assert!(!alive(&sleeper));
+    let report = json(&dir.0.join("r.json"));
+    assert_eq!(report["run"]["ended_by"], "signal");
+    assert_eq!(report["run"]["command"]["code"], 0);
+}
+
+#[test]
+fn a_duration_outlasts_the_scenario() {
+    let dir = temp_dir("outlast");
+    let up = upstream();
+    std::fs::write(
+        dir.0.join("vulna.toml"),
+        "[[scenario]]\nid = \"short\"\n[[scenario.block]]\ntrack = \"api\"\nstart_ms = 0\nduration_ms = 100\nmodule = \"error\"\nstatus = 500\n",
+    )
+    .unwrap();
+    let started = Instant::now();
+    let (code, stderr) = run(
+        &dir.0,
+        &[
+            "-t",
+            &up,
+            "-s",
+            "short",
+            "--duration",
+            "1500ms",
+            "-r",
+            "r.json",
+        ],
+    );
+    assert_eq!(code, 0, "{stderr}");
+    assert!(started.elapsed() >= Duration::from_millis(1500));
+    assert_eq!(json(&dir.0.join("r.json"))["run"]["ended_by"], "duration");
+}
+
+#[test]
+fn stdout_belongs_to_the_command() {
+    let dir = temp_dir("stdout");
+    let up = upstream();
+    let output = vulna(
+        &dir.0,
+        &[
+            "-t",
+            &up,
+            "--duration",
+            "60s",
+            "--",
+            "echo",
+            "{\"ok\":true}",
+        ],
+    )
+    .stdout(Stdio::piped())
+    .output()
+    .unwrap();
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "{\"ok\":true}\n");
+    assert!(String::from_utf8_lossy(&output.stderr).contains("vulna 0.1.0"));
+}
+
+#[test]
+fn a_hangup_stops_the_run_like_sigterm() {
+    let dir = temp_dir("sighup");
+    let up = upstream();
+    let mut child = vulna(
+        &dir.0,
+        &[
+            "-t",
+            &up,
+            "--duration",
+            "60s",
+            "-r",
+            "r.json",
+            "--",
+            "sh",
+            "-c",
+            "touch started; exec sleep 300",
+        ],
+    )
+    .spawn()
+    .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !dir.0.join("started").exists() {
+        assert!(Instant::now() < deadline, "the command never started");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    Command::new("kill")
+        .args(["-HUP", &child.id().to_string()])
+        .status()
+        .unwrap();
+    let status = wait(&mut child, Duration::from_secs(15));
+    assert_eq!(status.code(), Some(129));
+    assert_eq!(json(&dir.0.join("r.json"))["run"]["command"]["signal"], 1);
+}
+
+#[test]
+fn a_scenario_stopped_through_the_api_is_not_its_end() {
+    let dir = temp_dir("api-stop");
+    let up = upstream();
+    let mut child = vulna(
+        &dir.0,
+        &[
+            "-t",
+            &up,
+            "-s",
+            "preset:subway-tunnel",
+            "--ready-file",
+            "ready.json",
+            "-r",
+            "r.json",
+        ],
+    )
+    .spawn()
+    .unwrap();
+    let ready = dir.0.join("ready.json");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let info = loop {
+        if let Ok(text) = std::fs::read_to_string(&ready)
+            && let Ok(info) = serde_json::from_str::<Value>(&text)
+        {
+            break info;
+        }
+        assert!(Instant::now() < deadline, "no ready file");
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let addr = info["panel_url"]
+        .as_str()
+        .unwrap()
+        .strip_prefix("http://")
+        .unwrap()
+        .to_owned();
+    let mut stream = TcpStream::connect(&addr).unwrap();
+    write!(
+        stream,
+        "POST /api/playback/stop HTTP/1.1\r\nhost: {addr}\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
+    )
+    .unwrap();
+    let mut response = String::new();
+    stream.read_to_string(&mut response).unwrap();
+    assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+    let status = wait(&mut child, Duration::from_secs(15));
+    assert_eq!(status.code(), Some(0));
+    assert_eq!(json(&dir.0.join("r.json"))["run"]["ended_by"], "stopped");
+}
+
+#[test]
 fn leftovers_of_a_finished_command_are_stopped() {
     let dir = temp_dir("leftovers");
     let up = upstream();
@@ -537,19 +729,29 @@ fn failures_get_their_own_codes() {
             "-s",
             "preset:bad-data",
             "-r",
+            "ok.json",
+            "-r",
             "r.json/inside.json",
             "--",
             "true",
         ],
     );
     assert_eq!(code, 70, "a report that can't be written: {stderr}");
+    let written = json(&dir.0.join("ok.json"));
+    assert_eq!(
+        written["run"]["exit_code"], 70,
+        "the reports that made it agree"
+    );
+    assert_eq!(written["run"]["ended_by"], "error");
 }
 
 #[test]
 fn without_run_vulna_serves_until_stopped() {
     let dir = temp_dir("serve");
     let up = upstream();
-    let mut child = Command::new(env!("CARGO_BIN_EXE_vulna"))
+    let mut command = Command::new(env!("CARGO_BIN_EXE_vulna"));
+    strip_vulna_env(&mut command);
+    let mut child = command
         .current_dir(&dir.0)
         .args(["-q", "-p", "0", "--panel-port", "0", "-t", &up])
         .stdin(Stdio::null())

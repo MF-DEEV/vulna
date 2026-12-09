@@ -2,16 +2,24 @@
 
 use std::fmt::Write as _;
 
-use super::{SessionReport, markdown};
+use super::{RunEnd, RunSummary, SessionReport, markdown};
 
-/// Renders `report` as a `JUnit` test suite: a test case per `--expect`
-/// check, or a single passing `session` case without checks. The totals go
-/// in as properties and the Markdown report as the suite's output.
+/// A test case: its class, its name, and why it failed.
+type Case = (&'static str, String, Option<String>);
+
+/// Renders `report` as a `JUnit` test suite. A `vulna run` report has a
+/// `run` case that fails when the run ended badly, other than by a failed
+/// check, and a case per `--expect` check; a report without either has a
+/// single passing `session` case. The totals go in as properties and the
+/// Markdown report as the suite's output.
 #[must_use]
 pub fn junit(report: &SessionReport) -> String {
-    let checks = report.run.as_ref().map_or(&[][..], |r| &r.checks[..]);
-    let failures = checks.iter().filter(|c| !c.passed).count();
-    let tests = checks.len().max(1);
+    let cases = cases(report);
+    let failures = cases
+        .iter()
+        .filter(|(_, _, failure)| failure.is_some())
+        .count();
+    let tests = cases.len();
     #[allow(clippy::cast_precision_loss, reason = "exact up to 2^53 ms")]
     let seconds = report.ended_at_ms.saturating_sub(report.started_at_ms) as f64 / 1000.0;
     let name = match report.run.as_ref().and_then(|r| r.scenario.as_deref()) {
@@ -32,13 +40,14 @@ pub fn junit(report: &SessionReport) -> String {
     );
     out.push_str("    <properties>\n");
     let t = &report.totals;
-    let properties: [(&str, String); 9] = [
+    let properties: [(&str, String); 10] = [
         ("requests", t.requests.to_string()),
         ("disturbed", t.disturbed.to_string()),
         ("failed", t.failed.to_string()),
         ("no_response", t.no_response.to_string()),
         ("bodies_cut", t.bodies_cut.to_string()),
         ("mutated", t.mutated.to_string()),
+        ("connections_reset", t.connections_reset.to_string()),
         ("p95_ms", t.latency.p95_ms.to_string()),
         (
             "seed",
@@ -54,24 +63,21 @@ pub fn junit(report: &SessionReport) -> String {
         );
     }
     out.push_str("    </properties>\n");
-    if checks.is_empty() {
-        out.push_str("    <testcase classname=\"vulna\" name=\"session\" time=\"0\"/>\n");
-    }
-    for check in checks {
+    for (class, name, failure) in &cases {
         let _ = write!(
             out,
-            "    <testcase classname=\"vulna.expect\" name=\"{}\" time=\"0\"",
-            escape(&check.expect)
+            "    <testcase classname=\"{class}\" name=\"{}\" time=\"0\"",
+            escape(name)
         );
-        if check.passed {
-            out.push_str("/>\n");
-        } else {
-            let _ = writeln!(
-                out,
-                ">\n      <failure message=\"expected {}, got {}\" type=\"expect\"/>\n    </testcase>",
-                escape(&check.expect),
-                check.actual
-            );
+        match failure {
+            None => out.push_str("/>\n"),
+            Some(message) => {
+                let _ = writeln!(
+                    out,
+                    ">\n      <failure message=\"{}\"/>\n    </testcase>",
+                    escape(message)
+                );
+            }
         }
     }
     let _ = writeln!(
@@ -81,6 +87,41 @@ pub fn junit(report: &SessionReport) -> String {
     );
     out.push_str("  </testsuite>\n</testsuites>\n");
     out
+}
+
+fn cases(report: &SessionReport) -> Vec<Case> {
+    let Some(run) = &report.run else {
+        return vec![("vulna", "session".to_owned(), None)];
+    };
+    let mut cases = vec![("vulna", "run".to_owned(), run_failure(run))];
+    cases.extend(run.checks.iter().map(|check| {
+        let failure =
+            (!check.passed).then(|| format!("expected {}, got {}", check.expect, check.actual));
+        ("vulna.expect", check.expect.clone(), failure)
+    }));
+    cases
+}
+
+/// Why the run went wrong, unless all that failed was a check, which has a
+/// case of its own.
+fn run_failure(run: &RunSummary) -> Option<String> {
+    let checks_only = run.checks.iter().any(|c| !c.passed)
+        && run.ended_by != RunEnd::Error
+        && run.command.is_none_or(|c| c.code == Some(0));
+    if run.exit_code == 0 || checks_only && run.ended_by != RunEnd::Signal {
+        return None;
+    }
+    let why = match (run.ended_by, run.command) {
+        (RunEnd::Signal, _) => "Vulna was stopped by a signal".to_owned(),
+        (RunEnd::Error, _) => "Vulna failed".to_owned(),
+        (_, Some(exit)) => match (exit.code, exit.signal) {
+            (Some(code), _) => format!("the command exited with {code}"),
+            (None, Some(signal)) => format!("the command was killed by signal {signal}"),
+            (None, None) => "the command failed".to_owned(),
+        },
+        _ => "the run failed".to_owned(),
+    };
+    Some(format!("{why}; vulna run exited with {}", run.exit_code))
 }
 
 /// `2026-12-09T10:00:00`, in UTC, as `JUnit`'s `timestamp` wants it.

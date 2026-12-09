@@ -226,6 +226,7 @@ fn headline(report: &SessionReport) -> String {
         let ending = match (run.ended_by, run.command) {
             (RunEnd::Command, Some(exit)) => format!("The command {}.", exited(exit)),
             (RunEnd::Scenario, _) => "The scenario played to its end.".to_owned(),
+            (RunEnd::Stopped, _) => "The scenario was stopped through the control API.".to_owned(),
             (RunEnd::Duration, _) => "The run reached its `--duration`.".to_owned(),
             (RunEnd::Signal, _) => "The run was interrupted.".to_owned(),
             (RunEnd::Error, _) => "Vulna failed during the run.".to_owned(),
@@ -384,6 +385,7 @@ fn text(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for c in s.chars() {
         match c {
+            '&' => out.push_str("&amp;"),
             '\\' | '`' | '*' | '_' | '[' | ']' | '<' | '>' | '|' | '#' | '~' | '!' => {
                 out.push('\\');
                 out.push(c);
@@ -441,5 +443,6 @@ mod tests {
         assert_eq!(code("`a"), "`` `a ``");
         assert_eq!(code("a\nb"), "`a b`");
         assert_eq!(text("<b>|*x*"), "\\<b\\>\\|\\*x\\*");
+        assert_eq!(text("&lt;"), "&amp;lt;");
     }
 }

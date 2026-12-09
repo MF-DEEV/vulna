@@ -33,7 +33,9 @@ pub(crate) struct Banner<'a> {
     pub(crate) save: Option<&'a Path>,
 }
 
-pub(crate) fn banner(b: &Banner<'_>) {
+/// Prints the banner to stdout, or to stderr where stdout belongs to
+/// someone else.
+pub(crate) fn banner(b: &Banner<'_>, to_stderr: bool) {
     let mut out = String::new();
     let _ = writeln!(out, "vulna {}", env!("CARGO_PKG_VERSION"));
     let _ = writeln!(out, "  proxy     http://{}", display_addr(b.proxy));
@@ -118,7 +120,11 @@ pub(crate) fn banner(b: &Banner<'_>) {
     if b.scenarios > 0 {
         let _ = writeln!(out, "  scenarios {} loaded", b.scenarios);
     }
-    print!("{out}");
+    if to_stderr {
+        eprint!("{out}");
+    } else {
+        print!("{out}");
+    }
 }
 
 /// Shows `localhost` for loopback binds, since that is what users type.

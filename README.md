@@ -272,9 +272,9 @@ It starts the proxy and the control API the way `vulna` does, with the same flag
 
 The addresses use `127.0.0.1` (or `[::1]`) rather than `localhost`, so a client that tries IPv6 first can't miss them, and a listener on `0.0.0.0` is given as loopback. `-p 0 --panel-port 0` lets the system pick free ports, for jobs that share a machine.
 
-When the command exits, Vulna stops and exits with the command's code. The scenario plays once whatever its own `loop` says, unless you pass `--loop`. If it ends before the command does, the proxy keeps going with the Rack's rules until the command is done. `--duration 90s` stops the scenario after 90 seconds (`ms`, `s`, `m` and `h` work).
+When the command exits, Vulna stops and exits with the command's code. `--scenario` can be left out when there is a command or a `--duration`; only the Rack's rules apply then, as `vulna.toml` and `--arm` set them. The scenario plays once whatever its own `loop` says, unless you pass `--loop`. If it ends before the command does, the proxy keeps going with the Rack's rules until the command is done. `--duration 90s` stops the scenario after 90 seconds (`ms`, `s`, `m` and `h` work).
 
-Without a command, Vulna plays the scenario to its end and exits. With `--duration` it runs that long, and with `--loop` and no duration it runs until it is stopped. This is for running Vulna in the background while something else sends the traffic. Before you send any, wait for the line Vulna prints on stderr once everything listens and the scenario plays:
+Without a command, Vulna plays the scenario to its end and exits (or when it is stopped through the control API). With `--duration` it runs that long, even past the scenario's end, and with `--loop` and no duration it runs until it is stopped. This is for running Vulna in the background while something else sends the traffic. Before you send any, wait for the line Vulna prints on stderr once everything listens and the scenario plays:
 
 ```
 vulna: ready, playing preset:bad-deploy, proxy http://127.0.0.1:8080, panel http://127.0.0.1:8090
@@ -293,25 +293,25 @@ A run never writes `vulna.toml`. A test that switches a rule on through the cont
 
 ### Stopping a run
 
-Ctrl-C or SIGTERM stops the run. The command runs in a process group of its own, and Vulna passes the signal on to the whole group, so a dev server or a browser the tests started stops too. Once the command exits, whatever it left in the group gets SIGTERM, since a shell's background jobs ignore Ctrl-C. Whatever still runs after `--grace` (10 s by default) gets SIGKILL, and a second Ctrl-C or SIGTERM sends it at once. Then Vulna writes the report and exits. When the command exits on its own and leaves processes behind in its group, they get SIGTERM, and SIGKILL after the grace period. Since the command's group isn't the terminal's, Ctrl-C reaches it only through Vulna, and it can't read from the terminal (the system stops a process that tries).
+Ctrl-C, SIGTERM or SIGHUP (the terminal closing) stops the run. The command runs in a process group of its own, and Vulna passes the signal on to the whole group, so a dev server or a browser the tests started stops too. Once the command exits, whatever it left in the group gets SIGTERM, since a shell's background jobs ignore Ctrl-C. Whatever still runs after `--grace` (10 s by default) gets SIGKILL, and a second Ctrl-C or SIGTERM sends it at once. Then Vulna writes the report and exits. When the command exits on its own and leaves processes behind in its group, they get SIGTERM, and SIGKILL after the grace period. Since the command's group isn't the terminal's, Ctrl-C reaches it only through Vulna, and it can't use the terminal for input: when Vulna's stdin is a terminal, the command's stdin is empty instead, so pass `--yes` to `npx` and the like. Vulna's banner and its own lines go to stderr, so the command's stdout stays its own.
 
 ### Exit codes
 
 | Code | When |
 |---|---|
 | 0 | the command exited with 0, or the run without a command ended, and every `--expect` check passed |
-| 1 to 125 | the command's own code |
+| 1 to 255 | the command's own code (126, 127 and 128 + N below are a shell's codes too) |
 | 2 | the command line is wrong |
 | 69 | the command passed, but an `--expect` check didn't |
 | 70 | Vulna failed: a bad config, a port in use, an unknown scenario, a server that stopped, or a report it couldn't write |
 | 126, 127 | the command couldn't be started, or wasn't found |
-| 128 + N | the command was killed by signal N, or Vulna was stopped by one: 130 for Ctrl-C, 143 for SIGTERM |
+| 128 + N | the command was killed by signal N, or Vulna was stopped by one: 129 for SIGHUP, 130 for Ctrl-C, 143 for SIGTERM |
 
-When more than one applies, the first in this order wins: a signal to Vulna, Vulna's own failure, the command's failure, a failed check. A command can exit with 69 or 70 itself, so the report's `run.ended_by` and `run.command` say which it was.
+When more than one applies, the first in this order wins: a signal to Vulna, Vulna's own failure, the command's failure, a failed check. A command can exit with 2, 69 or 70 itself, so the report's `run.ended_by` and `run.command` say which it was. When Vulna fails before it starts serving (a bad config or a port in use), it writes no report.
 
 ### Checks
 
-`--expect` makes the report itself pass or fail. `--expect 'scenario_fired>=1'` fails a run in which the scenario never touched a request, which usually means the app wasn't talking to the proxy at all, and `--expect 'failed<=20'` puts a ceiling on failures. Quote checks in a shell, where `<` and `>` redirect. The numbers are `requests`, `disturbed`, `failed`, `no_response`, `bodies_cut`, `mutated`, `connections_reset`, `scenario_fired` (requests a scenario block fired on), `p50_ms`, `p95_ms` and `p99_ms`; the comparisons are `>=`, `<=`, `>`, `<`, `==` and `!=`. Each check goes into the report, and a failed one turns a passing command's 0 into 69.
+`--expect` makes the report itself pass or fail. `--expect 'scenario_fired>=1'` fails a run in which the scenario never touched a request, which usually means the app wasn't talking to the proxy at all, and `--expect 'failed<=20'` puts a ceiling on failures. Quote checks in a shell, where `<` and `>` redirect. The numbers are `requests`, `disturbed`, `failed`, `no_response`, `bodies_cut`, `mutated`, `connections_reset`, `scenario_fired` (requests and reset connections a scenario block fired on), `p50_ms`, `p95_ms` and `p99_ms`; the comparisons are `>=`, `<=`, `>`, `<`, `==` and `!=`. Each check goes into the report, and a failed one turns a passing command's 0 into 69.
 
 ## Session report
 
@@ -321,8 +321,8 @@ From the moment it starts, Vulna keeps a tally of the traffic: how many requests
 
 - JSON is for scripts, and its schema is below.
 - Markdown is for people and for a GitHub job summary (`cat vulna-report.md >> "$GITHUB_STEP_SUMMARY"`). It has a table of totals, the checks, the scenario timeline and the rules that fired, with the endpoints, the slowest requests and the failed ones folded away under them.
-- JUnit XML is for CI systems that show test results. Each `--expect` check is a test case (a run without checks gets one passing `session` case), the totals are properties, and the Markdown report is the suite's output.
-- HAR holds the last 5000 requests, and the other reports name the file.
+- JUnit XML is for CI systems that show test results. A `run` test case fails when the run went wrong for any reason other than a failed check (the command failed, Vulna failed or was stopped), each `--expect` check is a test case of its own, the totals are properties, and the Markdown report is the suite's output. From `/api/report` it has a single passing `session` case.
+- HAR holds the last 5000 requests, with their full URLs, queries included, and the other reports name the file.
 
 A request counts as failed when the app didn't get a whole, good answer: no response at all, a 5xx, a 4xx a module sent, or a body that broke off. A 404 from your API isn't a failure. A connection an Offline rule resets as a whole carries no request Vulna could read, so it counts in `connections_reset` and not in `failed`; `--expect 'connections_reset<=0'` catches those. A request is counted once its body ends. One still arriving when the report is made counts as it stands, and `totals.in_flight` says how many there were. Paths in the report never carry their query, which may hold tokens.
 
@@ -334,13 +334,13 @@ The JSON report, schema version 1 (the TypeScript type is `SessionReport` in `pa
 | `vulna_version`, `run_id` | the version, and the `run_id` of `/api/status` that event `seq` numbers belong to |
 | `started_at_ms`, `ended_at_ms` | Unix time in milliseconds. Every other time ending in `_ms` (`at_ms`, `start_ms`, `end_ms`) counts from `started_at_ms` |
 | `seed` | the global seed, or `null` |
-| `totals` | `requests`, `disturbed` (a module fired), `failed`, `no_response`, `bodies_cut`, `bodies_abandoned` (the app stopped reading), `mutated`, `connections_reset` (by an Offline rule, not counted as requests), `in_flight`, `injected_ms` (delay Vulna added), `statuses` as `[{"status": 200, "count": 7}]`, and `latency` with `p50_ms`, `p95_ms`, `p99_ms` and `max_ms`, from the request to the end of its body. Percentiles are within about 2% |
+| `totals` | `requests`, `disturbed` (a module fired), `scenario_fired` (requests and reset connections a scenario block fired on), `failed`, `no_response`, `bodies_cut`, `bodies_abandoned` (the app stopped reading), `mutated`, `connections_reset` (by an Offline rule, not counted as requests), `in_flight`, `injected_ms` (delay Vulna added), `statuses` as `[{"status": 200, "count": 7}]`, and `latency` with `p50_ms`, `p95_ms`, `p99_ms` and `max_ms`, from the request to the end of its body. Percentiles are within about 2%, or a few hundredths of a millisecond for the fastest requests |
 | `endpoints` | by `method` and `route`, busiest first, with `requests`, `disturbed`, `failed`, `no_response`, `statuses` and `latency`. A route is the path without its query, with numeric, UUID and long hex segments as `:id`. Past 500 routes, the rest share a row with method `*` and route `(other)` |
 | `rules` | each rule that fired, most first: `rule_id`, `module`, `scenario` (the block, as in events) for a rule a scenario turned on, `fired`, and `failed` for how many of those requests failed |
 | `plays` | each scenario played: `scenario`, `name`, `start_ms`, `end_ms` (`null` while it plays) and `passes` |
 | `timeline` | each stretch a block was on: `scenario`, `block` (from 0), `pass` (from 0), `name`, `track`, `module` for its own disturbance or `rules` for Rack rules, `start_ms`, `end_ms` (`null` while it is on) and `fired`. The first 1000; `timeline_omitted` counts the rest |
 | `slowest`, `failures` | the 10 slowest requests, and the first 50 failed ones. Each has `seq`, `at_ms`, `method`, `path`, `status` (`null` without a response), `upstream_status`, `duration_ms`, `injected_ms`, `body` (`complete`, `failed`, `abandoned` or `streaming`), `applied` as in events, and `error` |
-| `run` | `null` except from `vulna run`: `scenario`, `ended_by` (`command`, `scenario`, `duration`, `signal` or `error`), `command` with its exit `code` or the `signal` that killed it, `checks` with `expect`, `actual` and `passed`, `exit_code`, and `har`, the HAR file's path |
+| `run` | `null` except from `vulna run`: `scenario`, `ended_by` (`command`, `scenario` for one that played to its end, `stopped` for one stopped or deleted through the control API, `duration`, `signal` or `error`), `command` with its exit `code` or the `signal` that killed it, `checks` with `expect`, `actual` and `passed`, `exit_code`, and `har`, the HAR file's path |
 
 ## Panel
 
@@ -455,7 +455,7 @@ The control API runs next to the proxy, on `http://localhost:8090/api` by defaul
 | GET, PUT | `/api/device/screenshots` | list the screenshots; `{"enabled": true}` switches them on |
 | GET | `/api/device/screenshots/{id}?run=RUN_ID` | one screenshot: a JPEG from Chromium or an iOS Simulator, a clip from Android; `run` is optional, as for request bodies |
 | GET | `/api/device/stream` | WebSocket: the live screen as binary messages, each a kind byte and the time (a little-endian `u64` of Unix milliseconds), then a JPEG (kind 0, Chromium or an iOS Simulator), or the H.264 configuration (kind 1: width and height as little-endian `u32`, the codec string as a length byte and ASCII, then the SPS and PPS) or a frame (kind 2: a byte that is 1 for a key frame, then the H.264) from Android. A viewer that joins, or falls behind, first gets the configuration and the frames since the last key frame; commands go the other way as text, and a command that fails comes back as `{"error": "..."}` |
-| GET | `/api/report?format=json` | the [session report](#session-report) so far: `json` (the default), `markdown` or `junit` |
+| GET | `/api/report?format=json` | the [session report](#session-report) so far: `json` (the default), `markdown` (or `md`) or `junit` (or `xml`) |
 | POST | `/api/mutate/preview` | `{"mutations": [...], "rate": 20, "seed": 7, "body": "<JSON text>"}`: the document mutated as a Mutate rule with those settings would, with the changes and the seed used (`seed` is optional) |
 | GET | `/api/ws` | WebSocket feed: a `hello` snapshot, then `event`, `body` (the body of a captured request ended, or a body broke off), `rules`, `scenarios`, `playback`, `armed`, `capture`, `device` and `screenshot` messages; a client that falls behind gets `lagged` followed by a fresh `hello` |
 

@@ -285,9 +285,15 @@ fn caps_the_timeline() {
     for pass in 0..spans {
         r.playback(&playback(PlaybackState::Playing, pass, &[0], pass));
     }
+    // Pausing, resuming or a block ending doesn't count a left-out span again.
+    let last = spans - 1;
+    r.playback(&playback(PlaybackState::Paused, last, &[0], spans));
+    r.playback(&playback(PlaybackState::Playing, last, &[0], spans + 1));
+    r.playback(&playback(PlaybackState::Playing, last, &[0, 1], spans + 2));
+    r.playback(&playback(PlaybackState::Playing, last, &[1], spans + 3));
     let report = report(&r);
     assert_eq!(report.timeline.len(), MAX_TIMELINE);
-    assert_eq!(report.timeline_omitted, 5);
+    assert_eq!(report.timeline_omitted, 6);
 }
 
 #[test]
@@ -363,7 +369,11 @@ fn renders_markdown_and_junit() {
 
     let xml = junit(&report);
     assert!(xml.starts_with("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<testsuites"));
-    assert!(xml.contains("tests=\"2\" failures=\"1\""), "{xml}");
+    assert!(xml.contains("tests=\"3\" failures=\"2\""), "{xml}");
+    assert!(
+        xml.contains("<failure message=\"the command exited with 1; vulna run exited with 1\"/>"),
+        "{xml}"
+    );
     assert!(
         xml.contains("name=\"vulna: preset:subway-tunnel\""),
         "{xml}"
@@ -371,7 +381,7 @@ fn renders_markdown_and_junit() {
     assert!(
         xml.contains("<testcase classname=\"vulna.expect\" name=\"requests&gt;=1\" time=\"0\"/>")
     );
-    assert!(xml.contains("<failure message=\"expected failed&lt;=0, got 1\""));
+    assert!(xml.contains("<failure message=\"expected failed&lt;=0, got 1\"/>"));
     assert!(!xml.contains("<script>"), "escaped");
     assert!(xml.trim_end().ends_with("</testsuites>"));
 
@@ -408,4 +418,104 @@ fn json_round_trips() {
     }
     let back: SessionReport = serde_json::from_value(json).unwrap();
     assert_eq!(back, report);
+}
+
+#[test]
+fn junit_fails_the_run_case_only_when_the_run_went_wrong() {
+    let r = Recorder::starting_at(START);
+    let mut report = report(&r);
+    let check = |passed| CheckResult {
+        expect: "requests>=1".into(),
+        actual: 0.0,
+        passed,
+    };
+    let run = |ended_by, code: Option<i32>, exit_code, checks| RunSummary {
+        scenario: None,
+        ended_by,
+        command: code.map(|code| super::CommandExit {
+            code: Some(code),
+            signal: None,
+        }),
+        checks,
+        exit_code,
+        har: None,
+    };
+    let failures = |report: &SessionReport| {
+        let xml = junit(report);
+        let run_failed = xml.contains("name=\"run\" time=\"0\">");
+        (xml.matches("<failure").count(), run_failed)
+    };
+
+    report.run = Some(run(RunEnd::Command, Some(0), 0, vec![check(true)]));
+    assert_eq!(failures(&report), (0, false));
+    report.run = Some(run(RunEnd::Command, Some(0), 69, vec![check(false)]));
+    assert_eq!(failures(&report), (1, false), "the check carries it");
+    report.run = Some(run(RunEnd::Command, Some(2), 2, vec![check(false)]));
+    assert_eq!(failures(&report), (2, true));
+    report.run = Some(run(RunEnd::Signal, None, 143, vec![]));
+    assert_eq!(failures(&report), (1, true));
+    report.run = Some(run(RunEnd::Error, None, 70, vec![]));
+    assert_eq!(failures(&report), (1, true));
+    report.run = Some(run(RunEnd::Scenario, None, 0, vec![]));
+    assert!(junit(&report).contains("<testcase classname=\"vulna\" name=\"run\" time=\"0\"/>"));
+}
+
+#[test]
+fn a_restart_is_a_play_of_its_own() {
+    use PlaybackState::{Playing, Stopped};
+    let r = Recorder::starting_at(START);
+    r.playback(&playback(Playing, 0, &[], 0));
+    r.playback(&playback(Playing, 3, &[], 1000));
+    r.playback(&playback(Playing, 0, &[], 2000));
+    r.playback(&playback(Stopped, 0, &[], 4000));
+    let plays: Vec<_> = report(&r)
+        .plays
+        .iter()
+        .map(|p| (p.start_ms, p.end_ms, p.passes))
+        .collect();
+    assert_eq!(plays, [(0, Some(2000), 3), (2000, Some(4000), 0)]);
+}
+
+#[test]
+fn scenario_fired_counts_requests() {
+    let r = Recorder::starting_at(START);
+    let mut both = event(1, "/a", Some(503), 1.0);
+    both.applied = vec![
+        applied("s/1", ModuleKind::Latency, Some(("s", 0))),
+        applied("s/2", ModuleKind::Error, Some(("s", 1))),
+    ];
+    r.record(&both);
+    let mut rack = event(2, "/a", Some(503), 1.0);
+    rack.applied = vec![applied("down", ModuleKind::Error, None)];
+    r.record(&rack);
+    let report = report(&r);
+    assert_eq!(report.totals.scenario_fired, 1);
+    assert_eq!(report.totals.disturbed, 2);
+}
+
+#[test]
+fn a_body_that_ends_in_a_later_pass_counts_for_its_own() {
+    use PlaybackState::Playing;
+    let r = Recorder::starting_at(START);
+    r.playback(&playback(Playing, 0, &[0], 0));
+    let mut slow = event(1, "/feed", Some(200), 1.0);
+    slow.started_at_ms = START + 10;
+    slow.body = Some(body(BodyState::Streaming, 0.0));
+    slow.applied = vec![applied(
+        "preset:subway-tunnel/1",
+        ModuleKind::Latency,
+        Some(("preset:subway-tunnel", 0)),
+    )];
+    r.record(&slow);
+    r.playback(&playback(Playing, 1, &[], 60_000));
+    r.playback(&playback(Playing, 1, &[0], 90_000));
+    let mut ended = slow.clone();
+    ended.body = Some(body(BodyState::Complete, 95_000.0));
+    r.finish(&ended);
+    let fired: Vec<_> = report(&r)
+        .timeline
+        .iter()
+        .map(|s| (s.pass, s.fired))
+        .collect();
+    assert_eq!(fired, [(0, 1), (1, 0)]);
 }

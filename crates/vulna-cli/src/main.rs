@@ -56,7 +56,7 @@ fn main() -> ExitCode {
 
 /// Runs until Ctrl-C or SIGTERM, or until a server fails.
 async fn serve(options: &Options) -> anyhow::Result<()> {
-    let session = Session::start(options, options.save_path()).await?;
+    let session = Session::start(options, options.save_path(), false).await?;
     let signal = async {
         match Signals::new() {
             Ok(mut signals) => {

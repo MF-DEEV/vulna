@@ -12,6 +12,10 @@ requests: number,
  */
 disturbed: number, 
 /**
+ * Requests a scenario block fired on.
+ */
+scenario_fired: number, 
+/**
  * Requests the app got no whole answer to: no response, a 5xx, a 4xx a
  * module sent, or a body that broke off.
  */

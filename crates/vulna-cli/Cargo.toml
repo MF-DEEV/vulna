@@ -31,7 +31,6 @@ vulna-proxy.workspace = true
 rustix.workspace = true
 
 [dev-dependencies]
-serde_json.workspace = true
 tower.workspace = true
 
 [lints]

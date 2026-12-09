@@ -3,7 +3,7 @@
 
 use std::{
     ffi::OsString,
-    io,
+    io::{self, IsTerminal as _},
     process::{ExitStatus, Stdio},
     time::Duration,
 };
@@ -32,7 +32,13 @@ impl Child {
         command
             .args(rest)
             .envs(env.iter().map(|(k, v)| (k, v)))
-            .stdin(Stdio::inherit())
+            // The command's process group isn't the terminal's, so reading
+            // the terminal, or setting it up, would stop the command for good.
+            .stdin(if io::stdin().is_terminal() {
+                Stdio::null()
+            } else {
+                Stdio::inherit()
+            })
             .stdout(Stdio::inherit())
             .stderr(Stdio::inherit());
         group::isolate(&mut command);
@@ -67,7 +73,7 @@ impl Child {
             if signal == Signal::Interrupt && self.group.alive() {
                 self.group.send(Signal::Terminate);
             }
-            self.group.drain(deadline, signals).await;
+            let _ = self.group.drain(deadline, signals).await;
             status
         } else {
             self.group.kill();
@@ -78,12 +84,14 @@ impl Child {
     }
 
     /// After the command exited on its own: ends what it left running in its
-    /// process group, with SIGTERM and then, after `grace`, SIGKILL.
-    pub(crate) async fn reap(&mut self, grace: Duration, signals: &mut Signals) {
-        if self.group.alive() {
-            self.group.send(Signal::Terminate);
-            self.group.drain(Instant::now() + grace, signals).await;
+    /// process group, with SIGTERM and then, after `grace`, SIGKILL. Returns
+    /// a signal Vulna got meanwhile.
+    pub(crate) async fn reap(&mut self, grace: Duration, signals: &mut Signals) -> Option<Signal> {
+        if !self.group.alive() {
+            return None;
         }
+        self.group.send(Signal::Terminate);
+        self.group.drain(Instant::now() + grace, signals).await
     }
 }
 
@@ -139,6 +147,7 @@ mod group {
             let signal = match signal {
                 Signal::Interrupt => Sig::INT,
                 Signal::Terminate => Sig::TERM,
+                Signal::Hangup => Sig::HUP,
             };
             self.raw(signal);
         }
@@ -164,19 +173,22 @@ mod group {
 
         /// Waits for the group to empty until `deadline`, or until another
         /// signal, then kills what is left.
-        pub(super) async fn drain(&self, deadline: Instant, signals: &mut Signals) {
-            while self.alive() {
-                if Instant::now() >= deadline {
-                    break;
-                }
+        pub(super) async fn drain(
+            &self,
+            deadline: Instant,
+            signals: &mut Signals,
+        ) -> Option<Signal> {
+            let mut interrupted = None;
+            while self.alive() && interrupted.is_none() && Instant::now() < deadline {
                 tokio::select! {
                     () = tokio::time::sleep(POLL) => {}
-                    _ = signals.recv() => break,
+                    signal = signals.recv() => interrupted = Some(signal),
                 }
             }
             if self.alive() {
                 self.kill();
             }
+            interrupted
         }
     }
 }
@@ -206,6 +218,8 @@ mod group {
             false
         }
 
-        pub(super) async fn drain(&self, _: Instant, _: &mut Signals) {}
+        pub(super) async fn drain(&self, _: Instant, _: &mut Signals) -> Option<Signal> {
+            None
+        }
     }
 }

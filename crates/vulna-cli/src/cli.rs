@@ -31,7 +31,7 @@ pub(crate) enum Command {
     ///
     /// The proxy and the control API start as they do without `run`, the
     /// scenario plays, and the command runs with `VULNA_PROXY_URL` and
-    /// `VULNA_PANEL_URL` set. Vulna stops when the command exits and exits with
+    /// `VULNA_PANEL_URL` set (and `VULNA_FRONTEND_URL` with --frontend). Vulna stops when the command exits and exits with
     /// its code. Without a command, it stops when the scenario ends. Edits
     /// made through the control API are never saved.
     Run(RunArgs),
@@ -41,7 +41,9 @@ pub(crate) enum Command {
 #[command(next_help_heading = "Run options")]
 pub(crate) struct RunArgs {
     /// Scenario to play: the id of one in vulna.toml, or a preset such as
-    /// preset:subway-tunnel. It plays once, unless you pass --loop.
+    /// preset:subway-tunnel. It plays once, unless you pass --loop. Without
+    /// one, only the Rack's rules apply, and the run needs a command or
+    /// --duration.
     #[arg(
         short,
         long,

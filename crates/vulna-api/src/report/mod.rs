@@ -78,6 +78,8 @@ pub struct Totals {
     pub requests: u64,
     /// Requests a module fired on.
     pub disturbed: u64,
+    /// Requests a scenario block fired on.
+    pub scenario_fired: u64,
     /// Requests the app got no whole answer to: no response, a 5xx, a 4xx a
     /// module sent, or a body that broke off.
     pub failed: u64,
@@ -233,9 +235,11 @@ pub enum RunEnd {
     Command,
     /// The scenario played to its end.
     Scenario,
+    /// The scenario was stopped through the control API, or deleted.
+    Stopped,
     /// `--duration` ran out.
     Duration,
-    /// Vulna got Ctrl-C or SIGTERM.
+    /// Vulna got Ctrl-C, SIGTERM or SIGHUP.
     Signal,
     /// Vulna failed.
     Error,

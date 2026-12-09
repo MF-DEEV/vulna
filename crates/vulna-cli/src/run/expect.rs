@@ -60,12 +60,7 @@ impl Metric {
             Self::BodiesCut => t.bodies_cut as f64,
             Self::Mutated => t.mutated as f64,
             Self::ConnectionsReset => t.connections_reset as f64,
-            Self::ScenarioFired => report
-                .rules
-                .iter()
-                .filter(|r| r.scenario.is_some())
-                .map(|r| r.fired)
-                .sum::<u64>() as f64,
+            Self::ScenarioFired => t.scenario_fired as f64,
             Self::P50Ms => t.latency.p50_ms,
             Self::P95Ms => t.latency.p95_ms,
             Self::P99Ms => t.latency.p99_ms,

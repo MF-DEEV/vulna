@@ -76,7 +76,7 @@ pub(crate) async fn run(options: Options, args: RunArgs) -> u8 {
     }
     // A run never writes the config file: tests toggling rules through the
     // control API must not leave the checkout changed.
-    let session = match Session::start(&options, None).await {
+    let session = match Session::start(&options, None, true).await {
         Ok(session) => session,
         Err(err) => {
             eprintln!("Error: {err:?}");
@@ -103,6 +103,14 @@ async fn drive(session: &Session, args: &RunArgs, signals: &mut Signals) -> Endi
     {
         return Ending::failed(anyhow::anyhow!("can't play `{id}`: {err}"), EXIT_VULNA);
     }
+    // A signal during startup ends the run before the command starts.
+    tokio::select! {
+        biased;
+        signal = signals.recv() => {
+            return interrupted(signal, None, args, signals).await;
+        }
+        () = std::future::ready(()) => {}
+    }
     let env = match announce(session, args) {
         Ok(env) => env,
         Err(ending) => return ending,
@@ -122,10 +130,11 @@ async fn drive(session: &Session, args: &RunArgs, signals: &mut Signals) -> Endi
                 let mut child = child.take().expect("only a running command exits");
                 return match status {
                     Ok(status) => {
-                        child.reap(args.grace, signals).await;
+                        let signal = child.reap(args.grace, signals).await;
                         Ending {
                             command: Some(child::exit_of(status)),
-                            ..Ending::by(RunEnd::Command)
+                            signal,
+                            ..Ending::by(if signal.is_some() { RunEnd::Signal } else { RunEnd::Command })
                         }
                     }
                     Err(err) => Ending::failed(
@@ -134,12 +143,13 @@ async fn drive(session: &Session, args: &RunArgs, signals: &mut Signals) -> Endi
                     ),
                 };
             }
-            () = ended(&mut playback), if !scenario_over => {
+            natural = ended(&mut playback), if !scenario_over => {
                 scenario_over = true;
-                if child.is_none() {
-                    return Ending::by(RunEnd::Scenario);
+                if child.is_some() {
+                    eprintln!("vulna: the scenario ended; the proxy runs until the command exits");
+                } else if duration_over {
+                    return Ending::by(if natural { RunEnd::Scenario } else { RunEnd::Stopped });
                 }
-                eprintln!("vulna: the scenario ended; the proxy runs until the command exits");
             }
             () = &mut duration, if !duration_over => {
                 duration_over = true;
@@ -152,25 +162,7 @@ async fn drive(session: &Session, args: &RunArgs, signals: &mut Signals) -> Endi
                 }
             }
             signal = signals.recv() => {
-                eprintln!("vulna: {}, stopping", match signal {
-                    Signal::Interrupt => "interrupted",
-                    Signal::Terminate => "terminated",
-                });
-                let command = match child.as_mut() {
-                    Some(child) => match child.stop(signal, args.grace, signals).await {
-                        Ok(status) => Some(child::exit_of(status)),
-                        Err(err) => {
-                            tracing::warn!(error = %err, "failed to wait for the command");
-                            None
-                        }
-                    },
-                    None => None,
-                };
-                return Ending {
-                    command,
-                    signal: Some(signal),
-                    ..Ending::by(RunEnd::Signal)
-                };
+                return interrupted(signal, child.as_mut(), args, signals).await;
             }
             () = session.shutdown.cancelled() => {
                 // A server failed; its error comes from `Session::stop`.
@@ -243,6 +235,38 @@ fn spawn(args: &RunArgs, env: &[(&str, String)]) -> Result<Option<Child>, Ending
     })
 }
 
+/// Stops the command, if there is one, after Vulna got `signal`.
+async fn interrupted(
+    signal: Signal,
+    child: Option<&mut Child>,
+    args: &RunArgs,
+    signals: &mut Signals,
+) -> Ending {
+    eprintln!(
+        "vulna: {}, stopping",
+        match signal {
+            Signal::Interrupt => "interrupted",
+            Signal::Terminate => "terminated",
+            Signal::Hangup => "hung up",
+        }
+    );
+    let command = match child {
+        Some(child) => match child.stop(signal, args.grace, signals).await {
+            Ok(status) => Some(child::exit_of(status)),
+            Err(err) => {
+                tracing::warn!(error = %err, "failed to wait for the command");
+                None
+            }
+        },
+        None => None,
+    };
+    Ending {
+        command,
+        signal: Some(signal),
+        ..Ending::by(RunEnd::Signal)
+    }
+}
+
 async fn wait(child: Option<&mut Child>) -> io::Result<std::process::ExitStatus> {
     match child {
         Some(child) => child.wait().await,
@@ -250,11 +274,39 @@ async fn wait(child: Option<&mut Child>) -> io::Result<std::process::ExitStatus>
     }
 }
 
-/// Resolves once the player stops.
-async fn ended(playback: &mut watch::Receiver<Playback>) {
-    let _ = playback
-        .wait_for(|p| p.state == PlaybackState::Stopped)
-        .await;
+/// Resolves once the player stops: true when the scenario played to its
+/// end, false when it was stopped or deleted before.
+async fn ended(playback: &mut watch::Receiver<Playback>) -> bool {
+    let mut last = playback.borrow_and_update().clone();
+    loop {
+        if last.state == PlaybackState::Stopped {
+            return true;
+        }
+        if playback.changed().await.is_err() {
+            return true;
+        }
+        let now = playback.borrow_and_update().clone();
+        if now.state == PlaybackState::Stopped {
+            return reached_the_end(&last, now.at_ms);
+        }
+        last = now;
+    }
+}
+
+/// Whether a scenario that stopped at `at_ms` had played its last pass to
+/// the end, as `last` saw it, give or take the timer's slack.
+fn reached_the_end(last: &Playback, at_ms: u64) -> bool {
+    const SLACK_MS: u64 = 250;
+    let played = match last.state {
+        PlaybackState::Playing => at_ms.saturating_sub(last.at_ms),
+        _ => 0,
+    };
+    !last.looping
+        && last
+            .position_ms
+            .saturating_add(played)
+            .saturating_add(SLACK_MS)
+            >= last.length_ms
 }
 
 /// Makes the report, writes it and works out the exit code.
@@ -313,17 +365,33 @@ fn finish(state: &AppState, args: &RunArgs, ending: Ending, stopped: anyhow::Res
             eprintln!("vulna: expected {}, got {}", check.expect, check.actual);
         }
     }
-    let mut code = code;
-    for target in &args.report {
-        match output::write(target, &report, state) {
-            Ok(()) => eprintln!("vulna: wrote {}", target.path.display()),
+    let written: Vec<bool> = args
+        .report
+        .iter()
+        .map(|target| match output::write(target, &report, state) {
+            Ok(()) => true,
             Err(err) => {
                 eprintln!("Error: {err:?}");
-                if ending.signal.is_none() {
-                    code = EXIT_VULNA;
-                }
+                false
+            }
+        })
+        .collect();
+    let mut code = code;
+    if written.contains(&false) && ending.signal.is_none() && code != EXIT_VULNA {
+        // The reports that made it say how the run really ends.
+        code = EXIT_VULNA;
+        if let Some(run) = &mut report.run {
+            run.exit_code = code;
+            run.ended_by = RunEnd::Error;
+        }
+        for (target, _) in args.report.iter().zip(&written).filter(|(_, ok)| **ok) {
+            if let Err(err) = output::write(target, &report, state) {
+                eprintln!("Error: {err:?}");
             }
         }
+    }
+    for (target, _) in args.report.iter().zip(&written).filter(|(_, ok)| **ok) {
+        eprintln!("vulna: wrote {}", target.path.display());
     }
     code
 }

@@ -33,6 +33,7 @@ struct Tally {
     bodies_cut: u64,
     bodies_abandoned: u64,
     mutated: u64,
+    scenario_fired: u64,
     connections_reset: u64,
     injected_ms: f64,
     /// Requests whose body is still arriving, by event id.
@@ -47,6 +48,9 @@ struct Tally {
     timeline_omitted: u64,
     /// Indices into `timeline` of the spans still open.
     open: Vec<usize>,
+    /// Blocks on now whose span was left out of `timeline`: scenario, pass
+    /// and block.
+    open_omitted: Vec<(String, u64, u32)>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -158,6 +162,7 @@ impl Recorder {
         let mut tally = self.lock();
         if event.connection.is_some() {
             tally.connections_reset += 1;
+            tally.scenario_fired += u64::from(event.applied.iter().any(|a| a.scenario.is_some()));
             tally.fire(event, true);
         } else if event
             .body
@@ -304,6 +309,7 @@ impl Tally {
             _ => {}
         }
         self.mutated += u64::from(event.applied.iter().any(|a| a.module == ModuleKind::Mutate));
+        self.scenario_fired += u64::from(event.applied.iter().any(|a| a.scenario.is_some()));
 
         let key = (event.method.clone(), route(&event.path));
         if let Some(counts) = self.endpoints.get_mut(&key) {
@@ -359,20 +365,30 @@ impl Tally {
             });
             count.fired += 1;
             count.failed += u64::from(failed);
-            // Once spans are left out, the latest one kept may be from an
-            // earlier pass; only an open span is then surely the right one.
-            let omitted = self.timeline_omitted > 0;
             if let Some(source) = source
-                && let Some(span) = self
-                    .timeline
-                    .iter_mut()
-                    .rev()
-                    .find(|s| s.scenario == source.scenario && s.block == source.block)
-                && !(omitted && span.end_at_ms.is_some())
+                && let Some(span) = self.span_of(source, event.started_at_ms)
             {
                 span.fired += 1;
             }
         }
+    }
+
+    /// The span of `source` the request that started at `at` fell in: the
+    /// one that was on then, else (for an Offline rule that cut the request
+    /// off later) the one on now.
+    fn span_of(&mut self, source: &ScenarioSource, at: u64) -> Option<&mut Span> {
+        let same = |s: &Span| s.scenario == source.scenario && s.block == source.block;
+        let during = self.timeline.iter().rposition(|s| {
+            same(s) && s.start_at_ms <= at && s.end_at_ms.is_none_or(|end| at <= end)
+        });
+        let index = during.or_else(|| {
+            self.open
+                .iter()
+                .copied()
+                .rev()
+                .find(|&i| same(&self.timeline[i]))
+        })?;
+        self.timeline.get_mut(index)
     }
 
     fn playback(&mut self, playback: &Playback) {
@@ -384,7 +400,10 @@ impl Tally {
 
         let current = self.plays.last_mut().filter(|p| p.end_at_ms.is_none());
         match (current, playing) {
-            (Some(play), Some(id)) if play.scenario == id => play.passes = playback.iteration,
+            // A restart sets the pass back to 0, and makes a play of its own.
+            (Some(play), Some(id)) if play.scenario == id && playback.iteration >= play.passes => {
+                play.passes = playback.iteration;
+            }
             (current, playing) => {
                 if let Some(play) = current {
                     play.end_at_ms = Some(at);
@@ -414,15 +433,27 @@ impl Tally {
             }
             keep
         });
+        self.open_omitted.retain(|(scenario, pass, block)| {
+            playing == Some(scenario.as_str())
+                && *pass == playback.iteration
+                && playback.active.contains(block)
+        });
         let Some(id) = playing else {
             return;
         };
         for &block in &playback.active {
-            if self.open.iter().any(|&i| self.timeline[i].block == block) {
+            if self.open.iter().any(|&i| self.timeline[i].block == block)
+                || self
+                    .open_omitted
+                    .iter()
+                    .any(|(_, pass, b)| *pass == playback.iteration && *b == block)
+            {
                 continue;
             }
             if self.timeline.len() >= MAX_TIMELINE {
                 self.timeline_omitted += 1;
+                self.open_omitted
+                    .push((id.to_owned(), playback.iteration, block));
                 continue;
             }
             self.open.push(self.timeline.len());
@@ -455,6 +486,7 @@ impl Tally {
             totals: Totals {
                 requests: self.totals.requests,
                 disturbed: self.totals.disturbed,
+                scenario_fired: self.scenario_fired,
                 failed: self.totals.failed,
                 no_response: self.totals.no_response,
                 bodies_cut: self.bodies_cut,
