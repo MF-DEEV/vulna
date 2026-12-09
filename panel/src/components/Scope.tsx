@@ -17,7 +17,12 @@ interface Props {
   reducedMotion: boolean;
   /** False while disconnected: the time axis then stops at the last update. */
   live: boolean;
+  /** Moments a scenario's blocks changed, with what came on, drawn as labelled lines. */
+  marks: readonly { atMs: number; label: string }[];
 }
+
+/** Longest mark label drawn on the chart, in characters. */
+const MARK_CHARS = 28;
 
 function token(name: string, fallback: string): string {
   const value = getComputedStyle(document.documentElement).getPropertyValue(name).trim();
@@ -70,6 +75,8 @@ export function Scope(props: Props) {
     const muted = token("--muted", "#8f8f8f");
     const passed = token("--chart-pass", "#6b6b6b");
     const grid = token("--line", "#222");
+    const bg = token("--panel", "#101010");
+    const mono = token("--f-mono", "monospace");
     const font = `11px ${token("--f-mono", "monospace")}`;
     let hatch: CanvasPattern | null = null;
 
@@ -101,6 +108,40 @@ export function Scope(props: Props) {
         ctx.fillRect(x - 2 * px, base - h, w, h);
         ctx.fillStyle = fg;
         ctx.fillRect(x - 2 * px, base - h, w, 2 * px);
+      }
+      // The canvas is in device pixels; uPlot scales its own axis text.
+      ctx.font = `${String(Math.round(11 * px))}px ${mono}`;
+      ctx.textBaseline = "top";
+      // uPlot leaves its axis labels' alignment on the context.
+      ctx.textAlign = "left";
+      // Newest first, so the latest change always gets its label. Labels go
+      // on up to four rows; one that fits nowhere leaves just its line.
+      const rows: [number, number][][] = [[], [], [], []];
+      for (const m of [...props.marks].reverse()) {
+        const x = Math.round(u.valToPos(m.atMs / 1000, "x", true)) + 0.5;
+        if (x < left || x > left + width) continue;
+        ctx.strokeStyle = muted;
+        ctx.lineWidth = px;
+        ctx.setLineDash([6 * px, 3 * px]);
+        ctx.beginPath();
+        ctx.moveTo(x, top);
+        ctx.lineTo(x, base);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        const text = m.label.length > MARK_CHARS ? `${m.label.slice(0, MARK_CHARS - 1)}…` : m.label;
+        const w = ctx.measureText(text).width + 6 * px;
+        // Labels near the right edge go to the left of their line.
+        const tx = Math.max(left, x + w + 2 * px > left + width ? x - w - 2 * px : x + 2 * px);
+        const row = rows.findIndex((taken) =>
+          taken.every(([from, to]) => tx + w + 4 * px < from || tx > to + 4 * px),
+        );
+        if (row < 0) continue;
+        rows[row]?.push([tx, tx + w]);
+        const ty = top + (2 + row * 17) * px;
+        ctx.fillStyle = bg;
+        ctx.fillRect(tx, ty, w, 15 * px);
+        ctx.fillStyle = fg;
+        ctx.fillText(text, tx + 3 * px, ty + 2 * px);
       }
       const sel = props.selected;
       if (sel) {
@@ -236,10 +277,10 @@ export function Scope(props: Props) {
     });
   });
 
-  // Move the selection marker even when no traffic arrives.
+  // Move the selection marker, and draw new marks, even when no traffic arrives.
   createEffect(
     on(
-      () => props.selected,
+      () => [props.selected, props.marks],
       () => plot?.redraw(false, false),
       { defer: true },
     ),
@@ -257,7 +298,7 @@ export function Scope(props: Props) {
     <div
       class="scope"
       role="img"
-      aria-label="Requests over the last 60 seconds. Each line is one request; taller means slower. Requests a module touched are wide and hatched."
+      aria-label="Requests over the last 60 seconds. Each line is one request; taller means slower. Requests a module touched are wide and hatched. Dashed lines mark when a scenario's blocks changed."
     >
       <div class="scope-plot" ref={host} />
       <div class="tip" ref={tip} aria-hidden="true" />

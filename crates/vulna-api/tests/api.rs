@@ -1366,3 +1366,86 @@ async fn events_and_har_name_the_scenario_block() {
     assert_eq!(fired[1]["scenario"]["scenario"], "s");
     assert_eq!(fired[1]["scenario"]["track"], "api");
 }
+
+#[tokio::test]
+async fn scenarios_export_and_import_with_their_rules() {
+    let from = Api::new("export");
+    from.call("POST", "/api/rules", Some(latency("slow", 5)))
+        .await;
+    from.call("POST", "/api/scenarios", Some(tunnel())).await;
+
+    let res = from
+        .app
+        .clone()
+        .oneshot(
+            Request::get("/api/scenarios/tunnel/export?format=toml")
+                .header("host", "localhost:8090")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(
+        res.headers()["content-disposition"],
+        "attachment; filename=\"vulna-scenario-tunnel.toml\""
+    );
+    let toml_text =
+        String::from_utf8(res.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap();
+    assert!(toml_text.contains("[[rule]]\nid = \"slow\""), "{toml_text}");
+    assert!(toml_text.contains("[[scenario.block]]"), "{toml_text}");
+    let (status, json_export) = from
+        .call("GET", "/api/scenarios/tunnel/export?format=json", None)
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(json_export["rule"][0]["id"], "slow");
+    assert_eq!(
+        from.call("GET", "/api/scenarios/nope/export", None).await.0,
+        StatusCode::NOT_FOUND
+    );
+
+    // Into an empty project: the scenario and its rule, the rule switched off.
+    let to = Api::new("import");
+    let (status, body) = to
+        .call("POST", "/api/import", Some(json!({ "text": toml_text })))
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    assert_eq!(body["scenario"]["id"], "tunnel");
+    assert_eq!(body["added_rules"][0]["enabled"], false);
+    let saved = to.saved();
+    assert_eq!(saved.scenarios[0].id, "tunnel");
+    assert_eq!(saved.rules[0].id, "slow");
+    assert!(!saved.rules[0].enabled);
+    assert_eq!(to.engine.rules().len(), 1);
+
+    // Again, as JSON: the id is taken.
+    let text = json_export.to_string();
+    let (status, body) = to
+        .call("POST", "/api/import", Some(json!({ "text": text })))
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(body["field"], "id");
+    let (status, body) = to
+        .call(
+            "POST",
+            "/api/import",
+            Some(json!({ "text": text, "rename": true })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    assert_eq!(body["scenario"]["id"], "tunnel-2");
+    assert_eq!(body["reused_rules"][0], "slow");
+    assert_eq!(to.saved().scenarios.len(), 2);
+
+    // A rule nobody has: refused, nothing changes.
+    let orphan = "[[scenario]]\nid = \"o\"\n[[scenario.block]]\ntrack = \"api\"\nstart_ms = 0\nduration_ms = 5\nrules = [\"ghost\"]\n";
+    let (status, body) = to
+        .call("POST", "/api/import", Some(json!({ "text": orphan })))
+        .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(
+        (&body["field"], &body["block"]),
+        (&json!("rules"), &json!(0))
+    );
+    assert_eq!(to.saved().scenarios.len(), 2);
+}

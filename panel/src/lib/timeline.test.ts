@@ -5,6 +5,7 @@ import type { ScenarioConfig } from "../bindings/ScenarioConfig";
 import type { Track } from "../bindings/Track";
 import {
   activeAt,
+  activeLabel,
   addBlock,
   copyId,
   describeBlock,
@@ -190,6 +191,13 @@ describe("timeline", () => {
     expect(describeBlock({ track: "api", start_ms: 0, duration_ms: 1, rules: ["a", "b"] })).toBe(
       "Rack: a, b",
     );
+  });
+
+  test("active blocks read as names, or as what they do", () => {
+    const s = scenario({ ...block("network", 0, 1), name: "tunnel" }, block("api", 0, 1));
+    expect(activeLabel(s, [0, 1])).toBe("tunnel, Offline");
+    expect(activeLabel(s, [5])).toBe("");
+    expect(activeLabel(undefined, [0])).toBe("");
   });
 
   test("new ids skip the taken ones", () => {

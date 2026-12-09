@@ -1,5 +1,7 @@
 import type { ApiErrorBody } from "../bindings/ApiErrorBody";
 import type { CapturedExchange } from "../bindings/CapturedExchange";
+import type { ImportRequest } from "../bindings/ImportRequest";
+import type { ImportResult } from "../bindings/ImportResult";
 import type { MutatePreviewRequest } from "../bindings/MutatePreviewRequest";
 import type { MutationPreview } from "../bindings/MutationPreview";
 import type { Playback } from "../bindings/Playback";
@@ -85,6 +87,8 @@ export const api = {
   updateRule: (id: string, rule: RuleConfig) => call<RuleConfig>("PUT", ruleUrl(id), rule),
   deleteRule: (id: string) => call<undefined>("DELETE", ruleUrl(id)),
   presets: () => call<ScenarioConfig[]>("GET", "/api/presets"),
+  /** Adds a scenario file and the Rack rules it uses, all or nothing. */
+  importScenario: (request: ImportRequest) => call<ImportResult>("POST", "/api/import", request),
   createScenario: (scenario: ScenarioConfig) =>
     call<ScenarioConfig>("POST", "/api/scenarios", scenario),
   /** `scenario` may carry a new id, which renames it. */
@@ -98,6 +102,10 @@ export const api = {
   seek: (atMs: number) => call<Playback>("POST", "/api/playback/seek", { at_ms: atMs }),
   setLoop: (loop: boolean) => call<Playback>("POST", "/api/playback/loop", { loop }),
 };
+
+/** Where a scenario downloads as a file, with the Rack rules it uses. */
+export const exportUrl = (id: string, format: "toml" | "json"): string =>
+  `${scenarioUrl(id)}/export?format=${format}`;
 
 /** Where the request log downloads as a HAR file; `broken` keeps only broken requests. */
 export const harUrl = (broken: boolean): string => (broken ? "/api/har?broken=true" : "/api/har");

@@ -11,6 +11,8 @@
 //! | PUT | `/api/capture` | `{"enabled": bool}` |
 //! | GET, POST | `/api/scenarios` | list, create |
 //! | GET, PUT, DELETE | `/api/scenarios/{id}` | read (presets too), replace (may rename), delete |
+//! | GET | `/api/scenarios/{id}/export?format=toml` | the scenario and the rules it uses, as a file |
+//! | POST | `/api/import` | a scenario file, with the rules it uses, in one step |
 //! | GET | `/api/presets` | the built-in scenarios |
 //! | GET | `/api/playback` | where the player is |
 //! | POST | `/api/playback/{start,pause,resume,stop,seek,loop}` | drive the player |
@@ -26,6 +28,7 @@ mod guard;
 mod har;
 mod routes;
 mod store;
+pub mod transfer;
 pub mod types;
 mod ws;
 
@@ -170,6 +173,8 @@ pub fn router(state: AppState) -> Router {
                 .put(routes::update_scenario)
                 .delete(routes::delete_scenario),
         )
+        .route("/scenarios/{id}/export", get(routes::export_scenario))
+        .route("/import", post(routes::import_scenario))
         .route("/presets", get(routes::list_presets))
         .route("/playback", get(routes::playback))
         .route("/playback/start", post(routes::start))

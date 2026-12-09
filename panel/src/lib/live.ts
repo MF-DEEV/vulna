@@ -1,10 +1,12 @@
 import { batch, createSignal, type Accessor } from "solid-js";
+import type { Playback } from "../bindings/Playback";
 import type { RequestEvent } from "../bindings/RequestEvent";
 import type { RuleConfig } from "../bindings/RuleConfig";
 import type { ScenarioConfig } from "../bindings/ScenarioConfig";
 import type { ServerMessage } from "../bindings/ServerMessage";
 import type { Status } from "../bindings/Status";
 import { EventBuffer, type Gap } from "./buffer";
+import { addMark, type ScenarioMark } from "./marks";
 import type { Sample } from "./metrics";
 
 /** Events kept in the browser; matches the server's ring buffer. */
@@ -14,12 +16,16 @@ const FLUSH_MS = 100;
 
 export type Connection = "connecting" | "open" | "closed";
 
+export type { ScenarioMark } from "./marks";
+
 export interface Live {
   status: Accessor<Status | null>;
   rules: Accessor<RuleConfig[]>;
   scenarios: Accessor<ScenarioConfig[]>;
   /** `performance.now()` when `status().playback` last arrived. */
   playbackAt: Accessor<number>;
+  /** When a scenario's blocks changed lately, oldest first. */
+  marks: Accessor<readonly ScenarioMark[]>;
   connection: Accessor<Connection>;
   /** All buffered events in arrival order. Tracks updates. */
   events: Accessor<readonly RequestEvent[]>;
@@ -33,6 +39,10 @@ export function createLive(base: URL = new URL(window.location.href)): Live {
   const [rules, setRules] = createSignal<RuleConfig[]>([]);
   const [scenarios, setScenarios] = createSignal<ScenarioConfig[]>([]);
   const [playbackAt, setPlaybackAt] = createSignal(0);
+  const [marks, setMarks] = createSignal<readonly ScenarioMark[]>([]);
+  const mark = (before: Playback | undefined, now: Playback) => {
+    setMarks((all) => addMark(all, before, now));
+  };
   const [connection, setConnection] = createSignal<Connection>("connecting");
   const [version, setVersion] = createSignal(0);
 
@@ -99,6 +109,7 @@ export function createLive(base: URL = new URL(window.location.href)): Live {
         break;
       case "playback":
         batch(() => {
+          mark(status()?.playback, message.playback);
           setStatus((s) => (s ? { ...s, playback: message.playback } : s));
           setPlaybackAt(performance.now());
         });
@@ -146,6 +157,7 @@ export function createLive(base: URL = new URL(window.location.href)): Live {
     rules,
     scenarios,
     playbackAt,
+    marks,
     connection,
     events: () => {
       version();
