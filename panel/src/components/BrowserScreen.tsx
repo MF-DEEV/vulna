@@ -52,6 +52,8 @@ export function BrowserScreen(props: {
   frontendUrl: string | null;
   preset: Preset;
   rotated: boolean;
+  /** Changes on every size pick, the same size picked again included. */
+  picks: number;
   seek: Seek | null;
   marks: readonly Mark[];
   screenshots: readonly ScreenshotInfo[];
@@ -76,6 +78,12 @@ export function BrowserScreen(props: {
   const viewport = () => viewportFor(props.preset, props.rotated, box());
   const [error, setError] = createSignal<string | null>(null);
   const [busy, setBusy] = createSignal(false);
+  /** This panel's own error, unless the device already says the same. */
+  const ownError = () => {
+    const mine = error();
+    const device = props.device.error;
+    return mine && device && mine.includes(device) ? null : mine;
+  };
   const [address, setAddress] = createSignal("");
   const [editing, setEditing] = createSignal(false);
   createEffect(() => {
@@ -210,29 +218,34 @@ export function BrowserScreen(props: {
    * panels taking turns. Fill follows this stage while it is in view.
    */
   let resize: ReturnType<typeof setTimeout> | undefined;
-  const resizeTo = (wanted: Viewport) => {
+  const resizeTo = (wanted: Viewport, force: boolean) => {
     clearTimeout(resize);
     resize = setTimeout(() => {
-      if (!running() || sameViewport(props.device.viewport, wanted)) return;
+      if (!running() || (!force && sameViewport(props.device.viewport, wanted))) return;
       void api.deviceCommand({ type: "viewport", viewport: wanted }).then((r) => {
         setError(r.ok ? null : r.message);
       });
     }, 200);
   };
   const visible = () => box().width > 0 && box().height > 0;
+  // A pick is sent even when it is the size this panel showed already:
+  // another panel may have changed the browser since.
   createEffect(
     on(
-      () => [props.preset, props.rotated] as const,
+      () => props.picks,
       () => {
-        if (visible()) resizeTo(viewport());
+        if (visible()) resizeTo(viewport(), true);
         else clearTimeout(resize);
       },
       { defer: true },
     ),
   );
+  // Fill follows the stage as it is resized, but not as it comes back into
+  // view, which would undo a size picked elsewhere meanwhile.
   createEffect(
-    on(box, () => {
-      if (props.preset === "fill" && visible()) resizeTo(viewport());
+    on(box, (now, before) => {
+      const shown = (b: Size | undefined) => !!b && b.width > 0 && b.height > 0;
+      if (props.preset === "fill" && shown(now) && shown(before)) resizeTo(viewport(), false);
     }),
   );
   onCleanup(() => {
@@ -416,14 +429,14 @@ export function BrowserScreen(props: {
       </form>
       <Show when={props.device.error}>
         {(message) => (
-          <p class="field-error" role="alert">
+          <p class="field-error dv-error" role="alert">
             {message()}
           </p>
         )}
       </Show>
-      <Show when={error()}>
+      <Show when={ownError()}>
         {(message) => (
-          <p class="field-error" role="alert">
+          <p class="field-error dv-error" role="alert">
             {message()}
           </p>
         )}

@@ -942,6 +942,10 @@ a.chip {
 .dv-device {
   position: relative;
 }
+/* What the browser reports is not an edit that failed to save. */
+.dv-error::before {
+  content: none;
+}
 .dv-missing {
   position: absolute;
   inset: 0;

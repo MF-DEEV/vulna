@@ -46,6 +46,8 @@ export function DeviceStage(props: {
   const [preset, setPreset] = createSignal<Preset>(prefs.preset);
   const [rotated, setRotated] = createSignal(prefs.rotated);
   const [source, setSource] = createSignal<Source>(prefs.source);
+  /** Counts size picks, the same size picked again included. */
+  const [picks, setPicks] = createSignal(0);
   createEffect(() => {
     savePrefs({ preset: preset(), rotated: rotated(), source: source() });
   });
@@ -155,14 +157,20 @@ export function DeviceStage(props: {
           options={PRESETS.map((p) => ({ value: p.id, label: p.label }))}
           value={preset()}
           disabled={false}
-          onPick={setPreset}
+          onPick={(picked) => {
+            setPreset(picked);
+            setPicks((n) => n + 1);
+          }}
         />
         <button
           type="button"
           class="btn ghost dv-rotate"
           aria-pressed={rotated()}
           disabled={screen() === null}
-          onClick={() => setRotated((r) => !r)}
+          onClick={() => {
+            setRotated((r) => !r);
+            setPicks((n) => n + 1);
+          }}
         >
           Rotate
         </button>
@@ -184,6 +192,7 @@ export function DeviceStage(props: {
                 frontendUrl={props.frontend?.url ?? null}
                 preset={preset()}
                 rotated={rotated()}
+                picks={picks()}
                 seek={props.seek}
                 marks={props.marks}
                 screenshots={props.screenshots}

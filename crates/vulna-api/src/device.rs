@@ -14,7 +14,7 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use serde::Deserialize;
-use tokio::sync::broadcast::error::RecvError;
+use tokio::sync::{broadcast::error::RecvError, mpsc::error::TrySendError};
 use tracing::debug;
 use vulna_device::{
     DeviceCommand, DeviceError, DeviceStatus, Frame, Pick, ScreenshotInfo, ScreenshotsRequest,
@@ -171,6 +171,16 @@ fn frame_message(frame: &Frame) -> Message {
     Message::Binary(out.into())
 }
 
+fn is_move(command: &DeviceCommand) -> bool {
+    matches!(
+        command,
+        DeviceCommand::Mouse {
+            action: vulna_device::types::MouseAction::Move,
+            ..
+        }
+    )
+}
+
 async fn send(socket: &mut WebSocket, message: Message) -> bool {
     matches!(
         tokio::time::timeout(SEND_TIMEOUT, socket.send(message)).await,
@@ -219,10 +229,16 @@ async fn session(mut socket: WebSocket, state: AppState) {
             }
             incoming = socket.recv() => match incoming {
                 Some(Ok(Message::Text(text))) => match serde_json::from_str::<DeviceCommand>(&text) {
-                    // A full queue drops input rather than holding frames up.
-                    Ok(command) => {
-                        let _ = commands.try_send(command);
-                    }
+                    // A full queue drops pointer moves rather than holding
+                    // frames up; anything else waits its turn.
+                    Ok(command) => match commands.try_send(command) {
+                        Err(TrySendError::Full(command)) if !is_move(&command) => {
+                            if commands.send(command).await.is_err() {
+                                break;
+                            }
+                        }
+                        Ok(()) | Err(_) => {}
+                    },
                     Err(err) => {
                         let body = serde_json::json!({ "error": format!("not a device command: {err}") })
                             .to_string();

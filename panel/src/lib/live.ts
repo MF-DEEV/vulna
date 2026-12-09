@@ -45,12 +45,13 @@ export function createLive(base: URL = new URL(window.location.href)): Live {
       const res = await fetch(new URL("/api/device/screenshots", base));
       if (!res.ok) return;
       const listed = (await res.json()) as ScreenshotInfo[];
-      // One taken while this was on its way arrives on the feed as well.
+      // Vulna's list is the truth. Only one taken in this run while the list
+      // was on its way, newer than any listed, is added from the feed.
       setScreenshots((now) => {
-        const seen = new Set(listed.map((s) => `${String(s.run_id)}/${String(s.id)}`));
-        const later = now.filter((s) => !seen.has(`${String(s.run_id)}/${String(s.id)}`));
-        const run = listed[0]?.run_id;
-        return [...listed, ...later.filter((s) => run === undefined || s.run_id === run)];
+        const run = status()?.run_id;
+        const newest = listed.reduce((max, s) => Math.max(max, s.id), 0);
+        const later = now.filter((s) => s.run_id === run && s.id > newest);
+        return [...listed, ...later];
       });
     } catch {
       // The feed still brings new ones.

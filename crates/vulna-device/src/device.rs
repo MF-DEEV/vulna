@@ -258,14 +258,15 @@ impl Device {
                 return Err(DeviceError::Running);
             }
             *launching = Some(cancel.clone());
+            // Under the same locks, so a stop can't slip in before it.
+            let mut state = lock(&self.state);
+            state.browser = BrowserState::Starting;
+            state.error = None;
+            state.viewport = Some(request.viewport);
         }
         // A finger left down on the last browser is not down on this one.
         self.touching.store(false, Ordering::Relaxed);
-        self.set_state(|s| {
-            s.browser = BrowserState::Starting;
-            s.error = None;
-            s.viewport = Some(request.viewport);
-        });
+        self.announce();
         let device = Arc::clone(self);
         tokio::spawn(async move {
             device
@@ -859,7 +860,8 @@ async fn apply_viewport(
     Ok(())
 }
 
-/// An `http` or `https` URL with a host, or `about:blank`.
+/// An `http` or `https` URL with a host, or `about:blank`. Chromium parses
+/// the rest; this keeps out other schemes and URLs without a host.
 fn checked_url(url: &str) -> Result<String, DeviceError> {
     let url = url.trim();
     if url == "about:blank" {
@@ -867,19 +869,35 @@ fn checked_url(url: &str) -> Result<String, DeviceError> {
     }
     let refuse = || {
         DeviceError::Invalid(format!(
-            "the browser opens http and https addresses only, got `{url}`"
+            "the browser opens http and https addresses with a host, got `{url}`"
         ))
     };
-    let uri: http::Uri = url.parse().map_err(|_| refuse())?;
-    let web = uri
-        .scheme_str()
-        .is_some_and(|s| s.eq_ignore_ascii_case("http") || s.eq_ignore_ascii_case("https"));
-    let host = uri.host().is_some_and(|h| !h.is_empty());
-    if web && host {
-        Ok(url.to_owned())
-    } else {
-        Err(refuse())
+    if url.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return Err(refuse());
     }
+    let lower = url.to_ascii_lowercase();
+    let scheme = if lower.starts_with("http://") {
+        "http://".len()
+    } else if lower.starts_with("https://") {
+        "https://".len()
+    } else {
+        return Err(refuse());
+    };
+    let rest = &url[scheme..];
+    let authority = &rest[..rest.find(['/', '?', '#', '\\']).unwrap_or(rest.len())];
+    let host_port = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
+    let host = if let Some(bracketed) = host_port.strip_prefix('[') {
+        bracketed
+            .split_once(']')
+            .map(|(h, _)| h)
+            .ok_or_else(refuse)?
+    } else {
+        host_port.split(':').next().unwrap_or_default()
+    };
+    if host.is_empty() || host.contains(['%', '[', ']', '"', '<', '>', '`', '{', '}', '|', '^']) {
+        return Err(refuse());
+    }
+    Ok(url.to_owned())
 }
 
 #[cfg(test)]
@@ -974,6 +992,9 @@ mod tests {
     #[test]
     fn opens_web_addresses_only() {
         assert!(checked_url("http://localhost:8070/").is_ok());
+        assert!(checked_url("http://127.0.0.1:1/?q=\"hi\"#`x`").is_ok());
+        assert!(checked_url("http://bücher.de/").is_ok());
+        assert!(checked_url("http://user:pw@[::1]:8080/").is_ok());
         assert!(checked_url(" HTTPS://example.com ").is_ok());
         assert!(checked_url("about:blank").is_ok());
         for bad in [
