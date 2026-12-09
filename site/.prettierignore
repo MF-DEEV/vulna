@@ -1,0 +1,7 @@
+bun.lock
+node_modules/
+dist/
+src/index.html
+src/data/session.json
+src/data/presets.json
+src/data/report.md

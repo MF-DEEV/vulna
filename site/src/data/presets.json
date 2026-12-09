@@ -1,0 +1,135 @@
+[
+  {
+    "id": "preset:subway-tunnel",
+    "name": "Subway tunnel",
+    "description": "30 s of a good connection, 10 s with no network at all, then 20 s of 3G while the phone reconnects.",
+    "blocks": [
+      {
+        "name": "tunnel",
+        "track": "network",
+        "start": 30000,
+        "end": 40000,
+        "module": "offline"
+      },
+      {
+        "name": "3G",
+        "track": "network",
+        "start": 40000,
+        "end": 60000,
+        "module": "bandwidth"
+      }
+    ]
+  },
+  {
+    "id": "preset:black-friday",
+    "name": "Black Friday",
+    "description": "Traffic piles up: responses slow down, then the API starts rate limiting with 429s.",
+    "blocks": [
+      {
+        "name": "busy",
+        "track": "network",
+        "start": 0,
+        "end": 20000,
+        "module": "latency"
+      },
+      {
+        "name": "overloaded",
+        "track": "network",
+        "start": 20000,
+        "end": 60000,
+        "module": "latency"
+      },
+      {
+        "name": "rate limited",
+        "track": "api",
+        "start": 20000,
+        "end": 60000,
+        "module": "error"
+      }
+    ]
+  },
+  {
+    "id": "preset:bad-deploy",
+    "name": "Bad deploy",
+    "description": "The backend restarts with 503s, then throws random 502s on cold caches before it settles.",
+    "blocks": [
+      {
+        "name": "restarting",
+        "track": "api",
+        "start": 0,
+        "end": 10000,
+        "module": "error"
+      },
+      {
+        "name": "random 502s",
+        "track": "api",
+        "start": 10000,
+        "end": 40000,
+        "module": "error"
+      },
+      {
+        "name": "cold caches",
+        "track": "network",
+        "start": 10000,
+        "end": 40000,
+        "module": "latency"
+      }
+    ]
+  },
+  {
+    "id": "preset:flaky-mobile",
+    "name": "Flaky mobile",
+    "description": "A phone on the move: 3G that drops to EDGE, a short outage, and downloads that break off now and then.",
+    "blocks": [
+      {
+        "name": "3G",
+        "track": "network",
+        "start": 0,
+        "end": 20000,
+        "module": "bandwidth"
+      },
+      {
+        "name": "EDGE",
+        "track": "network",
+        "start": 20000,
+        "end": 30000,
+        "module": "bandwidth"
+      },
+      {
+        "name": "no signal",
+        "track": "network",
+        "start": 30000,
+        "end": 35000,
+        "module": "offline"
+      },
+      {
+        "name": "3G again",
+        "track": "network",
+        "start": 35000,
+        "end": 60000,
+        "module": "bandwidth"
+      },
+      {
+        "name": "cut downloads",
+        "track": "api",
+        "start": 0,
+        "end": 60000,
+        "module": "drop"
+      }
+    ]
+  },
+  {
+    "id": "preset:bad-data",
+    "name": "Bad data",
+    "description": "The API keeps answering, but a third of its JSON comes back with nulls, wrong types and missing keys.",
+    "blocks": [
+      {
+        "name": "corrupt JSON",
+        "track": "data",
+        "start": 0,
+        "end": 30000,
+        "module": "mutate"
+      }
+    ]
+  }
+]

@@ -46,7 +46,7 @@ Early development. Nothing is released yet, and the CLI, the config format and t
 
 ## Development
 
-The Rust workspace lives in `crates/`, the panel (SolidJS, managed with bun) in `panel/`, the test helpers (a bun workspace) in `packages/`, and the demo shop in `examples/shop`.
+The Rust workspace lives in `crates/`, the panel (SolidJS, managed with bun) in `panel/`, the test helpers (a bun workspace) in `packages/`, the demo shop in `examples/shop`, and a landing page proposal in `site/`.
 
 ```
 cargo fmt --check
@@ -64,6 +64,10 @@ bun run typecheck && bun run lint && bun run format:check && bun run test && bun
 cd ../examples/shop
 bun install
 bun run typecheck && bun run lint && bun run format:check && bun run test
+
+cd ../../site
+bun install
+bun run typecheck && bun run lint && bun run format:check && bun run test && bun run build
 ```
 
 The TypeScript types for the control API are generated from the Rust types into `panel/src/bindings` whenever `cargo test` runs. Commit them with the Rust change; CI fails when they are out of date.
