@@ -595,6 +595,27 @@ pub enum RuleError {
     NetworkLatency { id: String, value: u64 },
 }
 
+impl RuleError {
+    /// The key at fault, as written in `vulna.toml`.
+    #[must_use]
+    pub fn field(&self) -> Option<&'static str> {
+        Some(match self {
+            Self::Probability(_) => "probability",
+            Self::EmptyId | Self::InvalidId(_) | Self::DuplicateId(_) => "id",
+            Self::Method { .. } => "method",
+            Self::Path { .. } => "path",
+            Self::Header { .. } => "header",
+            Self::Delay { field, .. } | Self::Kbps { field, .. } => field,
+            Self::Status { .. } => "status",
+            Self::Mutations { .. } => "mutations",
+            Self::Seed { .. } => "seed",
+            Self::AfterBytes { .. } => "after_bytes",
+            Self::AfterMs { .. } => "after_ms",
+            Self::NetworkLatency { .. } => "latency_ms",
+        })
+    }
+}
+
 #[derive(Clone, Debug)]
 struct Matcher {
     method: Option<Method>,

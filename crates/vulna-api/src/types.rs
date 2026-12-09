@@ -99,6 +99,15 @@ pub struct MutatePreviewRequest {
 #[ts(export)]
 pub struct ApiErrorBody {
     pub error: String,
+    /// The key at fault, as written in `vulna.toml` (`duration_ms`, `status`),
+    /// when the error is about one key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub field: Option<String>,
+    /// The scenario block at fault, by position in its `block` list from 0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub block: Option<u32>,
 }
 
 /// Messages pushed over `GET /api/ws`.

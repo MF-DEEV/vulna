@@ -1,0 +1,725 @@
+import { createEffect, createMemo, createSignal, For, on, onCleanup, Show } from "solid-js";
+import type { Playback } from "../bindings/Playback";
+import type { RuleConfig } from "../bindings/RuleConfig";
+import type { ScenarioConfig } from "../bindings/ScenarioConfig";
+import { api } from "../lib/api";
+import { focusById } from "../lib/focus";
+import type { Scenarios } from "../lib/scenarios";
+import {
+  addBlock,
+  formatClock,
+  isPreset,
+  MAX_SCENARIO_MS,
+  playheadAt,
+  removeBlock,
+  scenarioEnd,
+  scenarioLabel,
+  scenarioLength,
+} from "../lib/timeline";
+import { BlockInspector } from "./BlockInspector";
+import { Timeline } from "./Timeline";
+import { TimeField } from "./TimeField";
+import { WholeNumberField } from "./WholeNumberField";
+
+const ID_PATTERN = /^[A-Za-z0-9_.:-]{1,64}$/;
+
+/** The Scenarios screen: the list on the side, the selected scenario's timeline and player. */
+export function ScenariosView(props: {
+  scenarios: Scenarios;
+  presets: readonly ScenarioConfig[];
+  rules: readonly RuleConfig[];
+  playback: Playback | null;
+  /** `performance.now()` when `playback` arrived. */
+  playbackAt: number;
+  online: boolean;
+  armed: boolean;
+  savePath: string | null;
+  /** Whether the screen is showing, so the playhead only animates then. */
+  visible: boolean;
+  reducedMotion: boolean;
+}) {
+  const all = () => [...props.scenarios.list(), ...props.presets];
+  const [selectedId, setSelectedId] = createSignal<string | null>(null);
+  const [selectedBlock, setSelectedBlock] = createSignal<number | null>(null);
+  const [cue, setCue] = createSignal(0);
+  const [presetLoop, setPresetLoop] = createSignal(false);
+  const [message, setMessage] = createSignal("");
+  const [playError, setPlayError] = createSignal<string | null>(null);
+  const [now, setNow] = createSignal(performance.now());
+  const [confirmDelete, setConfirmDelete] = createSignal(false);
+
+  /**
+   * A scenario this panel just created, copied or renamed. Vulna's echo and
+   * the HTTP answer can come in either order, so until the id shows up the
+   * editor keeps showing `from` (the old id of a rename), and nothing else
+   * gets picked in the meantime.
+   */
+  const [pending, setPending] = createSignal<{ to: string; from: string | null } | null>(null);
+  createEffect(() => {
+    const p = pending();
+    if (p && all().some((s) => s.id === p.to)) setPending(null);
+  });
+
+  // Pick something to show: the playing scenario, else the first one.
+  createEffect(() => {
+    const id = selectedId();
+    if (pending() || (id && all().some((s) => s.id === id))) return;
+    const playing = props.playback?.scenario;
+    setSelectedId(playing ?? all()[0]?.id ?? null);
+    setSelectedBlock(null);
+  });
+
+  const scenario = createMemo(() => {
+    const found = all().find((s) => s.id === selectedId());
+    const from = pending()?.from;
+    return found ?? (from ? (all().find((s) => s.id === from) ?? null) : null);
+  });
+
+  /**
+   * The picked block as it was last seen, so a change from another panel
+   * (a block removed before it, say) doesn't silently move the pick.
+   */
+  let pickedBlock: string | null = null;
+  const pick = (index: number | null) => {
+    setSelectedBlock(index);
+    const block = index === null ? undefined : scenario()?.block[index];
+    pickedBlock = block ? JSON.stringify(block) : null;
+  };
+  createEffect(
+    on(scenario, (s) => {
+      const index = selectedBlock();
+      if (!s || index === null || pickedBlock === null) return;
+      if (JSON.stringify(s.block[index]) === pickedBlock) return;
+      const moved = s.block.findIndex((b) => JSON.stringify(b) === pickedBlock);
+      setSelectedBlock(moved >= 0 ? moved : null);
+      if (moved < 0) pickedBlock = null;
+    }),
+  );
+  const preset = () => {
+    const s = scenario();
+    return s ? isPreset(s) : false;
+  };
+  const readOnly = () => preset() || !props.online;
+  const loaded = () => {
+    const p = props.playback;
+    return p !== null && p.scenario !== null && p.scenario === selectedId();
+  };
+  const state = () => (loaded() ? (props.playback?.state ?? "stopped") : "stopped");
+  const error = () => {
+    const id = selectedId();
+    return id ? (props.scenarios.errorFor(id) ?? null) : null;
+  };
+
+  // The playhead moves between messages: once a frame, or four times a
+  // second with reduced motion.
+  createEffect(() => {
+    if (!props.visible || props.playback?.state !== "playing") return;
+    let frame = 0;
+    let timer: ReturnType<typeof setInterval> | undefined;
+    if (props.reducedMotion) {
+      timer = setInterval(() => setNow(performance.now()), 250);
+    } else {
+      const tick = () => {
+        setNow(performance.now());
+        frame = requestAnimationFrame(tick);
+      };
+      frame = requestAnimationFrame(tick);
+    }
+    onCleanup(() => {
+      cancelAnimationFrame(frame);
+      clearInterval(timer);
+    });
+  });
+  /**
+   * A seek on its way to Vulna: the playhead shows it right away, so arrow
+   * keys pressed in a row each move on from the last one.
+   */
+  const [seeking, setSeeking] = createSignal<{ ms: number; at: number } | null>(null);
+  const playhead = () => {
+    const p = props.playback;
+    if (!loaded() || !p) return cue();
+    const sent = seeking();
+    if (sent && sent.at > props.playbackAt) {
+      const moved = p.state === "playing" ? now() - sent.at : 0;
+      const at = sent.ms + Math.max(moved, 0);
+      return p.loop && p.length_ms > 0 ? at % p.length_ms : Math.min(at, p.length_ms);
+    }
+    return playheadAt(p, props.playbackAt, now());
+  };
+
+  // Keep the cue inside the scenario when it gets shorter.
+  createEffect(
+    on(scenario, (s) => {
+      if (s && cue() >= scenarioLength(s)) setCue(0);
+    }),
+  );
+
+  const edit = (next: ScenarioConfig, immediate: boolean) => {
+    const id = selectedId();
+    if (!id || preset()) return;
+    const index = selectedBlock();
+    const block = index === null ? undefined : next.block[index];
+    if (block) pickedBlock = JSON.stringify(block);
+    props.scenarios.edit(id, () => next, immediate);
+  };
+
+  const play = async () => {
+    const s = scenario();
+    if (!s) return;
+    setPlayError(null);
+    const result =
+      loaded() && state() === "paused"
+        ? await api.resume()
+        : loaded() && state() === "playing"
+          ? await api.pause()
+          : await api.start({
+              scenario: s.id,
+              at_ms: Math.min(cue(), Math.max(scenarioLength(s) - 1, 0)),
+              ...(preset() ? { loop: presetLoop() } : {}),
+            });
+    if (!result.ok) setPlayError(result.message);
+  };
+  const stop = async () => {
+    setPlayError(null);
+    const result = await api.stop();
+    if (!result.ok) setPlayError(result.message);
+  };
+  const seek = (ms: number) => {
+    if (!loaded()) {
+      setCue(ms);
+      return;
+    }
+    setSeeking({ ms, at: performance.now() });
+    void api.seek(ms).then((r) => {
+      if (!r.ok) {
+        setSeeking(null);
+        setPlayError(r.message);
+      }
+    });
+  };
+  const looping = () => {
+    const s = scenario();
+    if (loaded()) return props.playback?.loop ?? false;
+    return preset() ? presetLoop() : (s?.loop ?? false);
+  };
+  const toggleLoop = () => {
+    const s = scenario();
+    if (!s) return;
+    const next = !looping();
+    if (preset()) {
+      setPresetLoop(next);
+      if (loaded())
+        void api.setLoop(next).then((r) => {
+          if (!r.ok) setPlayError(r.message);
+        });
+      return;
+    }
+    // A user scenario keeps its loop in vulna.toml, and the player follows the
+    // edit. The run may have its own setting from a start, so set that too.
+    edit({ ...s, loop: next }, true);
+    if (loaded())
+      void api.setLoop(next).then((r) => {
+        if (!r.ok) setPlayError(r.message);
+      });
+  };
+
+  const add = (track: Parameters<typeof addBlock>[1], at: number) => {
+    const s = scenario();
+    if (!s || readOnly()) return;
+    const added = addBlock(s, track, at);
+    if (!added) {
+      setMessage("That track has no room left.");
+      return;
+    }
+    edit(added.scenario, true);
+    pick(null);
+    setSelectedBlock(added.index);
+    pickedBlock = JSON.stringify(added.scenario.block[added.index]);
+    setMessage(`Added block ${String(added.index + 1)}.`);
+    focusById(`timeline@${String(added.index)}`);
+  };
+  const remove = (index: number) => {
+    const s = scenario();
+    if (!s) return;
+    edit(removeBlock(s, index), true);
+    setSelectedBlock(null);
+    setMessage(`Removed block ${String(index + 1)}.`);
+    const rest = s.block.length - 1;
+    if (rest > 0) focusById(`timeline@${String(Math.min(index, rest - 1))}`);
+    else focusById("tl-add-network");
+  };
+
+  const select = (id: string) => {
+    setSelectedId(id);
+    setSelectedBlock(null);
+    setCue(0);
+    setPresetLoop(false);
+    setIdError(null);
+    setPlayError(null);
+    setConfirmDelete(false);
+  };
+  const create = async () => {
+    const id = await props.scenarios.create();
+    if (id) {
+      select(id);
+      if (!all().some((s) => s.id === id)) setPending({ to: id, from: null });
+      focusById("sc-title");
+    }
+  };
+  const copy = async () => {
+    const s = scenario();
+    if (!s) return;
+    const id = await props.scenarios.copy(s);
+    if (id) {
+      select(id);
+      if (!all().some((s) => s.id === id)) setPending({ to: id, from: null });
+      focusById("sc-title");
+    }
+  };
+  const deleteScenario = async () => {
+    const id = selectedId();
+    if (!id) return;
+    if (await props.scenarios.remove(id)) {
+      setSelectedId(null);
+      focusById("sc-new");
+    }
+  };
+  const rename = async (input: HTMLInputElement) => {
+    const id = selectedId();
+    const next = input.value.trim();
+    if (!id || next === id) return;
+    if (!ID_PATTERN.test(next) || next.startsWith("preset:")) {
+      input.value = id;
+      setMessage("");
+      setIdError(
+        "An id uses letters, digits, -, _, . and : (up to 64), and can't start with preset:.",
+      );
+      return;
+    }
+    setIdError(null);
+    if (pending()) return;
+    setPending({ to: next, from: id });
+    setSelectedId(next);
+    if (!(await props.scenarios.rename(id, next))) {
+      setPending(null);
+      setSelectedId(id);
+      input.value = id;
+    }
+  };
+  const [idError, setIdError] = createSignal<string | null>(null);
+
+  const settingError = (field: string) => {
+    const e = error();
+    return e && e.block === null && e.field === field ? e.message : null;
+  };
+  /** Settings errors open the settings, so they aren't hidden in a closed section. */
+  const settingsRefused = () =>
+    ["name", "id", "length_ms", "seed", "description"].some((f) => settingError(f) !== null) ||
+    idError() !== null;
+  const generalError = () => {
+    const e = error();
+    if (!e) return null;
+    const placed =
+      (e.block !== null && e.block === selectedBlock()) ||
+      (e.block === null &&
+        ["name", "id", "length_ms", "seed", "description"].includes(e.field ?? ""));
+    return placed ? null : e.message;
+  };
+
+  const item = (s: ScenarioConfig) => {
+    const playing = () =>
+      props.playback?.scenario === s.id && props.playback.state !== "stopped"
+        ? props.playback.state
+        : null;
+    return (
+      <li>
+        <button
+          type="button"
+          class="sc-item"
+          aria-current={selectedId() === s.id ? "true" : undefined}
+          onClick={() => {
+            select(s.id);
+          }}
+        >
+          <span class="sc-item-name">{scenarioLabel(s)}</span>
+          <span class="mono sc-item-meta">
+            {formatClock(scenarioLength(s))}, {String(s.block.length)}{" "}
+            {s.block.length === 1 ? "block" : "blocks"}
+            <Show when={playing()}>{(p) => <b>, {p()}</b>}</Show>
+          </span>
+        </button>
+      </li>
+    );
+  };
+
+  const inspected = createMemo(() => {
+    const index = selectedBlock();
+    return index !== null && index < (scenario()?.block.length ?? 0) ? { index } : null;
+  });
+
+  const playLabel = () =>
+    state() === "playing" ? "Pause" : state() === "paused" ? "Resume" : "Play";
+  const otherPlaying = () => {
+    const p = props.playback;
+    if (!p?.scenario || p.scenario === selectedId() || p.state === "stopped") return null;
+    return all().find((s) => s.id === p.scenario) ?? null;
+  };
+
+  return (
+    <section class="sc-view" aria-labelledby="scenarios-title">
+      <div class="rack-head">
+        <div>
+          <h1 id="scenarios-title" class="disp" tabIndex={-1}>
+            Scenarios
+          </h1>
+          <p>
+            A scenario switches disturbances on and off over time, so you can replay a bad commute
+            or a bad deploy. Edits apply while it plays
+            {props.savePath
+              ? ` and are saved to ${props.savePath}`
+              : " and stay in memory (saving is off)"}
+            .
+          </p>
+        </div>
+      </div>
+      <div class="sc-split">
+        <nav class="sc-list" aria-label="Scenarios">
+          <h2 class="lbl">Yours</h2>
+          <ul>
+            <For each={props.scenarios.list()}>{item}</For>
+          </ul>
+          <Show when={props.scenarios.list().length === 0}>
+            <p class="note">None yet. Start one, or copy a preset.</p>
+          </Show>
+          <button
+            type="button"
+            class="btn sc-new"
+            id="sc-new"
+            disabled={!props.online}
+            onClick={() => void create()}
+          >
+            New scenario
+          </button>
+          <Show when={props.scenarios.createError()}>
+            {(m) => (
+              <p class="field-error" role="alert">
+                {m()}
+              </p>
+            )}
+          </Show>
+          <h2 class="lbl">Presets</h2>
+          <ul>
+            <For each={props.presets}>{item}</For>
+          </ul>
+        </nav>
+
+        <Show
+          when={scenario()}
+          fallback={<p class="empty sc-empty">Pick a scenario or start a new one.</p>}
+        >
+          {(s) => (
+            <div class="sc-editor">
+              <header class="sc-h">
+                <div>
+                  <div class="mono sc-id">
+                    {s().id}
+                    {preset() ? " · preset, read-only" : ""}
+                  </div>
+                  <h2 class="disp" id="sc-title" tabIndex={-1}>
+                    {scenarioLabel(s())}
+                  </h2>
+                  <Show when={s().description}>
+                    <p class="sc-desc">{s().description}</p>
+                  </Show>
+                </div>
+                <div class="sc-actions">
+                  <Show
+                    when={!preset()}
+                    fallback={
+                      <button
+                        type="button"
+                        class="btn"
+                        disabled={!props.online}
+                        onClick={() => void copy()}
+                      >
+                        Save a copy to edit
+                      </button>
+                    }
+                  >
+                    <span class="mod-state mono" aria-live="polite">
+                      {props.scenarios.pending(s().id) ? "saving…" : ""}
+                    </span>
+                    <button
+                      type="button"
+                      class="btn ghost"
+                      disabled={!props.online}
+                      onClick={() => void copy()}
+                    >
+                      Duplicate
+                    </button>
+                    <button
+                      type="button"
+                      class="remove mono"
+                      classList={{ confirm: confirmDelete() }}
+                      disabled={!props.online}
+                      onClick={() => {
+                        if (!confirmDelete()) {
+                          setConfirmDelete(true);
+                          return;
+                        }
+                        setConfirmDelete(false);
+                        void deleteScenario();
+                      }}
+                      onBlur={() => setConfirmDelete(false)}
+                      onKeyDown={(ev) => {
+                        if (ev.key === "Escape") setConfirmDelete(false);
+                      }}
+                    >
+                      {confirmDelete() ? "Confirm delete" : "Delete"}
+                      <span class="sr-only"> {scenarioLabel(s())}</span>
+                    </button>
+                  </Show>
+                </div>
+              </header>
+
+              <div class="transport" role="group" aria-label="Player">
+                <button
+                  type="button"
+                  class="btn tp-play"
+                  disabled={!props.online || scenarioLength(s()) === 0}
+                  aria-describedby="tp-note"
+                  onClick={() => void play()}
+                >
+                  {playLabel()}
+                </button>
+                <button
+                  type="button"
+                  class="btn"
+                  disabled={!props.online || !loaded() || state() === "stopped"}
+                  onClick={() => void stop()}
+                >
+                  Stop
+                </button>
+                <span class="tp-loop">
+                  <button
+                    type="button"
+                    class="sw"
+                    role="switch"
+                    id="tp-loop"
+                    aria-checked={looping()}
+                    aria-label="Loop"
+                    disabled={!props.online}
+                    onClick={toggleLoop}
+                  />
+                  <span class="lbl" aria-hidden="true">
+                    Loop
+                  </span>
+                </span>
+                <span class="tp-clock mono" aria-hidden="true">
+                  {formatClock(playhead())} / {formatClock(scenarioLength(s()))}
+                </span>
+                <span class="tp-state mono" role="status">
+                  {state() === "playing"
+                    ? `playing${(props.playback?.iteration ?? 0) > 0 ? `, pass ${String((props.playback?.iteration ?? 0) + 1)}` : ""}`
+                    : state() === "paused"
+                      ? `paused at ${formatClock(props.playback?.position_ms ?? 0)}`
+                      : "stopped"}
+                </span>
+              </div>
+              <p class="hint" id="tp-note">
+                {scenarioLength(s()) === 0
+                  ? "Nothing to play yet: add a block."
+                  : props.armed
+                    ? "Play starts from the marker on the ruler. SAFE pauses it."
+                    : "Play starts from the marker on the ruler and arms Vulna. SAFE pauses it."}
+              </p>
+              <Show when={otherPlaying()}>
+                {(other) => (
+                  <p class="note">
+                    {scenarioLabel(other())} is playing. Play here to switch to this one.
+                  </p>
+                )}
+              </Show>
+              <Show when={playError()}>
+                {(m) => (
+                  <p class="field-error" role="alert">
+                    {m()}
+                  </p>
+                )}
+              </Show>
+              <Show when={generalError()}>
+                {(m) => (
+                  <p class="field-error" role="alert">
+                    {m()}
+                  </p>
+                )}
+              </Show>
+
+              <Timeline
+                scenario={s()}
+                readOnly={readOnly()}
+                readOnlyReason={
+                  preset()
+                    ? "Presets can't be changed. Save a copy to edit it."
+                    : "Vulna is not reachable, so changes can't be saved."
+                }
+                playhead={playhead()}
+                loaded={loaded()}
+                active={props.playback?.active ?? []}
+                selected={selectedBlock()}
+                invalid={error()?.block ?? null}
+                onSelect={pick}
+                onChange={edit}
+                onAdd={add}
+                onRemove={remove}
+                onSeek={seek}
+                announce={setMessage}
+              />
+              <p class="sr-only" role="status" aria-live="polite">
+                {message()}
+              </p>
+
+              {/* Keyed by block, so each block's controls start from their own ranges. */}
+              <Show when={inspected()} keyed>
+                {(picked) => (
+                  <BlockInspector
+                    scenario={s()}
+                    index={picked.index}
+                    readOnly={readOnly()}
+                    rules={props.rules}
+                    error={error()}
+                    onChange={edit}
+                    onRemove={() => {
+                      remove(picked.index);
+                    }}
+                  />
+                )}
+              </Show>
+
+              <Show when={!preset()}>
+                <details class="more-d sc-settings" open={settingsRefused()}>
+                  <summary>Scenario settings</summary>
+                  <div class="mod-patch">
+                    <label class="lbl" for="sc-name">
+                      Name
+                    </label>
+                    <input
+                      id="sc-name"
+                      class="mono"
+                      value={s().name ?? ""}
+                      placeholder={s().id}
+                      maxLength={80}
+                      autocomplete="off"
+                      disabled={readOnly()}
+                      aria-describedby={settingError("name") ? "sc-name-error" : undefined}
+                      onChange={(ev) => {
+                        const name = ev.currentTarget.value.trim();
+                        const next = { ...s() };
+                        if (name) next.name = name;
+                        else delete next.name;
+                        edit(next, true);
+                      }}
+                    />
+                    <Note id="sc-name-error" message={settingError("name")} />
+                    <label class="lbl" for="sc-id">
+                      Id
+                    </label>
+                    <input
+                      id="sc-id"
+                      class="mono"
+                      value={s().id}
+                      autocomplete="off"
+                      spellcheck={false}
+                      disabled={readOnly()}
+                      aria-describedby={
+                        idError() || settingError("id") ? "sc-id-hint sc-id-error" : "sc-id-hint"
+                      }
+                      aria-invalid={idError() || settingError("id") ? "true" : undefined}
+                      onChange={(ev) => void rename(ev.currentTarget)}
+                    />
+                    <p class="hint" id="sc-id-hint">
+                      How vulna.toml and the API name it. It plays on when renamed.
+                    </p>
+                    <Note id="sc-id-error" message={idError() ?? settingError("id")} />
+                    <label class="lbl" for="sc-desc">
+                      About
+                    </label>
+                    <textarea
+                      id="sc-desc"
+                      aria-describedby={settingError("description") ? "sc-desc-error" : undefined}
+                      class="mono"
+                      rows={2}
+                      maxLength={500}
+                      value={s().description ?? ""}
+                      placeholder="optional"
+                      disabled={readOnly()}
+                      onChange={(ev) => {
+                        const description = ev.currentTarget.value.trim();
+                        const next = { ...s() };
+                        if (description) next.description = description;
+                        else delete next.description;
+                        edit(next, true);
+                      }}
+                    />
+                    <Note id="sc-desc-error" message={settingError("description")} />
+                    <TimeField
+                      id="sc-length"
+                      label="Length"
+                      name="Scenario length, in seconds"
+                      placeholder={`${String(scenarioEnd(s()) / 1000)} (the last block's end)`}
+                      hint="Leave it empty to end with the last block. A longer one adds a quiet stretch."
+                      optional
+                      value={s().length_ms}
+                      min={Math.max(scenarioEnd(s()), 1)}
+                      max={MAX_SCENARIO_MS}
+                      disabled={readOnly()}
+                      serverError={settingError("length_ms") ? "sc-length-error" : undefined}
+                      onCommit={(ms) => {
+                        const next = { ...s() };
+                        if (ms === undefined) delete next.length_ms;
+                        else next.length_ms = ms;
+                        edit(next, true);
+                      }}
+                    />
+                    <Note id="sc-length-error" message={settingError("length_ms")} />
+                    <WholeNumberField
+                      id="sc-seed"
+                      label="Seed"
+                      name="Scenario seed"
+                      placeholder="global seed"
+                      hint="A seed makes each pass roll the same way."
+                      noun="A seed"
+                      max={Number.MAX_SAFE_INTEGER}
+                      value={s().seed}
+                      disabled={readOnly()}
+                      serverError={settingError("seed") ? "sc-seed-error" : undefined}
+                      onCommit={(seed) => {
+                        const next = { ...s() };
+                        if (seed === undefined) delete next.seed;
+                        else next.seed = seed;
+                        edit(next, true);
+                      }}
+                    />
+                    <Note id="sc-seed-error" message={settingError("seed")} />
+                  </div>
+                </details>
+              </Show>
+            </div>
+          )}
+        </Show>
+      </div>
+    </section>
+  );
+}
+
+function Note(props: { id: string; message: string | null }) {
+  return (
+    <Show when={props.message}>
+      {(message) => (
+        <p class="field-error" role="alert" id={props.id}>
+          {message()}
+        </p>
+      )}
+    </Show>
+  );
+}

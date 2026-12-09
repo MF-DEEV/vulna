@@ -19,6 +19,10 @@ const LABEL = Object.fromEntries(MUTATIONS.map((m) => [m.kind, m.label]));
  */
 export function MutatePreview(props: {
   rule: MutateRule;
+  /** Prefix for element ids; the rule id by default. */
+  domId?: string;
+  /** The name in the heading; the rule id by default. */
+  label?: string;
   online: boolean;
   /** Pins the seed of a preview on the module, so traffic changes the same way. */
   onKeepSeed: (seed: number) => void;
@@ -31,7 +35,7 @@ export function MutatePreview(props: {
   const [result, setResult] = createSignal<(MutationPreview & { sample: string }) | null>(null);
   const [error, setError] = createSignal<string | null>(null);
   const [busy, setBusy] = createSignal(false);
-  const id = () => props.rule.id;
+  const id = () => props.domId ?? props.rule.id;
 
   const run = async () => {
     setBusy(true);
@@ -73,7 +77,7 @@ export function MutatePreview(props: {
     >
       <div class="preview-h">
         <h2 id={`${id()}-preview-title`} class="disp">
-          Preview {id()}
+          Preview {props.label ?? props.rule.id}
         </h2>
         <button
           type="button"

@@ -139,12 +139,14 @@ impl ConfigStore {
         }
         let rules_changed = saved.rules != current.rules;
         let set = RuleSet::new(saved.rules.clone()).map_err(|e| match e {
-            RuleError::DuplicateId(id) => ApiError::conflict(format!("rule `{id}` already exists")),
-            other => ApiError::invalid(other.to_string()),
+            RuleError::DuplicateId(id) => {
+                ApiError::conflict(format!("rule `{id}` already exists")).at(Some("id"), None)
+            }
+            other => ApiError::invalid(other.to_string()).at(other.field(), None),
         })?;
         scenario::validate_all(&saved.scenarios, &set).map_err(|e| match e {
             ScenarioError::DuplicateId(id) => {
-                ApiError::conflict(format!("scenario `{id}` already exists"))
+                ApiError::conflict(format!("scenario `{id}` already exists")).at(Some("id"), None)
             }
             ScenarioError::MissingRule {
                 scenario,
@@ -153,7 +155,10 @@ impl ConfigStore {
             } if rules_changed => ApiError::conflict(format!(
                 "rule `{rule}` is used by scenario `{scenario}` (block {block}); take it out of the scenario first"
             )),
-            other => ApiError::invalid(other.to_string()),
+            other => {
+                let (field, block) = (other.field(), other.block());
+                ApiError::invalid(other.to_string()).at(field, block)
+            }
         })?;
 
         if let Some(path) = self.path.clone() {

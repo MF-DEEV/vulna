@@ -251,6 +251,48 @@ fn validation_names_the_field() {
 }
 
 #[test]
+fn errors_name_the_field_and_block() {
+    let located = |src: &str| match parse(src) {
+        Err(ConfigError::Scenario(e)) => (e.field(), e.block()),
+        other => panic!("expected a scenario error, got {other:?}"),
+    };
+    let head = "[[scenario]]\nid = \"s\"\n";
+    let block = |rest: &str| {
+        format!("[[scenario.block]]\ntrack = \"api\"\nstart_ms = 0\nduration_ms = 10\n{rest}\n")
+    };
+    let ok = block("module = \"offline\"");
+    assert_eq!(
+        located(&format!(
+            "{head}{ok}{}",
+            block("module = \"error\"\nstatus = 200")
+                .replace("track = \"api\"", "track = \"data\"")
+        )),
+        (Some("status"), Some(1))
+    );
+    assert_eq!(
+        located(&format!(
+            "{head}{ok}{}",
+            block("module = \"latency\"\ndelay_ms = 5\nmethod = \"G T\"")
+                .replace("track = \"api\"", "track = \"data\"")
+        )),
+        (Some("method"), Some(1))
+    );
+    assert_eq!(
+        located(&format!("{head}{ok}{ok}")),
+        (Some("start_ms"), Some(1))
+    );
+    assert_eq!(
+        located(&format!("{head}{}", block("rules = [\"x\"]"))),
+        (Some("rules"), Some(0))
+    );
+    assert_eq!(
+        located(&format!("{head}seed = 9007199254740992\n")),
+        (Some("seed"), None)
+    );
+    assert_eq!(located("[[scenario]]\nid = \"\"\n"), (Some("id"), None));
+}
+
+#[test]
 fn presets_are_valid_and_reserved() {
     let ids: Vec<&str> = presets::all().iter().map(|s| s.id.as_str()).collect();
     for wanted in [

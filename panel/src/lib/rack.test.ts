@@ -117,6 +117,20 @@ describe("rack store", () => {
     dispose();
   });
 
+  test("the key Vulna names beats a guess from the message", async () => {
+    // The message mentions `delay_ms`, but Vulna says the fault is the jitter.
+    handler = () =>
+      json(422, {
+        error: "rule `LAT-01`: delay_ms plus jitter_ms is too much",
+        field: "jitter_ms",
+      });
+    const { rack, dispose } = setup([lat()]);
+    rack.edit("LAT-01", "delay", (r) => ({ ...r, path: "/x" }), true);
+    await tick(10);
+    expect(rack.errorFor("LAT-01")?.field).toBe("jitter");
+    dispose();
+  });
+
   test("a failed remove drops unsaved edits; a 404 counts as removed", async () => {
     handler = (m) => (m === "DELETE" ? json(409, { error: "changed outside" }) : json(200, {}));
     const { rack, dispose } = setup([lat()]);

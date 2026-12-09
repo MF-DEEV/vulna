@@ -1,6 +1,7 @@
 import { batch, createSignal, type Accessor } from "solid-js";
 import type { RequestEvent } from "../bindings/RequestEvent";
 import type { RuleConfig } from "../bindings/RuleConfig";
+import type { ScenarioConfig } from "../bindings/ScenarioConfig";
 import type { ServerMessage } from "../bindings/ServerMessage";
 import type { Status } from "../bindings/Status";
 import { EventBuffer, type Gap } from "./buffer";
@@ -16,6 +17,9 @@ export type Connection = "connecting" | "open" | "closed";
 export interface Live {
   status: Accessor<Status | null>;
   rules: Accessor<RuleConfig[]>;
+  scenarios: Accessor<ScenarioConfig[]>;
+  /** `performance.now()` when `status().playback` last arrived. */
+  playbackAt: Accessor<number>;
   connection: Accessor<Connection>;
   /** All buffered events in arrival order. Tracks updates. */
   events: Accessor<readonly RequestEvent[]>;
@@ -27,6 +31,8 @@ export interface Live {
 export function createLive(base: URL = new URL(window.location.href)): Live {
   const [status, setStatus] = createSignal<Status | null>(null);
   const [rules, setRules] = createSignal<RuleConfig[]>([]);
+  const [scenarios, setScenarios] = createSignal<ScenarioConfig[]>([]);
+  const [playbackAt, setPlaybackAt] = createSignal(0);
   const [connection, setConnection] = createSignal<Connection>("connecting");
   const [version, setVersion] = createSignal(0);
 
@@ -66,6 +72,8 @@ export function createLive(base: URL = new URL(window.location.href)): Live {
         batch(() => {
           setStatus(message.status);
           setRules(message.rules);
+          setScenarios(message.scenarios);
+          setPlaybackAt(performance.now());
         });
         const gap = buffer.hello(message.status.run_id, message.events);
         scheduleFlush();
@@ -90,7 +98,13 @@ export function createLive(base: URL = new URL(window.location.href)): Live {
         setStatus((s) => (s ? { ...s, capture: message.capture } : s));
         break;
       case "playback":
-        setStatus((s) => (s ? { ...s, playback: message.playback } : s));
+        batch(() => {
+          setStatus((s) => (s ? { ...s, playback: message.playback } : s));
+          setPlaybackAt(performance.now());
+        });
+        break;
+      case "scenarios":
+        setScenarios(message.scenarios);
         break;
       case "lagged":
         // A fresh `hello` follows.
@@ -130,6 +144,8 @@ export function createLive(base: URL = new URL(window.location.href)): Live {
   return {
     status,
     rules,
+    scenarios,
+    playbackAt,
     connection,
     events: () => {
       version();
