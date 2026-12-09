@@ -115,7 +115,7 @@ impl Session {
 
         let mut sinks: Vec<Arc<dyn EventSink>> = vec![state.event_sink()];
         if !options.quiet {
-            sinks.push(Arc::new(log::TerminalLog::spawn()));
+            sinks.push(Arc::new(log::TerminalLog::spawn(run)));
         }
         let sink: Arc<dyn EventSink> = Arc::new(Tee(sinks));
 

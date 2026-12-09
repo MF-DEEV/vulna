@@ -579,6 +579,41 @@ fn stdout_belongs_to_the_command() {
 }
 
 #[test]
+fn the_request_log_stays_out_of_the_commands_stdout() {
+    let dir = temp_dir("request-log");
+    let up = upstream();
+    let script = r#"
+        for i in 1 2 3; do curl -s -o /dev/null "$VULNA_PROXY_URL/api/items/$i"; done
+        echo CMD-OUT
+    "#;
+    let mut command = Command::new(env!("CARGO_BIN_EXE_vulna"));
+    strip_vulna_env(&mut command);
+    // Without -q, so the request log is on.
+    let output = command
+        .current_dir(&dir.0)
+        .args([
+            "run",
+            "-p",
+            "0",
+            "--panel-port",
+            "0",
+            "-t",
+            &up,
+            "-s",
+            "preset:bad-deploy",
+        ])
+        .args(["--", "sh", "-c", script])
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "CMD-OUT\n");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(stderr.matches("/api/items/").count(), 3, "{stderr}");
+    assert!(stderr.contains("503"), "{stderr}");
+}
+
+#[test]
 fn a_hangup_stops_the_run_like_sigterm() {
     let dir = temp_dir("sighup");
     let up = upstream();

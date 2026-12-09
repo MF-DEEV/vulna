@@ -56,16 +56,18 @@ fn main() -> ExitCode {
 
 /// Runs until Ctrl-C or SIGTERM, or until a server fails.
 async fn serve(options: &Options) -> anyhow::Result<()> {
+    // Listening before the banner goes out, so a signal sent as soon as it
+    // shows stops Vulna cleanly instead of killing it.
+    let mut signals = Signals::new()
+        .inspect_err(|err| tracing::error!(error = %err, "failed to listen for signals"))
+        .ok();
     let session = Session::start(options, options.save_path(), false).await?;
     let signal = async {
-        match Signals::new() {
-            Ok(mut signals) => {
+        match &mut signals {
+            Some(signals) => {
                 signals.recv().await;
             }
-            Err(err) => {
-                tracing::error!(error = %err, "failed to listen for signals");
-                std::future::pending::<()>().await;
-            }
+            None => std::future::pending::<()>().await,
         }
     };
     tokio::select! {
