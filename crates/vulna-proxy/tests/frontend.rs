@@ -11,7 +11,7 @@ use hyper_util::{
     client::legacy::Client,
     rt::{TokioExecutor, TokioIo},
 };
-use tokio::net::TcpListener;
+use tokio::net::{TcpListener, TcpSocket};
 use tokio_tungstenite::tungstenite::Message;
 use vulna_proxy::{FRAME_SCRIPT_PATH, Frontend};
 
@@ -192,9 +192,7 @@ async fn keeps_redirects_on_the_frontend_port() {
 
 #[tokio::test]
 async fn explains_an_unreachable_frontend() {
-    let closed = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let dead = closed.local_addr().unwrap();
-    drop(closed);
+    let (_refusing, dead) = refusing_addr();
     let (addr, _stop) = serve(&format!("http://{dead}")).await;
 
     let page = get(addr, "/", "document").await;
@@ -231,4 +229,13 @@ async fn tunnels_hot_reload_websockets() {
     socket.send(Message::text("update")).await.unwrap();
     let reply = socket.next().await.unwrap().unwrap();
     assert_eq!(reply.into_text().unwrap().as_str(), "update");
+}
+
+/// An address that refuses connections while the socket lives: bound but never
+/// listening, so no other test can take the port in the meantime.
+fn refusing_addr() -> (TcpSocket, SocketAddr) {
+    let socket = TcpSocket::new_v4().unwrap();
+    socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let addr = socket.local_addr().unwrap();
+    (socket, addr)
 }
