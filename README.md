@@ -8,7 +8,7 @@ It works with any app that talks HTTP to an API, web apps and React Native or Ex
 
 ![The Monitor: a sphere of particles where every request of the demo shop flows into the core, broken ones in red-orange, next to the share of requests a module hit and the p95. The pointer turns the sphere and rests on a request to show its method, path and status.](docs/media/hero.gif)
 
-Every recording in this README is the real panel and the real binary, breaking the [demo shop](examples/shop/README.md). Scripts in [`scripts/demos`](scripts/demos) record them, so any of them can be recorded again when its feature changes.
+Every recording in this README is the real panel and the real binary, breaking the [demo shop](examples/shop/README.md). Scripts in [`scripts/demos`](scripts/demos) record them, so any of them can be recorded again when its feature changes. The longer ones play back a little faster than they happened.
 
 ## Contents
 
@@ -59,7 +59,7 @@ Vulna sits between your app and its API. Your app sends its calls to the proxy (
 
 The terminal prints where everything listens, then one line per request, tagged with what a module did to it. Rules, scenarios and upstreams live in `vulna.toml` in your app's repo, so the whole team breaks things the same way.
 
-![A terminal: cat vulna.toml shows two upstreams and two rules, then vulna --arm prints its banner with the proxy, the panel and both upstreams, and request lines scroll by, some tagged +1200ms latency:slow-catalog and 404 error:images-404.](docs/media/cli.gif)
+![A terminal: cat vulna.toml shows two upstreams and two rules, then vulna --arm prints its banner with the proxy, the panel and both upstreams, and request lines scroll by, some tagged with the delay latency:slow-catalog added and 404 error:images-404.](docs/media/cli.gif)
 
 Guides: [Getting started](docs/getting-started.md), [web apps](docs/web.md), [mobile apps](docs/mobile.md), [configuration](docs/configuration.md).
 
@@ -69,43 +69,43 @@ A rule matches requests by method, path glob and header, fires on a share of the
 
 #### Latency
 
-Holds the response for a delay, plus or minus some jitter. The log tags the request with the delay it added.
+Holds the response for a delay, plus or minus some jitter. The log tags the request with the delay it added. See [Latency](docs/rules.md#latency).
 
 ![The shop's catalogue in a phone frame: picking a category shows "Loading prints…" for a second and a half, while the log tags each catalogue request +1300ms and so on.](docs/media/module-latency.gif)
 
 #### Bandwidth
 
-Slows matching requests down to a network: EDGE, 3G, 4G and Wi-Fi from Apple's Network Link Conditioner, or your own rates and round trip. Requests one rule slows share its rate, the way parallel downloads share a phone's connection.
+Slows matching requests down to a network: EDGE, 3G, 4G and Wi-Fi from Apple's Network Link Conditioner, or your own rates and round trip. Requests one rule slows share its rate, the way parallel downloads share a phone's connection. See [Bandwidth](docs/rules.md#bandwidth).
 
 ![A print's page over EDGE: its large image paints slowly from the top while the log tags the image requests throttled EDGE.](docs/media/module-bandwidth.gif)
 
 #### Error
 
-Replaces the response with any 4xx or 5xx, optionally with a body of your own. The request still reaches your API first, so the log shows what the API said next to what the app got, and the upstream's CORS headers stay on the answer.
+Replaces the response with any 4xx or 5xx, optionally with a body of your own. The request still reaches your API first, so the log shows what the API said next to what the app got, and the upstream's CORS headers stay on the answer. See [Error](docs/rules.md#error).
 
-![Picking a category turns into "Something went wrong on our side, the server answered 500" with a Try again button, and the log shows 200 struck through next to 500 injected.](docs/media/module-error.gif)
+![With catalog-500 on, the shop's catalogue shows "Something went wrong on our side, the server answered 500" with a Try again button. Picking a category and pressing Try again get the same answer, and the log shows the upstream's 200 struck through next to 500 injected.](docs/media/module-error.gif)
 
 #### Timeout
 
-Gives up after a limit and answers 504 (or another status), the way a gateway in front of a slow backend does.
+Gives up after a limit and answers 504 (or another status), the way a gateway in front of a slow backend does. See [Timeout](docs/rules.md#timeout).
 
-![Opening a print: the page waits two seconds, then shows an error, and the log tags the request 504.](docs/media/module-timeout.gif)
+![Opening a print: every try waits two seconds and gets a 504, the shop says Still trying, attempt 3 of 3, and the log tags each request 504.](docs/media/module-timeout.gif)
 
 #### Drop
 
-Breaks the connection instead of the response: before the headers, partway through the body, or by holding it open and never answering.
+Breaks the connection instead of the response: before the headers, partway through the body, or by holding it open and never answering. See [Drop](docs/rules.md#drop).
 
 ![Opening a print with the hang mode on: the page shows "Loading print…" and, after five seconds, "The shop is taking too long to answer" with Try again, while the log marks the request hung.](docs/media/module-drop.gif)
 
 #### Offline
 
-Acts as if the network went away: matching requests never reach the API, and Vulna resets their connections. An Offline rule on every request takes the network down, open connections included.
+Acts as if the network went away: matching requests never reach the API, and Vulna resets their connections. An Offline rule on every request takes the network down, open connections included. See [Offline](docs/rules.md#offline).
 
-![With the whole API offline, picking a category ends in "Can't reach the shop" after the shop's retries, and the log lists the reset connections.](docs/media/module-offline.gif)
+![With the whole API offline, the shop shows "Can't reach the shop". Picking a category ends the same way after the shop's retries, and the log lists the reset connections.](docs/media/module-offline.gif)
 
 #### Mutate
 
-Corrupts JSON responses: nulls, wrong types, missing keys, empty arrays, very long strings and odd characters, in a share of the values. "Preview on a sample" runs the module's settings on a document you can edit and shows it before and after, so you can find a seed you like and keep it.
+Corrupts JSON responses: nulls, wrong types, missing keys, empty arrays, very long strings and odd characters, in a share of the values. "Preview on a sample" runs the module's settings on a document you can edit and shows it before and after, so you can find a seed you like and keep it. See [Mutate](docs/rules.md#mutate).
 
 ![The catalog-junk module in the Rack: two more mutations are switched on, the preview opens with the sample before and after, Mutate again changes other values, and Keep seed pins the seed on the module.](docs/media/module-mutate.gif)
 
@@ -127,7 +127,7 @@ If someone edits the rules in `vulna.toml` by hand while Vulna runs, the next ed
 
 ### The Monitor
 
-The Monitor shows the live traffic. The sphere at the top (in the first recording of this README) draws every request as a particle flowing into its core: slow ones drift, broken ones flare red-orange, mutated ones glitch. Drag it to turn it, hover a particle to read its request, and click one to open it. Around it are the share of requests a module hit and the p95, throughput, an Activity list of what Vulna did, a card for each module that is on, a 60-second chart where every request is a line, and an endpoint table with how many requests reached the app whole. See [the panel](docs/panel.md#monitor).
+The Monitor's sphere (the first recording in this README) draws every request as a particle flowing into its core: slow ones drift, broken ones flare red-orange, mutated ones glitch. Drag it to turn it, hover a particle to read its request, and click one to open it. Around it are the share of requests a module hit and the p95, throughput, an Activity list of what Vulna did, a card for each module that is on, a 60-second chart where every request is a line, and an endpoint table with how many requests reached the app whole. See [the panel](docs/panel.md#monitor).
 
 ![The whole Monitor with traffic flowing: the hero card, throughput and Activity, module cards with their small spheres, the 60-second chart, and the endpoint table, where Inspect opens an endpoint's newest broken request.](docs/media/monitor-dashboard.gif)
 
@@ -161,7 +161,7 @@ A scenario exports as TOML or JSON together with the Rack rules it uses, and imp
 
 ### The command palette
 
-⌘K (Ctrl K) opens a palette for the common actions: arm and disarm, switch tabs, add modules, turn rules on and off, change a Bandwidth profile, turn body capture on, export HAR, play, pause and stop scenarios, import one, and pause the panel's motion. The whole panel works with the keyboard alone and from about 400 px wide. See [the keyboard](docs/panel.md#keyboard).
+⌘K (Ctrl K) opens a palette for the common actions: arm and disarm, switch tabs, add modules, turn rules on and off, change a Bandwidth profile, turn body capture on and off, export HAR, play, pause, resume and stop scenarios, import one, and pause the panel's motion. The whole panel works with the keyboard alone and from about 400 px wide. See [the keyboard](docs/panel.md#keyboard).
 
 ![⌘K, "arm" and Enter arms Vulna; ⌘K, "subway" and Enter plays the subway tunnel preset; ⌘K and "catalog-500" turns that rule on, and the Monitor's Activity shows each step.](docs/media/palette.gif)
 
@@ -171,37 +171,37 @@ The Device tab shows your app next to its traffic: the screen on the left, the c
 
 #### Frame
 
-Pass `--frontend` with your dev server, and Vulna serves your web app on a port of its own and frames it in the panel. Pick Phone, Tablet, Laptop or Fill, rotate it, and type a path in the address bar.
+Pass `--frontend` with your dev server, and Vulna serves your web app on a port of its own and frames it in the panel. Pick Phone, Tablet, Laptop or Fill, rotate it, and type a path in the address bar. See [Frame](docs/device-view.md#frame).
 
 ![The shop in the frame at phone size, then tablet, laptop and fill, back to phone, rotated and back, and /p/orbit typed into the address bar.](docs/media/device-frame.gif)
 
 #### Chromium
 
-Vulna runs your app in a headless Chromium of its own and streams its screen. Phone and tablet sizes get a mobile user agent and touch input. It records every frame, so picking a request in the log jumps the screen to what the app showed 0.6 s after the response, and Live goes back.
+Vulna runs your app in a headless Chromium of its own and streams its screen. Phone and tablet sizes get a mobile user agent and touch input. It records every frame, so picking a request in the log jumps the screen to what the app showed 0.6 s after the response, and Live goes back. See [Chromium](docs/device-view.md#chromium).
 
 ![Start Chromium opens the shop. A tap on Landscape loads that category, ⌘K turns catalog-500 on, a tap on Abstract shows the shop's error, and picking the earlier requests in the log replays those moments on the screen.](docs/media/device-chromium.gif)
 
 #### Screenshots
 
-Switch on "Screenshot when a module fires" (or pass `--screenshots`) and Vulna keeps the screen as it stood after every request a module broke. The gallery shows what the user saw at each one, and picking a screenshot opens its request.
+Switch on "Screenshot when a module fires" (or pass `--screenshots`) and Vulna keeps the screen as it stood 0.6 s after every request a module fired on, at most one a second. The gallery shows what the user saw at each one, and picking a screenshot opens its request. See [Screenshots](docs/device-view.md#screenshots).
 
 ![With every catalogue request answered 503, two taps on categories leave a row of screenshots of the shop's error. The gallery opens, and picking one shows its request and that moment of the recording.](docs/media/device-screenshots.gif)
 
 #### Android
 
-Vulna mirrors an Android phone or emulator the way scrcpy does, without scrcpy's window: the screen streams into the panel, clicks and drags go back as touches, and the proxy's port becomes the device's own `localhost`. It needs adb and scrcpy 4 or later.
+Vulna mirrors an Android phone or emulator the way scrcpy does, without scrcpy's window: the screen streams into the panel, clicks and drags go back as touches, and the proxy's port becomes the device's own `localhost`. It needs adb and scrcpy 4 or later. See [Android](docs/device-view.md#android).
 
 ![An Android emulator mirrored in the panel: Mirror opens the shop in the device's browser, a tap on Landscape shows Loading prints while a Latency rule holds the catalogue, and a drag scrolls the list like a finger.](docs/media/device-android.gif)
 
 #### iOS Simulator
 
-Vulna shows an iOS Simulator, view-only, from `simctl` screenshots about three times a second, and opens your app in the simulator's Safari. It needs a Mac with Xcode. Input and live video are on the roadmap ([#34](https://github.com/MF-DEEV/vulna/issues/34)).
+Vulna shows an iOS Simulator, view-only, from `simctl` screenshots about three times a second, and opens your app in the simulator's Safari. It needs a Mac with Xcode. Input and live video are on the roadmap ([#34](https://github.com/MF-DEEV/vulna/issues/34)). See [iOS Simulator](docs/device-view.md#ios-simulator).
 
 ![An iOS Simulator in the panel: Mirror shows its screen and opens the shop in its Safari, the catalogue answers 500, and picking that request in the log replays that moment of the simulator's screen next to its details.](docs/media/device-ios.gif)
 
 ### CI
 
-`vulna run` plays a scenario around your test command, with nobody at the panel. The command gets `VULNA_PROXY_URL` and `VULNA_PANEL_URL`, Vulna passes Ctrl-C and SIGTERM on to the command's whole process group, and it exits with the command's code. `--expect` checks the session report: `--expect 'scenario_fired>=1'` fails a run in which the app never talked to the proxy, with exit code 69. See [CI and `vulna run`](docs/ci.md).
+`vulna run` plays a scenario around your test command, with nobody at the panel. The command gets `VULNA_PROXY_URL` and `VULNA_PANEL_URL`, Vulna passes Ctrl-C and SIGTERM on to the command's whole process group, and it exits with the command's code. `--expect` checks the session report: `--expect 'scenario_fired>=1'` fails a run in which the scenario never touched a request, which usually means the app wasn't talking to the proxy. A failed check turns a passing command's 0 into 69. See [CI and `vulna run`](docs/ci.md).
 
 ![A terminal: vulna run plays a scenario that answers half the orders 503 around a script that retries, the script passes and the run exits 0. The same run with --expect 'failed<=0' exits 69, since the check failed even though the command passed.](docs/media/ci-run.gif)
 
@@ -213,13 +213,13 @@ The [Playwright helper](docs/test-helpers.md#playwright) gives each test a `vuln
 
 ![A terminal: vulna run around the shop's Playwright tests that look for its bugs. The tests pass one by one, and the run exits 0.](docs/media/ci-playwright.gif)
 
-The [Detox helper](docs/test-helpers.md#detox) registers Jest hooks that attach to Vulna (or start one), give an Android device the proxy's port as its own `localhost`, hand the app the proxy's address as a launch argument, and put back what each test changed. Its tests run against a real Vulna with a stand-in for Detox's `device`; it hasn't been tried in a React Native app yet, so there is no recording of it.
+The [Detox helper](docs/test-helpers.md#detox) registers Jest hooks that attach to Vulna (or start one), give an Android device the proxy's port as its own `localhost`, hand the app the proxy's address as a launch argument, and put back what each test changed. Its tests run against a real Vulna with a stand-in for Detox's `device`; it hasn't been tried with Jest, Detox or a React Native app yet, so there is no recording of it.
 
 The [GitHub Actions example](docs/ci.md#github-actions) runs a Playwright suite on a flaky mobile network, writes the report to the job summary, and keeps the report files as an artifact. This repo's own CI runs the same kind of step against the demo shop.
 
 ### The control API
 
-Everything the panel does goes through a REST and WebSocket API on the panel's port, which the [TypeScript client](docs/test-helpers.md#client) wraps and your scripts can call too. Set `seed` (or pass `--seed`, or give a Mutate rule a seed of its own) and probabilities, jitter and mutations come out the same for the same requests, so a broken run can be replayed. See [the control API](docs/control-api.md).
+Everything the panel does goes through a REST and WebSocket API on the panel's port, which the [TypeScript client](docs/test-helpers.md#client) wraps and your scripts can call too. Set `seed` in `vulna.toml` (or pass `--seed`) and probabilities, jitter and mutations come out the same for the same requests in the same order, so a broken run can be replayed. A Mutate rule with a seed of its own changes every response the same way, as below. See [the control API](docs/control-api.md).
 
 ![A terminal: curl arms Vulna and adds a Mutate rule with seed 3. The same product comes back from the proxy mangled the same way twice, and whole again once Vulna is disarmed.](docs/media/control-api.gif)
 
