@@ -1,5 +1,7 @@
 import { describe, expect, test } from "bun:test";
-import { matchCommands, type Command } from "./CommandPalette";
+import { IconChevronRight, IconPlayerPlay, IconPower } from "@tabler/icons-solidjs";
+import { commandIcon, matchCommands, type Command } from "./CommandPalette";
+import { MODULE_ICON } from "./ui/moduleIcons";
 
 const cmd = (id: string, label: string, disabled = false): Command => ({
   id,
@@ -24,5 +26,18 @@ describe("matchCommands", () => {
   test("hides disabled commands and lists everything for an empty query", () => {
     expect(matchCommands(commands, "arm")).toEqual([]);
     expect(matchCommands(commands, "").length).toBe(3);
+  });
+});
+
+describe("commandIcon", () => {
+  test("picks an icon from the command's id", () => {
+    expect(commandIcon("add-error")).toBe(MODULE_ICON.error);
+    expect(commandIcon("add-mutate")).toBe(MODULE_ICON.mutate);
+    expect(commandIcon("scenario-play-ride")).toBe(IconPlayerPlay);
+    expect(commandIcon("toggle-LAT-01")).toBe(IconPower);
+  });
+  test("falls back to a chevron", () => {
+    expect(commandIcon("something-new")).toBe(IconChevronRight);
+    expect(commandIcon("add-unknown")).toBe(IconChevronRight);
   });
 });

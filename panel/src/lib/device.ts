@@ -33,6 +33,18 @@ export function screenSize(id: Preset, rotated: boolean): Size | null {
   return rotated ? { width: size.height, height: size.width } : size;
 }
 
+/** A device's corner radius at full size, in CSS pixels. */
+const CORNER: Record<Preset, number> = { phone: 46, tablet: 28, laptop: 10, fill: 0 };
+
+/**
+ * The corner radius of a device drawn at `scale`: it shrinks with the screen,
+ * so a small phone doesn't clip its page's corners, down to 12 px.
+ */
+export function cornerRadius(preset: Preset, scale: number): number {
+  const full = CORNER[preset];
+  return Math.round(Math.min(full, Math.max(full * scale, 12)));
+}
+
 /** How much a screen has to shrink to fit `box`; never more than 1. */
 export function fitScale(screen: Size, box: Size): number {
   if (screen.width <= 0 || screen.height <= 0) return 1;

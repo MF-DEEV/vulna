@@ -9,12 +9,26 @@ import {
   Show,
   untrack,
 } from "solid-js";
+import {
+  IconActivity,
+  IconAlertTriangle,
+  IconArrowLeft,
+  IconChevronLeft,
+  IconChevronRight,
+  IconHistory,
+  IconLoader,
+  IconPhoto,
+  IconPlayerPlay,
+  IconPlayerStop,
+  IconPlugConnectedX,
+  IconRefresh,
+} from "@tabler/icons-solidjs";
 import type { DeviceSource } from "../bindings/DeviceSource";
 import type { DeviceStatus } from "../bindings/DeviceStatus";
 import type { Viewport } from "../bindings/Viewport";
 import type { ScreenshotInfo } from "../bindings/ScreenshotInfo";
 import { api } from "../lib/api";
-import { fitScale, presetInfo, type Preset, type Size } from "../lib/device";
+import { cornerRadius, fitScale, presetInfo, type Preset, type Size } from "../lib/device";
 import { formatClock } from "../lib/events";
 import {
   browserAddress,
@@ -31,6 +45,7 @@ import {
 } from "../lib/screen";
 import { canDecodeVideo, LiveDecoder, loadFrame } from "../lib/video";
 import { FrameImage } from "./FrameImage";
+import { StatusChip } from "./ui/StatusChip";
 
 /** A moment to show, from a picked request; `key` changes on every pick. */
 export interface Seek {
@@ -434,6 +449,24 @@ export function DeviceScreen(props: {
   };
 
   const live = () => replayAt() === null;
+  /** The chip on the screen: what it shows right now. */
+  const stage = () => {
+    const state = mine() ? props.device.browser : "stopped";
+    if (state === "starting")
+      return { tone: "idle" as const, label: "STARTING", icon: IconLoader, busy: true };
+    if (state === "failed")
+      return { tone: "fail" as const, label: "FAILED", icon: IconAlertTriangle, busy: false };
+    if (gallery())
+      return { tone: "idle" as const, label: "SCREENSHOTS", icon: IconPhoto, busy: false };
+    if (running() && !props.online)
+      return { tone: "idle" as const, label: "OFFLINE", icon: IconPlugConnectedX, busy: false };
+    if (running())
+      return live()
+        ? { tone: "on" as const, label: "LIVE", icon: IconActivity, busy: false }
+        : { tone: "pick" as const, label: "REPLAY", icon: IconHistory, busy: false };
+    if (span()) return { tone: "pick" as const, label: "REPLAY", icon: IconHistory, busy: false };
+    return { tone: "idle" as const, label: "STOPPED", icon: IconPlayerStop, busy: false };
+  };
   // The size the browser has, which another panel may have picked.
   const point = (ev: { clientX: number; clientY: number }) =>
     toPage(
@@ -537,7 +570,8 @@ export function DeviceScreen(props: {
               command({ type: "back" });
             }}
           >
-            Back
+            <IconArrowLeft size={16} strokeWidth={1.5} aria-hidden="true" />
+            <span class="btn-l">Back</span>
           </button>
         </Show>
         <button
@@ -548,7 +582,8 @@ export function DeviceScreen(props: {
             command({ type: "reload" });
           }}
         >
-          Reload
+          <IconRefresh size={16} strokeWidth={1.5} aria-hidden="true" />
+          <span class="btn-l">Reload</span>
         </button>
         <label class="sr-only" for="dv-browser-address">
           {phone() ? "Address to open on the device" : "Address in Vulna's browser"}
@@ -571,13 +606,14 @@ export function DeviceScreen(props: {
           fallback={
             <button
               type="button"
-              class="btn"
+              class="btn accent"
               disabled={
                 busy() || !props.online || busyElsewhere() || !ready() || (phone() && !picked())
               }
               onClick={() => void start()}
             >
-              {phone() ? "Mirror" : "Start Chromium"}
+              <IconPlayerPlay size={16} strokeWidth={1.5} aria-hidden="true" />
+              <span class="btn-l">{phone() ? "Mirror" : "Start Chromium"}</span>
             </button>
           }
         >
@@ -587,7 +623,8 @@ export function DeviceScreen(props: {
             disabled={busy() || !props.online}
             onClick={() => void stop()}
           >
-            Stop
+            <IconPlayerStop size={16} strokeWidth={1.5} aria-hidden="true" />
+            <span class="btn-l">Stop</span>
           </button>
         </Show>
       </form>
@@ -612,6 +649,7 @@ export function DeviceScreen(props: {
             </Show>
           </select>
           <button type="button" class="btn ghost" onClick={() => void listDevices()}>
+            <IconRefresh size={16} strokeWidth={1.5} aria-hidden="true" />
             Refresh devices
           </button>
         </div>
@@ -654,6 +692,13 @@ export function DeviceScreen(props: {
         )}
       </Show>
       <div class="dv-body" ref={body}>
+        <StatusChip
+          class="dv-chip"
+          tone={stage().tone}
+          label={stage().label}
+          icon={stage().icon}
+          busy={stage().busy}
+        />
         <Show
           when={!gallery()}
           fallback={
@@ -694,6 +739,7 @@ export function DeviceScreen(props: {
                 width: `${String(fitted().width + fitted().bezel * 2)}px`,
                 height: `${String(fitted().height + fitted().bezel * 2)}px`,
                 "border-width": `${String(fitted().bezel)}px`,
+                "border-radius": `${String(cornerRadius(phone() ? "phone" : props.preset, fitted().scale))}px`,
               }}
             >
               <Show when={missing() && !live()}>
@@ -775,7 +821,7 @@ export function DeviceScreen(props: {
               aria-label="Previous frame"
               onClick={() => void showFrame(shownAt() ?? replayAt() ?? s().to, "prev")}
             >
-              ‹
+              <IconChevronLeft size={16} strokeWidth={1.6} aria-hidden="true" />
             </button>
             <div class="dv-scrub">
               <input
@@ -801,7 +847,7 @@ export function DeviceScreen(props: {
               aria-label="Next frame"
               onClick={() => void showFrame(shownAt() ?? replayAt() ?? s().from, "next")}
             >
-              ›
+              <IconChevronRight size={16} strokeWidth={1.6} aria-hidden="true" />
             </button>
             <span class="dv-clock mono" classList={{ replay: !live() }} aria-live="polite">
               {live() ? "live" : `replay ${formatClock(shownAt() ?? replayAt() ?? s().to)}`}

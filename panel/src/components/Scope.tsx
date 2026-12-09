@@ -334,7 +334,7 @@ export function Scope(props: Props) {
       role="img"
       aria-label="Requests over the last 60 seconds. Each line is one request; taller means slower. Requests a module touched are wide and hatched. Dashed lines mark when a scenario's blocks changed."
     >
-      <div class="scope-plot" ref={host} />
+      <div class="scope-plot" ref={host} aria-hidden="true" />
       <div class="tip" ref={tip} aria-hidden="true" />
     </div>
   );

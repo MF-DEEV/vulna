@@ -1596,7 +1596,7 @@ a.chip {
   top: 0;
   left: 0;
   width: 100%;
-  height: 34px;
+  height: var(--row-h, 34px);
   cursor: pointer;
   font: 12.5px var(--f-mono);
   border-bottom: 1px solid var(--row-line);
@@ -1694,19 +1694,22 @@ a.chip {
   text-align: center;
   color: var(--muted);
 }
-.empty .glyph {
-  width: 56px;
-  height: 56px;
-  margin: 0 auto 16px;
-  border: 1px dashed var(--line-3);
-  background: var(--hatch-soft);
-}
+
 .d-sec {
   padding: 16px 18px;
   border-bottom: 1px solid var(--line);
 }
 .d-sec:last-child {
   border-bottom: 0;
+}
+.d-head {
+  position: relative;
+  padding-top: 44px;
+}
+.d-chip {
+  position: absolute;
+  top: 0;
+  left: 0;
 }
 .d-title {
   display: flex;
@@ -1716,9 +1719,12 @@ a.chip {
   word-break: break-all;
 }
 .d-title .m {
-  color: var(--muted);
   flex: none;
+  padding: 1px 6px;
+  font-size: var(--fs-mono);
+  color: var(--fg-2);
   word-break: normal;
+  border: 1px solid var(--line-2);
 }
 /* Disconnected: the pictures dim; text keeps its contrast, and the OFFLINE
    chip and the top bar say why. */
@@ -1744,24 +1750,39 @@ a.chip {
   gap: 6px;
 }
 .d-meta .v {
-  font: var(--fw-heading) var(--fs-stat) / 1 var(--f-display);
+  font: var(--fw-numeral) 32px / 1 var(--f-display);
+  letter-spacing: -0.02em;
   font-variant-numeric: tabular-nums;
+}
+.d-meta .v.bad {
+  color: var(--danger-text);
 }
 .d-meta .v s {
   font-size: 14px;
 }
+/* Upstream time, then the time Vulna added: a bar on a dotted track. */
 .timing {
   display: flex;
-  height: 14px;
-  margin-top: 12px;
-  border: 1px solid var(--line-2);
+  height: 10px;
+  margin-top: 16px;
+  background: repeating-linear-gradient(90deg, var(--line-2) 0 1px, transparent 1px 10%);
+  box-shadow: inset 0 -1px 0 var(--line-2);
 }
 .timing .up {
-  background: var(--chart-pass);
+  background: var(--accent-mid);
+  box-shadow: var(--glow-bar);
 }
 .timing .inj {
+  position: relative;
+  background: var(--danger-soft);
+}
+.timing .inj::after {
+  content: "";
+  position: absolute;
+  inset: 0;
   background: var(--hatch);
-  border-left: 1px solid var(--danger);
+  opacity: 0.6;
+  box-shadow: inset 0 2px 0 var(--danger);
 }
 .timing-key {
   display: flex;
@@ -1791,13 +1812,15 @@ a.chip {
   margin-left: auto;
   flex: none;
 }
-.applied .jack {
-  width: 12px;
-  height: 12px;
-  border-radius: 50%;
-  border: 2px solid var(--danger);
-  box-shadow: var(--glow-danger);
+.applied-i {
+  display: inline-grid;
+  place-items: center;
   flex: none;
+  width: 28px;
+  height: 28px;
+  color: var(--danger-text);
+  border: 1px solid var(--danger-line);
+  background: var(--danger-soft);
 }
 .diff {
   display: grid;
@@ -1989,8 +2012,12 @@ a.chip {
   color: var(--fg);
   border-color: var(--line-2);
 }
+/* The screen's size, in the stage's top right corner. */
 .dv-size {
-  margin-left: auto;
+  position: absolute;
+  top: 9px;
+  right: 12px;
+  z-index: 2;
   font-size: 12px;
   color: var(--muted);
   font-variant-numeric: tabular-nums;
@@ -2000,6 +2027,39 @@ a.chip {
   align-items: center;
   gap: 6px;
 }
+/* Narrow: the nav's buttons keep their icons; their names stay for screen
+   readers, so the address keeps room. */
+@media (max-width: 720px) {
+  .dv-nav .btn {
+    min-width: var(--touch);
+    padding: 0 10px;
+  }
+  .dv-nav .btn-l {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+}
+@media (max-width: 480px) {
+  .dv-bar .seg button svg {
+    display: none;
+  }
+}
+@media (max-width: 720px) {
+  .dv-time {
+    flex-wrap: wrap;
+  }
+  .dv-scrub {
+    order: -1;
+    flex-basis: 100%;
+  }
+  .dv-clock {
+    margin-left: auto;
+  }
+}
 .dv-address {
   flex: 1;
   min-width: 0;
@@ -2008,7 +2068,7 @@ a.chip {
   font-size: 13px;
   color: var(--fg);
   background: var(--panel);
-  border: 1px solid var(--line-2);
+  border: 1px solid var(--line-field);
 }
 .dv-address:focus-visible {
   outline-offset: -1px;
@@ -2016,6 +2076,7 @@ a.chip {
 .dv-open {
   display: inline-flex;
   align-items: center;
+  gap: 8px;
   color: var(--muted);
   text-decoration: none;
   white-space: nowrap;
@@ -2033,19 +2094,47 @@ a.chip {
   color: var(--fg);
   font-family: var(--f-mono);
 }
+/* The stage: a frame with corner nodes, a chip with what it shows, and a
+   faint glow under the device. */
 .dv-body {
+  position: relative;
   flex: 1;
   min-height: 0;
   display: grid;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
   place-items: center;
-  overflow: hidden;
+  /* Room for the chip above the device. */
+  padding: 36px 10px 10px;
   border: 1px solid var(--line);
-  background: var(--panel);
+  background:
+    radial-gradient(60% 50% at 50% 60%, var(--accent-soft), transparent 70%), var(--dots),
+    var(--panel);
+}
+.dv-body::before {
+  content: "";
+  position: absolute;
+  inset: -3px;
+  pointer-events: none;
+  --n: var(--node);
+  background:
+    linear-gradient(var(--n), var(--n)) 0 0 / var(--node-size) var(--node-size) no-repeat,
+    linear-gradient(var(--n), var(--n)) 100% 0 / var(--node-size) var(--node-size) no-repeat,
+    linear-gradient(var(--n), var(--n)) 0 100% / var(--node-size) var(--node-size) no-repeat,
+    linear-gradient(var(--n), var(--n)) 100% 100% / var(--node-size) var(--node-size) no-repeat;
+}
+.dv-chip {
+  position: absolute;
+  top: -1px;
+  left: -1px;
+  z-index: 2;
 }
 .dv-device {
   overflow: hidden;
-  border: 0 solid var(--line-2);
+  border: 0 solid var(--bezel);
   background: var(--bg);
+  box-shadow:
+    0 0 0 1px var(--line-3),
+    0 30px 80px rgb(0 0 0 / 0.45);
   transition:
     width 0.18s var(--ease-out),
     height 0.18s var(--ease-out);
@@ -2073,12 +2162,21 @@ a.chip {
   width: 100%;
   height: 100%;
 }
+.dv-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
 .dv-src {
-  font-size: 11px;
-  color: var(--dim);
+  min-width: 0;
+  font-size: var(--fs-label);
+  color: var(--muted);
   overflow-wrap: anywhere;
 }
 .dv-empty {
+  max-height: 100%;
+  overflow-y: auto;
   max-width: 440px;
   padding: 24px;
   display: grid;
@@ -2086,12 +2184,17 @@ a.chip {
   text-align: center;
   color: var(--muted);
 }
-.dv-empty .glyph {
-  width: 56px;
-  height: 56px;
-  margin: 0 auto 6px;
-  border: 1px dashed var(--line-2);
-  background: var(--hatch-soft);
+.dv-empty .glyph,
+.empty .glyph {
+  width: 64px;
+  height: 64px;
+  margin: 0 auto 10px;
+  border-radius: 50%;
+  border: 1px dashed var(--line-3);
+  background: radial-gradient(circle, var(--accent-soft), transparent 70%);
+  box-shadow:
+    inset 0 0 0 10px var(--panel),
+    inset 0 0 0 11px var(--line-2);
 }
 .dv-empty code {
   color: var(--fg);
@@ -2106,7 +2209,7 @@ a.chip {
 }
 .dv-canvas:focus-visible {
   outline: 2px solid var(--accent);
-  outline-offset: 4px;
+  outline-offset: -2px;
 }
 .dv-device {
   position: relative;
@@ -2186,8 +2289,20 @@ a.chip {
   font-variant-numeric: tabular-nums;
 }
 .dv-clock.replay {
-  color: var(--lime-ink);
-  background: var(--lime);
+  color: var(--lime-text);
+  background: var(--lime-tag-bg);
+  box-shadow: inset 0 0 0 1px var(--lime-line);
+}
+.dv-time .chip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+}
+.dv-shots .chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
 }
 .dv-shots {
   display: flex;
@@ -2292,7 +2407,9 @@ a.chip {
 .drawer-close {
   align-self: flex-end;
   flex: none;
-  margin: 8px 8px -8px;
+  margin: 8px 8px -36px;
+  position: relative;
+  z-index: 3;
 }
 .device-mode:not(.with-details) .drawer {
   display: none;
@@ -2348,13 +2465,11 @@ a.chip {
     flex: none;
   }
   .device-mode .drawer {
-    top: auto;
-    left: 0;
-    right: 0;
+    position: static;
     width: auto;
-    height: 75dvh;
+    height: auto;
     border-width: 1px 0 0;
-    box-shadow: var(--shadow-up);
+    box-shadow: none;
     animation-name: dv-up;
   }
 }
@@ -2661,6 +2776,10 @@ a.chip {
   font-weight: var(--fw-strong);
 }
 .btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
   min-height: 40px;
   padding: 0 16px;
   font: var(--fw-strong) 13px var(--f-mono);
@@ -3034,6 +3153,10 @@ input.fader:focus-visible {
   gap: 6px;
 }
 .seg button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
   min-height: 40px;
   min-width: 52px;
   padding: 0 8px;
@@ -3052,6 +3175,9 @@ input.fader:focus-visible {
 }
 .seg button:active {
   transform: scale(0.96);
+}
+.seg button svg {
+  flex: none;
 }
 .seg button[aria-checked="true"] {
   background: var(--accent);
@@ -3098,6 +3224,10 @@ input.fader:focus-visible {
 }
 .preview-open {
   margin-top: 0;
+}
+.preview,
+.import {
+  box-shadow: var(--shadow-float);
 }
 .preview {
   width: min(760px, calc(100vw - 32px));
@@ -3403,26 +3533,65 @@ input.fader:focus-visible {
 
 /* ---------- command palette ---------- */
 .palette {
-  width: min(560px, calc(100vw - 32px));
+  width: min(600px, calc(100vw - 32px));
   margin-top: 12vh;
   padding: 0;
   color: var(--fg);
   background: var(--panel);
-  border: 1px solid var(--line-2);
+  border: 1px solid var(--accent-line);
+  box-shadow: var(--shadow-float), var(--glow-accent-soft);
+}
+.palette[open] {
+  animation: palette-in var(--t-base) var(--ease-out);
+}
+@keyframes palette-in {
+  from {
+    opacity: 0;
+    transform: translateY(-8px) scale(0.98);
+  }
+}
+.palette-search {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 0 14px 0 16px;
+  color: var(--muted);
+  background: var(--bg);
+  border-bottom: 1px solid var(--line);
+}
+.palette-search:focus-within {
+  color: var(--accent);
+  box-shadow: inset 0 -2px 0 var(--accent);
+}
+kbd {
+  display: inline-grid;
+  place-items: center;
+  min-width: 22px;
+  height: 20px;
+  padding: 0 5px;
+  font: var(--fs-label) var(--f-mono);
+  color: var(--fg-2);
+  border: 1px solid var(--line-3);
+  border-bottom-width: 2px;
+  border-radius: var(--r-1);
 }
 .palette::backdrop {
   background: var(--scrim);
   backdrop-filter: blur(3px);
 }
 .palette input {
-  width: 100%;
-  min-height: 48px;
-  padding: 0 16px;
+  flex: 1;
+  min-width: 0;
+  min-height: 52px;
+  padding: 0;
   font-size: 15px;
   color: var(--fg);
-  background: var(--bg);
+  background: transparent;
   border: 0;
-  border-bottom: 1px solid var(--line);
+}
+.palette input::placeholder {
+  color: var(--muted);
+  opacity: 1;
 }
 .palette input:focus-visible {
   outline: none;
@@ -3432,22 +3601,72 @@ input.fader:focus-visible {
   overflow-y: auto;
 }
 .palette li {
-  display: flex;
-  justify-content: space-between;
+  display: grid;
+  grid-template-columns: 18px minmax(0, 1fr) auto;
   gap: 12px;
   min-height: 44px;
   align-items: center;
   padding: 0 16px;
   cursor: pointer;
   border-bottom: 1px solid var(--row-line);
+  transition: background var(--t-fast);
+}
+.palette-i {
+  color: var(--muted);
+  transition: color var(--t-fast);
+}
+.palette-l {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.palette li .lbl {
+  max-width: 240px;
+  padding: 1px 6px;
+  text-align: right;
+  border: 1px solid var(--line-2);
 }
 .palette li.active {
   background: var(--accent-soft);
   box-shadow: inset 2px 0 var(--accent);
 }
+.palette li.active .palette-i {
+  color: var(--accent);
+}
+.palette li.active .lbl {
+  color: var(--accent);
+  border-color: var(--accent-line);
+}
 .palette-empty {
   padding: 16px;
   color: var(--muted);
+}
+.palette-keys {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 18px;
+  padding: 10px 16px;
+  font-size: var(--fs-label);
+  color: var(--muted);
+  border-top: 1px solid var(--line);
+}
+.palette-keys span {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+/* Narrow: the hint goes under the command. */
+@media (max-width: 720px) {
+  .palette li {
+    grid-template-columns: 18px minmax(0, 1fr);
+    gap: 4px 12px;
+    padding: 8px 16px;
+  }
+  .palette li .lbl {
+    grid-column: 2;
+    justify-self: start;
+    max-width: 100%;
+    text-align: left;
+  }
 }
 
 @media (max-width: 1100px) {
@@ -3471,12 +3690,6 @@ input.fader:focus-visible {
 #sc-title:focus,
 #insp-title:focus {
   outline: none;
-}
-.sc-view .btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
 }
 .btn.accent {
   color: var(--accent);
@@ -4452,6 +4665,20 @@ input.fader:focus-visible {
 /* Narrow screens and touch screens: 44 px touch targets. Last in the file so
    it wins over the base rules above, which have the same specificity. */
 @media (max-width: 720px), (pointer: coarse) {
+  .dv-address,
+  .dv-devices select {
+    min-height: var(--touch);
+  }
+  .dv-time .chip {
+    min-width: var(--touch);
+  }
+  .dv-scrub,
+  .dv-range {
+    min-height: var(--touch);
+  }
+  .row {
+    --row-h: 44px;
+  }
   .tl-add {
     width: var(--touch);
     height: var(--touch);

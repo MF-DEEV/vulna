@@ -1,8 +1,12 @@
-import { For } from "solid-js";
+import { For, Show } from "solid-js";
+import { Dynamic } from "solid-js/web";
+import type { Icon } from "./ui/StatusChip";
 
 export interface Option<T> {
   value: T;
   label: string;
+  /** Drawn before the label; the label names the option. */
+  icon?: Icon;
 }
 
 /**
@@ -61,6 +65,11 @@ export function Choice<T extends string | number>(props: {
               props.onPick(value);
             }}
           >
+            <Show when={props.options.find((o) => o.value === value)?.icon}>
+              {(icon) => (
+                <Dynamic component={icon()} size={16} strokeWidth={1.5} aria-hidden="true" />
+              )}
+            </Show>
             {props.options.find((o) => o.value === value)?.label ?? String(value)}
           </button>
         )}
