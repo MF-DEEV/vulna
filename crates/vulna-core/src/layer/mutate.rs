@@ -170,11 +170,14 @@ async fn mutate(res: Response<ProxyBody>, plan: Plan) -> Response<ProxyBody> {
     // Decoding and parsing a few MiB is real work; keep it off the runtime.
     let input = original.clone();
     let transformed = match TRANSFORMS.acquire().await {
-        Ok(_permit) => {
-            tokio::task::spawn_blocking(move || transform(&input, &codings, &encoding, &plan))
-                .await
-                .unwrap_or_else(|e| Err(MutationReport::skipped(format!("mutating failed: {e}"))))
-        }
+        // The permit goes with the work: if the client leaves and this future
+        // is dropped, the parse still runs and still holds its slot.
+        Ok(permit) => tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            transform(&input, &codings, &encoding, &plan)
+        })
+        .await
+        .unwrap_or_else(|e| Err(MutationReport::skipped(format!("mutating failed: {e}")))),
         Err(_) => Err(MutationReport::skipped("mutating is shut down")),
     };
     match transformed {
@@ -203,7 +206,12 @@ fn transform(
         let out = codec::decode(codings, original, MAX_MUTATE_BYTES);
         match out.end {
             DecodeEnd::Complete => {}
-            DecodeEnd::Limit => return Err(MutationReport::skipped(too_large())),
+            DecodeEnd::Limit => {
+                return Err(MutationReport::skipped(format!(
+                    "the body decodes to more than {} MiB",
+                    MAX_MUTATE_BYTES / (1024 * 1024)
+                )));
+            }
             DecodeEnd::Broken => {
                 return Err(MutationReport::skipped(format!(
                     "the `{encoding}` body did not decode"

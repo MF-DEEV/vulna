@@ -70,6 +70,7 @@ impl Mutation {
         match self {
             Self::Null => !value.is_null(),
             Self::WrongType => true,
+            // `Slot::Member` with no earlier duplicate; see `applicable`.
             Self::MissingKey => in_object,
             Self::EmptyArray => matches!(value, Json::Array(items) if !items.is_empty()),
             Self::LongString | Self::OddChars => matches!(value, Json::String(_)),
@@ -122,11 +123,14 @@ const ODD: &[&str] = &[
 
 /// Mutations that apply to a value, out of the enabled ones, always in
 /// [`Mutation::ALL`] order so a seed picks the same way however they are listed.
-fn applicable(enabled: &[Mutation], value: &Json<'_>, in_object: bool) -> ([Mutation; 6], usize) {
+///
+/// `removable` is false for array items, and for an object member with an
+/// earlier member of the same key, which removing it would uncover.
+fn applicable(enabled: &[Mutation], value: &Json<'_>, removable: bool) -> ([Mutation; 6], usize) {
     let mut kinds = [Mutation::Null; 6];
     let mut n = 0;
     for kind in Mutation::ALL {
-        if enabled.contains(&kind) && kind.applies_to(value, in_object) {
+        if enabled.contains(&kind) && kind.applies_to(value, removable) {
             kinds[n] = kind;
             n += 1;
         }
@@ -150,13 +154,18 @@ fn child_mut<'d, 'a>(value: &'d mut Json<'a>, i: usize) -> Option<&'d mut Json<'
     }
 }
 
-/// For each member, whether a later member has the same key. Parsers keep the
-/// last one, so a change to an earlier one would not be seen.
-fn shadowed(members: &[(std::borrow::Cow<'_, str>, Json<'_>)]) -> Vec<bool> {
+/// For each member: whether a later member has the same key (parsers keep the
+/// last one, so a change to this one would not be seen), and whether an
+/// earlier one does (removing this one would uncover it).
+fn duplicates(members: &[(std::borrow::Cow<'_, str>, Json<'_>)]) -> Vec<(bool, bool)> {
+    let mut out = vec![(false, false); members.len()];
     let mut seen = std::collections::HashSet::new();
-    let mut out = vec![false; members.len()];
     for (i, (key, _)) in members.iter().enumerate().rev() {
-        out[i] = !seen.insert(key.as_ref());
+        out[i].0 = !seen.insert(key.as_ref());
+    }
+    seen.clear();
+    for (i, (key, _)) in members.iter().enumerate() {
+        out[i].1 = !seen.insert(key.as_ref());
     }
     out
 }
@@ -167,15 +176,12 @@ fn count(value: &Json<'_>, enabled: &[Mutation]) -> usize {
         usize::from(applicable(enabled, child, in_object).1 > 0) + count(child, enabled)
     };
     match value {
-        Json::Object(members) => {
-            let shadowed = shadowed(members);
-            members
-                .iter()
-                .zip(shadowed)
-                .filter(|(_, hidden)| !hidden)
-                .map(|((_, v), _)| visit(v, true))
-                .sum()
-        }
+        Json::Object(members) => members
+            .iter()
+            .zip(duplicates(members))
+            .filter(|(_, (hidden, _))| !hidden)
+            .map(|((_, v), (_, uncovers))| visit(v, !uncovers))
+            .sum(),
         Json::Array(items) => items.iter().map(|v| visit(v, false)).sum(),
         _ => 0,
     }
@@ -203,6 +209,26 @@ struct Walk<'p, R: ?Sized> {
     rng: &'p mut R,
 }
 
+/// The most a mutation can add to the written document, in bytes.
+fn growth(kind: Mutation, value: &Json<'_>) -> usize {
+    const ODD_MAX: usize = 64;
+    match (kind, value) {
+        (Mutation::LongString, Json::String(s)) => {
+            let target = LONG_STRING_CHARS.max(s.chars().count() + 1);
+            // Every character repeated may need escaping, at worst `\u00XX`.
+            target * 6 - written_len(s).min(target * 6)
+        }
+        (Mutation::OddChars, _) => ODD_MAX,
+        // `[a, b]` becomes `{"0": a, "1": b}`.
+        (Mutation::WrongType, Json::Array(items)) => {
+            items.len() * (items.len().to_string().len() + 3)
+        }
+        (Mutation::WrongType, Json::Bool(_) | Json::Number(_)) => 2,
+        (Mutation::WrongType, Json::String(s)) => s.chars().count().to_string().len(),
+        _ => 0,
+    }
+}
+
 /// Length of a string once written as JSON.
 fn written_len(s: &str) -> usize {
     s.len()
@@ -218,22 +244,23 @@ fn written_len(s: &str) -> usize {
 impl<R: Rng + ?Sized> Walk<'_, R> {
     fn walk(&mut self, node: &mut Json<'_>) {
         let (len, in_object) = children(node);
-        let hidden = match node {
-            Json::Object(members) => shadowed(members),
+        let dups = match node {
+            Json::Object(members) => duplicates(members),
             _ => Vec::new(),
         };
         for i in 0..len {
             if self.next_pick >= self.picks.len() {
                 return;
             }
-            if hidden.get(i).copied().unwrap_or(false) {
+            let (hidden, uncovers) = dups.get(i).copied().unwrap_or_default();
+            if hidden {
                 continue;
             }
             let Some(child) = child_mut(node, i) else {
                 return;
             };
             self.path.push(i);
-            let (kinds, n) = applicable(self.enabled, child, in_object);
+            let (kinds, n) = applicable(self.enabled, child, in_object && !uncovers);
             if n > 0 {
                 let number = self.counter;
                 self.counter += 1;
@@ -248,24 +275,20 @@ impl<R: Rng + ?Sized> Walk<'_, R> {
                     {
                         self.next_pick += 1;
                     }
-                    // Past the growth budget, strings are not made longer.
-                    let (kinds, n) = if self.grown >= MAX_GROWTH_BYTES {
-                        let mut kept = [Mutation::Null; 6];
-                        let mut m = 0;
-                        for &k in kinds[..n].iter().filter(|&&k| k != Mutation::LongString) {
+                    // Changes that would grow the body past the budget are left out.
+                    let room = MAX_GROWTH_BYTES.saturating_sub(self.grown);
+                    let mut kept = [Mutation::Null; 6];
+                    let mut m = 0;
+                    for &k in &kinds[..n] {
+                        if growth(k, child) <= room {
                             kept[m] = k;
                             m += 1;
                         }
-                        (kept, m)
-                    } else {
-                        (kinds, n)
-                    };
-                    if n > 0 {
-                        let kind = kinds[self.rng.random_range(0..n)];
-                        let before = child.as_str().map_or(0, written_len);
+                    }
+                    if m > 0 {
+                        let kind = kept[self.rng.random_range(0..m)];
+                        self.grown += growth(kind, child);
                         *child = mutated(child, kind, self.rng);
-                        let after = child.as_str().map_or(0, written_len);
-                        self.grown += after.saturating_sub(before);
                         self.made.push((self.path.clone(), kind));
                     }
                     self.path.pop();
@@ -696,6 +719,34 @@ mod tests {
         assert!(p.contains("nested more than"), "{p}");
         let ok = preview(r#"{"a":1.0}"#, &Mutation::ALL, 1.0, Some(1)).unwrap();
         assert_eq!(ok.original, "{\n  \"a\": 1.0\n}");
+    }
+
+    #[test]
+    fn removing_a_duplicate_key_never_uncovers_another() {
+        for seed in 0..50 {
+            let out = mutate_json(
+                br#"{"k":1,"k":2,"z":3}"#,
+                &[Mutation::MissingKey],
+                0.0,
+                &mut rng(seed),
+            )
+            .unwrap();
+            let body = String::from_utf8(out.body).unwrap();
+            assert_eq!(body, r#"{"k":1,"k":2}"#, "seed {seed}");
+        }
+    }
+
+    #[test]
+    fn wrong_type_on_big_arrays_counts_towards_growth() {
+        let doc = json!({ "a": vec![0; 200_000] });
+        let input = serde_json::to_vec(&doc).unwrap();
+        for seed in 0..20 {
+            let out = mutate_json(&input, &[Mutation::WrongType], 0.0, &mut rng(seed)).unwrap();
+            assert!(
+                out.body.len() < input.len() + MAX_GROWTH_BYTES,
+                "seed {seed}"
+            );
+        }
     }
 
     #[test]
