@@ -6,12 +6,12 @@ use std::{net::SocketAddr, sync::Arc};
 
 use anyhow::Context as _;
 use clap::Parser as _;
-use tokio::net::TcpListener;
+use tokio::{net::TcpListener, task::JoinHandle};
 use tokio_util::sync::CancellationToken;
 use tracing_subscriber::EnvFilter;
-use vulna_api::{AppState, DEFAULT_EVENT_CAPACITY, ProxyInfo, UpstreamInfo};
+use vulna_api::{AppState, DEFAULT_EVENT_CAPACITY, FrontendInfo, ProxyInfo, UpstreamInfo};
 use vulna_core::{Engine, EventSink, Tee};
-use vulna_proxy::{Proxy, Upstreams};
+use vulna_proxy::{Frontend, Proxy, Upstreams};
 
 use crate::cli::Cli;
 
@@ -35,7 +35,7 @@ fn main() -> anyhow::Result<()> {
     result
 }
 
-/// How long open panel requests get to finish after Ctrl-C.
+/// How long open panel and frontend requests get to finish after Ctrl-C.
 const PANEL_DRAIN: std::time::Duration = std::time::Duration::from_secs(5);
 
 async fn bind(addr: SocketAddr, what: &str) -> anyhow::Result<(TcpListener, SocketAddr)> {
@@ -55,7 +55,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
         ),
         other => other.into(),
     })?;
-
+    let frontend = frontend(&config)?;
     let engine = Arc::new(Engine::new(rules, config.seed));
     engine.set_armed(config.armed);
     engine.set_capture(config.capture.enabled);
@@ -64,22 +64,22 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
 
     let (proxy_listener, proxy_addr) = bind(config.proxy.listen, "proxy").await?;
     let (panel_listener, panel_addr) = bind(config.panel.listen, "panel").await?;
+    let frontend = match frontend {
+        Some(frontend) => {
+            let (listener, addr) = bind(config.frontend.listen, "frontend").await?;
+            Some((frontend, listener, addr))
+        }
+        None => None,
+    };
 
     let shutdown = CancellationToken::new();
     let state = AppState::new(
         Arc::clone(&engine),
-        ProxyInfo {
-            proxy_url: format!("http://{}", log::display_addr(&proxy_addr)),
-            upstreams: proxy
-                .upstreams()
-                .iter()
-                .map(|u| UpstreamInfo {
-                    name: u.name().to_string(),
-                    url: u.url(),
-                    prefix: u.prefix().to_owned(),
-                })
-                .collect(),
-        },
+        proxy_info(
+            &proxy,
+            &proxy_addr,
+            frontend.as_ref().map(|(f, _, addr)| (f, addr)),
+        ),
         cli.save_path(),
         config.scenarios.clone(),
         DEFAULT_EVENT_CAPACITY,
@@ -91,6 +91,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
         panel: &panel_addr,
         panel_ui: panel::available(),
         upstreams: proxy.upstreams(),
+        frontend: frontend.as_ref().map(|(f, _, addr)| (f, addr)),
         engine: &engine,
         scenarios: config.scenarios.len(),
         config: cli.config_source(),
@@ -103,11 +104,18 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
     }
     let sink: Arc<dyn EventSink> = Arc::new(Tee(sinks));
 
-    let panel = tokio::spawn(vulna_api::serve(
-        panel_listener,
-        vulna_api::router(state).merge(panel::router()),
-        shutdown.clone().cancelled_owned(),
+    let app = vulna_api::router(state).merge(panel::router(
+        frontend.as_ref().map(|(_, _, addr)| addr.port()),
     ));
+    let stopped = shutdown.clone().cancelled_owned();
+    let panel = tokio::spawn(async move {
+        vulna_api::serve(panel_listener, app, stopped)
+            .await
+            .context("panel failed")
+    });
+    let frontend = frontend.map(|(frontend, listener, _)| {
+        spawn_frontend(frontend, listener, panel_addr.port(), &shutdown)
+    });
     let signal = {
         let shutdown = shutdown.clone();
         tokio::spawn(async move {
@@ -119,20 +127,89 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
     let proxy_result = proxy
         .serve(proxy_listener, sink, shutdown.clone().cancelled_owned())
         .await;
-    // The proxy only returns early on an error; make sure the panel stops too.
+    // The proxy only returns early on an error; make sure the rest stops too.
     shutdown.cancel();
     signal.abort();
-    // A request stuck on a slow save would hold the panel's graceful shutdown.
-    let panel_result = if let Ok(joined) = tokio::time::timeout(PANEL_DRAIN, panel).await {
-        joined.context("panel task failed")?
-    } else {
-        tracing::warn!("panel did not stop in time, closing it");
-        Ok(())
+    let panel_result = drained(panel, "panel").await;
+    let frontend_result = match frontend {
+        Some(task) => drained(task, "frontend").await,
+        None => Ok(()),
     };
     proxy_result.context("proxy failed")?;
-    panel_result.context("panel failed")?;
+    panel_result?;
+    frontend_result?;
     eprintln!("vulna: stopped");
     Ok(())
+}
+
+/// The frontend for the Device view, when one is configured.
+fn frontend(config: &vulna_core::Config) -> anyhow::Result<Option<Frontend>> {
+    let Some(url) = config.frontend.url.as_deref() else {
+        return Ok(None);
+    };
+    let frontend = Frontend::new(url).context("invalid frontend")?;
+    if frontend.upstream().is_served_at(config.frontend.listen) {
+        anyhow::bail!(
+            "the frontend {} is Vulna's own frontend port; pass your dev server's address",
+            frontend.upstream().url()
+        );
+    }
+    Ok(Some(frontend))
+}
+
+/// What the control API reports about the proxy and the frontend.
+fn proxy_info(
+    proxy: &Proxy,
+    proxy_addr: &SocketAddr,
+    frontend: Option<(&Frontend, &SocketAddr)>,
+) -> ProxyInfo {
+    ProxyInfo {
+        proxy_url: format!("http://{}", log::display_addr(proxy_addr)),
+        upstreams: proxy
+            .upstreams()
+            .iter()
+            .map(|u| UpstreamInfo {
+                name: u.name().to_string(),
+                url: u.url(),
+                prefix: u.prefix().to_owned(),
+            })
+            .collect(),
+        // The real address, not `localhost`: the panel has to know which
+        // loopback family the frontend listens on.
+        frontend: frontend.map(|(frontend, addr)| FrontendInfo {
+            upstream: frontend.upstream().url(),
+            url: format!("http://{addr}"),
+        }),
+    }
+}
+
+fn spawn_frontend(
+    frontend: Frontend,
+    listener: TcpListener,
+    panel_port: u16,
+    shutdown: &CancellationToken,
+) -> JoinHandle<anyhow::Result<()>> {
+    let shutdown = shutdown.clone();
+    tokio::spawn(async move {
+        let result = frontend
+            .serve(listener, panel_port, shutdown.clone().cancelled_owned())
+            .await
+            .context("frontend failed");
+        // Without its frontend, Vulna stops as a whole, as it does without its proxy.
+        shutdown.cancel();
+        result
+    })
+}
+
+/// Waits for a server that was told to stop. A request stuck on a slow save
+/// would otherwise hold the panel's graceful shutdown forever.
+async fn drained(task: JoinHandle<anyhow::Result<()>>, what: &str) -> anyhow::Result<()> {
+    if let Ok(joined) = tokio::time::timeout(PANEL_DRAIN, task).await {
+        joined.with_context(|| format!("{what} task failed"))?
+    } else {
+        tracing::warn!("{what} did not stop in time, closing it");
+        Ok(())
+    }
 }
 
 async fn shutdown_signal() {

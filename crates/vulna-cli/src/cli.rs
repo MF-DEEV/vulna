@@ -49,6 +49,23 @@ pub(crate) struct Cli {
     #[arg(long, value_name = "PORT", env = "VULNA_PANEL_PORT")]
     pub(crate) panel_port: Option<u16>,
 
+    #[arg(
+        long,
+        value_name = "URL",
+        env = "VULNA_FRONTEND",
+        help = "Your app's frontend, usually its dev server, e.g. http://localhost:5173. Vulna serves it on the frontend port, ready to be framed in the panel's Device view"
+    )]
+    pub(crate) frontend: Option<String>,
+
+    /// Address the frontend is served on [default: 127.0.0.1, or the address
+    /// in vulna.toml]. Use 0.0.0.0 to open the Device view from another device.
+    #[arg(long, value_name = "IP", env = "VULNA_FRONTEND_HOST")]
+    pub(crate) frontend_host: Option<IpAddr>,
+
+    /// Frontend port [default: 8070, or the port in vulna.toml].
+    #[arg(long, value_name = "PORT", env = "VULNA_FRONTEND_PORT")]
+    pub(crate) frontend_port: Option<u16>,
+
     /// Keep rule and scenario edits made in the panel in memory instead of
     /// saving them to the config file.
     #[arg(long)]
@@ -139,6 +156,9 @@ impl Cli {
         if let Some(host) = self.host {
             config.proxy.listen.set_ip(host);
         }
+        if let Some(host) = self.frontend_host {
+            config.frontend.listen.set_ip(host);
+        }
         if let Some(host) = self.panel_host {
             config.panel.listen.set_ip(host);
         }
@@ -147,6 +167,12 @@ impl Cli {
         }
         if let Some(port) = self.panel_port {
             config.panel.listen.set_port(port);
+        }
+        if let Some(url) = &self.frontend {
+            config.frontend.url = Some(url.clone());
+        }
+        if let Some(port) = self.frontend_port {
+            config.frontend.listen.set_port(port);
         }
         if self.seed.is_some() {
             config.seed = self.seed;
@@ -160,20 +186,30 @@ impl Cli {
     }
 }
 
-/// Rejects a proxy and a panel on the same port with overlapping addresses. Some
+/// Rejects two listeners on the same port with overlapping addresses. Some
 /// platforms let `0.0.0.0:p` and `127.0.0.1:p` both bind, and local requests then
 /// silently reach the wrong one.
 fn check_listeners(config: &Config) -> anyhow::Result<()> {
-    let (proxy, panel) = (config.proxy.listen, config.panel.listen);
-    let overlap = proxy.ip() == panel.ip()
-        || proxy.ip().is_unspecified()
-        || panel.ip().is_unspecified()
-        // `localhost` resolves to both families.
-        || (proxy.ip().is_loopback() && panel.ip().is_loopback());
-    if proxy.port() != 0 && proxy.port() == panel.port() && overlap {
-        anyhow::bail!(
-            "the proxy ({proxy}) and the panel ({panel}) would share a port; pick another --panel-port"
-        );
+    let mut listeners = vec![
+        ("proxy", config.proxy.listen, "--port"),
+        ("panel", config.panel.listen, "--panel-port"),
+    ];
+    if config.frontend.url.is_some() {
+        listeners.push(("frontend", config.frontend.listen, "--frontend-port"));
+    }
+    for (i, &(first, a, _)) in listeners.iter().enumerate() {
+        for &(second, b, flag) in &listeners[i + 1..] {
+            let overlap = a.ip() == b.ip()
+                || a.ip().is_unspecified()
+                || b.ip().is_unspecified()
+                // `localhost` resolves to both families.
+                || (a.ip().is_loopback() && b.ip().is_loopback());
+            if a.port() != 0 && a.port() == b.port() && overlap {
+                anyhow::bail!(
+                    "the {first} ({a}) and the {second} ({b}) would share a port; pick another {flag}"
+                );
+            }
+        }
     }
     Ok(())
 }
@@ -213,6 +249,60 @@ mod tests {
         let mut config = Config::default();
         parse(&["-p", "0", "--panel-port", "0"]).apply(&mut config);
         assert!(check_listeners(&config).is_ok());
+
+        let mut config = Config::default();
+        parse(&["--frontend-port", "8080"]).apply(&mut config);
+        assert!(check_listeners(&config).is_ok(), "no frontend, no listener");
+        parse(&[
+            "--frontend",
+            "http://localhost:5173",
+            "--frontend-port",
+            "8080",
+        ])
+        .apply(&mut config);
+        let err = check_listeners(&config).unwrap_err().to_string();
+        assert!(
+            err.contains("frontend") && err.contains("--frontend-port"),
+            "{err}"
+        );
+
+        let mut config = Config::default();
+        parse(&[
+            "--frontend",
+            "http://localhost:5173",
+            "--frontend-port",
+            "8090",
+        ])
+        .apply(&mut config);
+        assert!(check_listeners(&config).is_err());
+    }
+
+    #[test]
+    fn frontend_flags_fill_the_frontend_section() {
+        let mut config =
+            Config::from_toml("[frontend]\nurl = \"http://old:1\"\nlisten = \"127.0.0.1:7100\"\n")
+                .unwrap();
+        parse(&["--host", "0.0.0.0"]).apply(&mut config);
+        assert_eq!(
+            config.frontend.listen,
+            "127.0.0.1:7100".parse().unwrap(),
+            "--host moves only the proxy"
+        );
+        assert_eq!(config.frontend.url.as_deref(), Some("http://old:1"));
+        parse(&[
+            "--frontend",
+            "http://localhost:5173",
+            "--frontend-host",
+            "0.0.0.0",
+            "--frontend-port",
+            "7200",
+        ])
+        .apply(&mut config);
+        assert_eq!(
+            config.frontend.url.as_deref(),
+            Some("http://localhost:5173")
+        );
+        assert_eq!(config.frontend.listen, "0.0.0.0:7200".parse().unwrap());
     }
 
     #[test]

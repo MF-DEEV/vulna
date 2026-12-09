@@ -15,6 +15,7 @@ use crate::{
 
 pub const DEFAULT_PROXY_PORT: u16 = 8080;
 pub const DEFAULT_PANEL_PORT: u16 = 8090;
+pub const DEFAULT_FRONTEND_PORT: u16 = 8070;
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -32,6 +33,8 @@ pub struct Config {
     pub panel: PanelConfig,
     #[serde(default)]
     pub capture: CaptureConfig,
+    #[serde(default)]
+    pub frontend: FrontendConfig,
     #[serde(default, rename = "upstream", skip_serializing_if = "Vec::is_empty")]
     pub upstreams: Vec<UpstreamConfig>,
     #[serde(default, rename = "rule", skip_serializing_if = "Vec::is_empty")]
@@ -77,6 +80,31 @@ impl Default for PanelConfig {
 
 fn default_panel_listen() -> SocketAddr {
     (Ipv4Addr::LOCALHOST, DEFAULT_PANEL_PORT).into()
+}
+
+/// The app's own frontend (usually its dev server), served by Vulna on a port
+/// of its own so the panel's Device view can frame it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FrontendConfig {
+    /// `http://` or `https://` URL of the frontend. Nothing is served without it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    #[serde(default = "default_frontend_listen")]
+    pub listen: SocketAddr,
+}
+
+impl Default for FrontendConfig {
+    fn default() -> Self {
+        Self {
+            url: None,
+            listen: default_frontend_listen(),
+        }
+    }
+}
+
+fn default_frontend_listen() -> SocketAddr {
+    (Ipv4Addr::LOCALHOST, DEFAULT_FRONTEND_PORT).into()
 }
 
 /// Capture of headers and bodies, for the panel's body diff and HAR export.
@@ -207,6 +235,10 @@ listen = "127.0.0.1:9001"
 enabled = true
 max_body_kb = 16
 
+[frontend]
+url = "http://localhost:5173"
+listen = "127.0.0.1:9002"
+
 [[upstream]]
 name = "api"
 url = "http://localhost:3000"
@@ -243,6 +275,11 @@ header = { name = "x-beta", value = "1" }
         assert_eq!(config.panel.listen, "127.0.0.1:9001".parse().unwrap());
         assert!(config.capture.enabled);
         assert_eq!(config.capture.max_body_bytes(), 16 * 1024);
+        assert_eq!(
+            config.frontend.url.as_deref(),
+            Some("http://localhost:5173")
+        );
+        assert_eq!(config.frontend.listen, "127.0.0.1:9002".parse().unwrap());
         assert_eq!(config.upstreams.len(), 2);
         assert_eq!(config.upstreams[0].prefix, "/");
         assert!(!config.upstreams[0].strip_prefix);
@@ -292,6 +329,8 @@ header = { name = "x-beta", value = "1" }
         assert_eq!(config.panel.listen.port(), DEFAULT_PANEL_PORT);
         assert!(!config.capture.enabled);
         assert_eq!(config.capture.max_body_bytes(), DEFAULT_MAX_BODY_BYTES);
+        assert_eq!(config.frontend.url, None);
+        assert_eq!(config.frontend.listen.port(), DEFAULT_FRONTEND_PORT);
     }
 
     #[test]

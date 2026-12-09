@@ -22,6 +22,10 @@ listen = "127.0.0.1:8090" # panel and control API, the default
 enabled = false           # same as --capture when true
 max_body_kb = 64          # how much of each body is kept, up to 8192
 
+[frontend]
+url = "http://localhost:5173"  # your dev server, for the Device view; same as --frontend
+listen = "127.0.0.1:8070"      # the default; --frontend-host and --frontend-port
+
 [[upstream]]
 name = "api"
 url = "http://localhost:3000"
@@ -273,7 +277,25 @@ cd panel && bun install && bun run build
 cargo build --release
 ```
 
-For panel work, `bun run dev` in `panel/` serves it with hot reload and forwards `/api` to a running `vulna` on port 8090 (set `VULNA_PANEL_URL` for another address).
+For panel work, `bun run dev` in `panel/` serves it with hot reload and forwards `/api` to a running `vulna` on port 8090 (set `VULNA_PANEL_URL` for another address). The Device view's frame stays empty there: the frontend port lets only pages on the panel's own port frame the app.
+
+## Device view
+
+The Device tab shows your app next to its traffic: the app's screen on the left, the chart and the request log on the right. Pick a request and its details open next to the screen (over it, on screens narrower than about 1360 px), so you can see what the app did with a 500 while the request is still in front of you. Esc or Close puts them away.
+
+Vulna serves your app's frontend on a port of its own, so it needs the frontend's address, its origin without a path:
+
+```
+vulna --target http://localhost:3000 --frontend http://localhost:5173
+```
+
+The app then shows up on `http://localhost:8070` and in the Device tab. `--frontend-port` moves it to another port, and `--frontend-host 0.0.0.0` lets another device open it (anyone who can reach that port can then load your dev server through it). Point the app's API calls at the proxy as usual; only those go through the rules. Requests for the frontend itself pass straight through, aren't logged, and never go offline. Two things follow from the app running on Vulna's port. An API that allows only your dev server's origin in CORS has to allow `http://localhost:8070` too. And calls the app sends to its own dev server (a Vite `server.proxy`, say) reach the API without passing through Vulna's proxy, so they show up nowhere and nothing breaks them.
+
+On the way back, Vulna lets the panel frame the page. It drops the `X-Frame-Options` header and the `frame-ancestors` directives of the page's `Content-Security-Policy`, keeps the rest of the policy, and adds a policy of its own that allows frames only from the frontend itself and from pages on the panel's port. A redirect to the frontend's address (or to another loopback name for it, such as `127.0.0.1` for `localhost`) stays on Vulna's port. Pages the browser loads get one script tag at the start, `/__vulna/frame.js`, which tells the panel where the page is, so the address bar follows the app as it navigates. Under a policy that allows scripts by nonce, the tag carries the page's nonce. A page whose policy rules the script out still works, but the address bar doesn't follow it, and Reload then loads the last address it knew. When a page loads and doesn't report its address (it left your app, or blocks the script), the view says so. To make room for the tag, pages are requested uncompressed; scripts, styles and the app's own `fetch` calls are left alone. WebSockets, such as a dev server's hot reload, pass through.
+
+The panel frames the app on its own host name when that reaches it: open the panel at `localhost:8090` and the app loads from `localhost:8070`, at `127.0.0.1:8090` it loads from `127.0.0.1:8070`. Ports don't count towards a site, so the panel and the app are the same site, and cookies the app sets, `SameSite=Strict` ones included, behave as they do when you open the app directly. Browsers don't keep cookies apart by port, so the app also shares them with your dev server on the same host name. Local storage is kept per port, though, so the app at `localhost:8070` doesn't see what it stored at `localhost:5173`. The frame is sandboxed without top-level navigation, so frame-busting scripts can't take over the panel. A panel opened from another device can't reach a frontend that listens on `127.0.0.1` only; the view says so.
+
+Above the screen you pick a size (Phone 390 × 844, Tablet 820 × 1180, Laptop 1280 × 800, or Fill for the whole area), rotate it, and see how far it is scaled down to fit. The page gets the size you pick as its viewport, so its media queries see a phone. It is still your browser, though, with its user agent, pixel density and mouse. The address bar takes a path on your app; a full URL keeps only its path. Reload loads the page again, and "Open in a tab" opens it outside the panel. The size choice is remembered in this browser.
 
 ## Control API
 
@@ -281,7 +303,7 @@ The control API runs next to the proxy, on `http://localhost:8090/api` by defaul
 
 | Method | Path | |
 |---|---|---|
-| GET | `/api/status` | version, ARM and capture state, proxy and upstream addresses, where edits are saved, the player |
+| GET | `/api/status` | version, ARM and capture state, proxy and upstream addresses, the frontend for the Device view, where edits are saved, the player |
 | PUT | `/api/arm` | `{"armed": true}` or `false` |
 | GET, POST, PUT | `/api/rules` | list rules, add one (same fields as `[[rule]]`, as JSON), replace the whole list to reorder |
 | GET, PUT, DELETE | `/api/rules/{id}` | read, replace (the body may rename it), delete |
@@ -322,7 +344,7 @@ Errors come back as `{"error": "..."}`. When a rule or scenario is refused becau
 {"error": "scenario `ride`, block 2: status must be within 400..=599, got 302", "field": "status", "block": 1}
 ```
 
-The API has no authentication. It only answers requests whose `Host` is `localhost` or an IP address, and it rejects requests with a non-local `Origin`, so a web page open in your browser can't drive it. It listens on `127.0.0.1` unless you pass `--panel-host` or set `[panel] listen`. `--host` only moves the proxy.
+The API has no authentication. It only answers requests whose `Host` is `localhost` or an IP address, and it rejects requests with a non-local `Origin`, so a web page open in your browser can't drive it. It listens on `127.0.0.1` unless you pass `--panel-host` or set `[panel] listen`. `--host` only moves the proxy, and `--frontend-host` the frontend.
 
 The TypeScript types for the API are generated from the Rust types into `panel/src/bindings` whenever `cargo test` runs. Commit them with the Rust change; CI fails when they are out of date.
 

@@ -166,9 +166,23 @@ export function Drawer(props: {
   onCapture: (enabled: boolean) => Promise<string | null>;
   /** The server run the event belongs to. */
   runId: number | null;
+  /** Set where the drawer floats over the page: closes it. */
+  onClose?: (() => void) | undefined;
 }) {
   return (
     <aside class="drawer" id="details" tabIndex={-1} aria-label="Request details">
+      <Show when={props.onClose && props.event}>
+        <button
+          type="button"
+          class="btn ghost drawer-close"
+          onClick={() => {
+            props.onClose?.();
+          }}
+        >
+          Close
+          <span class="sr-only"> the request details</span>
+        </button>
+      </Show>
       <Show
         when={props.event}
         fallback={

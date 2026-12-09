@@ -2,6 +2,7 @@
 //! `vulna-core` pipeline and forwards it to the matching upstream.
 
 mod forward;
+mod frontend;
 mod server;
 mod upstream;
 
@@ -11,6 +12,7 @@ use tokio::net::TcpListener;
 use vulna_core::{AppliedModule, Engine, EventSink, RequestEvent, pipeline};
 
 pub use forward::{ClientAddr, Forward};
+pub use frontend::{FRAME_SCRIPT_PATH, Frontend};
 pub use server::{Gate, OfflineRule, OnReset, serve};
 pub use upstream::{Upstream, UpstreamError, Upstreams};
 

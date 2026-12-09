@@ -129,6 +129,68 @@ impl Upstream {
         format!("{}://{}{}", self.scheme, self.authority, self.base_path)
     }
 
+    /// Turns an absolute or scheme-relative URL on this upstream (a
+    /// redirect's `Location`, say) into the path a client should ask the
+    /// proxy for. On a loopback upstream, any loopback name for it counts
+    /// (`127.0.0.1` for `localhost`). `None` when it points elsewhere, outside
+    /// the upstream's base path, or at a path that would read as another host
+    /// once relative (`//host`).
+    #[must_use]
+    pub fn localize(&self, url: &str) -> Option<String> {
+        let rest = if let Some(rest) = url.strip_prefix("//") {
+            rest
+        } else {
+            let (scheme, rest) = url.split_once("://")?;
+            if !scheme.eq_ignore_ascii_case(self.scheme.as_str()) {
+                return None;
+            }
+            rest
+        };
+        let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+        let (authority, rest) = rest.split_at(end);
+        if !same_authority(authority, &self.scheme, &self.authority) {
+            return None;
+        }
+        let rest = match rest.strip_prefix(self.base_path.as_str()) {
+            Some(after) if self.base_path.is_empty() || after.is_empty() => after,
+            Some(after) if after.starts_with(['/', '?', '#']) => after,
+            _ => return None,
+        };
+        let rest = rest.strip_prefix('/').unwrap_or(rest);
+        if self.strip_prefix && self.prefix != "/" {
+            Some(format!("{}/{rest}", self.prefix))
+        } else if rest.starts_with(['/', '\\']) || rest.contains(['\t', '\n', '\r']) {
+            // `//host/...` (browsers read `/\` the same way, and drop tabs and
+            // line breaks first) would point at another host once relative;
+            // the absolute URL stays as it is.
+            None
+        } else {
+            Some(format!("/{rest}"))
+        }
+    }
+
+    /// Whether requests to this upstream would come back to `addr`, the
+    /// address Vulna itself listens on.
+    #[must_use]
+    pub fn is_served_at(&self, addr: std::net::SocketAddr) -> bool {
+        let default = if self.scheme == Scheme::HTTPS {
+            443
+        } else {
+            80
+        };
+        if self.authority.port_u16().unwrap_or(default) != addr.port() {
+            return false;
+        }
+        let host = self.authority.host();
+        if is_loopback_host(host) {
+            return addr.ip().is_loopback() || addr.ip().is_unspecified();
+        }
+        host.trim_start_matches('[')
+            .trim_end_matches(']')
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip == addr.ip() || addr.ip().is_unspecified())
+    }
+
     fn matches(&self, path: &str) -> bool {
         self.prefix == "/"
             || path
@@ -163,6 +225,27 @@ impl Upstream {
             .build()
             .expect("scheme, authority and path are individually valid")
     }
+}
+
+/// Whether `authority` (from a URL with `scheme`) names `ours`, with the
+/// scheme's default port spelled out or left out.
+fn same_authority(authority: &str, scheme: &Scheme, ours: &Authority) -> bool {
+    let Ok(theirs) = authority.parse::<Authority>() else {
+        return false;
+    };
+    let default = if *scheme == Scheme::HTTPS { 443 } else { 80 };
+    let host = theirs.host().eq_ignore_ascii_case(ours.host())
+        || (is_loopback_host(theirs.host()) && is_loopback_host(ours.host()));
+    host && theirs.port_u16().unwrap_or(default) == ours.port_u16().unwrap_or(default)
+}
+
+/// `localhost` and loopback addresses, which all reach this machine.
+fn is_loopback_host(host: &str) -> bool {
+    let host = host.trim_start_matches('[').trim_end_matches(']');
+    host.eq_ignore_ascii_case("localhost")
+        || host
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback())
 }
 
 /// All upstreams, ordered so that the longest prefix wins.
@@ -261,6 +344,89 @@ mod tests {
 
         let kept = Upstream::from_config(&cfg("a", "http://h:1", "/auth", false)).unwrap();
         assert_eq!(target(&kept, "/auth/login"), "http://h:1/auth/login");
+    }
+
+    #[test]
+    fn localizes_urls_on_the_upstream() {
+        let root = Upstream::from_config(&cfg("w", "http://localhost:5173", "/", false)).unwrap();
+        let local = |u: &Upstream, url: &str| u.localize(url);
+        assert_eq!(
+            local(&root, "http://localhost:5173/login?next=%2F#top").as_deref(),
+            Some("/login?next=%2F#top")
+        );
+        assert_eq!(local(&root, "HTTP://LocalHost:5173").as_deref(), Some("/"));
+        assert_eq!(
+            local(&root, "http://localhost:5173?a=1").as_deref(),
+            Some("/?a=1")
+        );
+        assert_eq!(local(&root, "https://localhost:5173/x"), None);
+        assert_eq!(local(&root, "http://localhost:5174/x"), None);
+        assert_eq!(local(&root, "http://example.com/x"), None);
+        assert_eq!(local(&root, "/already/relative"), None);
+        assert_eq!(
+            local(&root, "//localhost:5173/next").as_deref(),
+            Some("/next")
+        );
+        assert_eq!(local(&root, "//example.com:5173/next"), None);
+        // Other names for this machine reach the same server.
+        assert_eq!(
+            local(&root, "http://127.0.0.1:5173/next").as_deref(),
+            Some("/next")
+        );
+        assert_eq!(
+            local(&root, "http://[::1]:5173/next").as_deref(),
+            Some("/next")
+        );
+        assert_eq!(local(&root, "http://127.0.0.1:5174/next"), None);
+        let remote = Upstream::from_config(&cfg("w", "http://10.0.0.2:80", "/", false)).unwrap();
+        assert_eq!(local(&remote, "http://127.0.0.1/next"), None);
+        // A path that starts with `//` (or `/\`, which browsers read the same
+        // way) would become a link to another host once made relative.
+        assert_eq!(local(&root, "http://localhost:5173//evil.test/x"), None);
+        assert_eq!(local(&root, "http://localhost:5173/\\evil.test/x"), None);
+        assert_eq!(local(&root, "http://localhost:5173/\t/evil.test/x"), None);
+        assert_eq!(local(&root, "http://localhost:5173/a\nb"), None);
+
+        let default_port =
+            Upstream::from_config(&cfg("w", "https://app.test", "/", false)).unwrap();
+        assert_eq!(
+            local(&default_port, "https://app.test:443/a").as_deref(),
+            Some("/a")
+        );
+
+        let based = Upstream::from_config(&cfg("w", "http://h:1/app/", "/", false)).unwrap();
+        assert_eq!(
+            local(&based, "http://h:1/app/login").as_deref(),
+            Some("/login")
+        );
+        assert_eq!(local(&based, "http://h:1/app").as_deref(), Some("/"));
+        assert_eq!(local(&based, "http://h:1/apple"), None);
+        assert_eq!(local(&based, "http://h:1/other"), None);
+
+        let stripped = Upstream::from_config(&cfg("a", "http://h:1/base", "/auth", true)).unwrap();
+        assert_eq!(
+            local(&stripped, "http://h:1/base/login").as_deref(),
+            Some("/auth/login")
+        );
+        let kept = Upstream::from_config(&cfg("a", "http://h:1", "/auth", false)).unwrap();
+        assert_eq!(
+            local(&kept, "http://h:1/auth/login").as_deref(),
+            Some("/auth/login")
+        );
+    }
+
+    #[test]
+    fn knows_when_it_points_back_at_a_listener() {
+        let up = |url: &str| Upstream::from_config(&cfg("f", url, "/", false)).unwrap();
+        let at = |a: &str| a.parse::<std::net::SocketAddr>().unwrap();
+        assert!(up("http://localhost:8070").is_served_at(at("127.0.0.1:8070")));
+        assert!(up("http://127.0.0.1:8070").is_served_at(at("0.0.0.0:8070")));
+        assert!(up("http://[::1]:8070").is_served_at(at("[::1]:8070")));
+        assert!(up("http://192.168.1.5:8070").is_served_at(at("0.0.0.0:8070")));
+        assert!(up("http://localhost").is_served_at(at("127.0.0.1:80")));
+        assert!(!up("http://localhost:5173").is_served_at(at("127.0.0.1:8070")));
+        assert!(!up("http://192.168.1.5:8070").is_served_at(at("127.0.0.1:8070")));
+        assert!(!up("http://example.com:8070").is_served_at(at("127.0.0.1:8070")));
     }
 
     proptest::proptest! {
