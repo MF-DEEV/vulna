@@ -313,6 +313,52 @@ When more than one applies, the first in this order wins: a signal to Vulna, Vul
 
 `--expect` makes the report itself pass or fail. `--expect 'scenario_fired>=1'` fails a run in which the scenario never touched a request, which usually means the app wasn't talking to the proxy at all, and `--expect 'failed<=20'` puts a ceiling on failures. Quote checks in a shell, where `<` and `>` redirect. The numbers are `requests`, `disturbed`, `failed`, `no_response`, `bodies_cut`, `mutated`, `connections_reset`, `scenario_fired` (requests and reset connections a scenario block fired on), `p50_ms`, `p95_ms` and `p99_ms`; the comparisons are `>=`, `<=`, `>`, `<`, `==` and `!=`. Each check goes into the report, and a failed one turns a passing command's 0 into 69.
 
+### GitHub Actions
+
+This job runs a Playwright suite on a flaky mobile network, played over and over: 3G, then EDGE, a 5 s outage, and 10% of downloads cut off. It writes the report to the job summary and keeps the report files as an artifact. Vulna isn't released yet, so the job builds it from source (without the panel, which CI doesn't need); the cache keeps that to the first run. The `vulna.toml` in your repo holds the rules and scenarios, and Playwright's `webServer` starts your app.
+
+```yaml
+name: E2E under Vulna
+
+on: pull_request
+
+jobs:
+  e2e:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - uses: Swatinem/rust-cache@v2
+      - name: Install Vulna
+        run: cargo install --locked --git https://github.com/MF-DEEV/vulna vulna-cli
+      - run: npm ci
+      - run: npx playwright install --with-deps chromium
+      - name: Tests on a flaky mobile network
+        run: >
+          vulna run --target http://localhost:3000
+          --scenario preset:flaky-mobile --loop
+          --expect 'scenario_fired>=1'
+          --report vulna-report/report.json --report vulna-report/report.md
+          --report vulna-report/junit.xml --report vulna-report/requests.har
+          -- npx playwright test
+      - name: Vulna report
+        if: always()
+        run: |
+          if [ -f vulna-report/report.md ]; then
+            cat vulna-report/report.md >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: vulna-report
+          path: vulna-report/
+          if-no-files-found: ignore
+```
+
+The step fails when a test fails (with the runner's own exit code), when the scenario never touched a request (69), or when Vulna itself fails (70). The report is written in each of those cases, and only a Vulna that can't start (a bad config, a port in use) leaves none, which is why the summary step checks for the file. When the job is cancelled, Vulna passes the signal on, so the tests and whatever they started stop too. With the [Playwright helper](#playwright), the tests attach to this Vulna through `VULNA_PANEL_URL` and can switch rules for a single test, and the report covers all of them. `--report vulna-report/junit.xml` gives a CI system that reads JUnit a test case for the run and each check. This repo's own CI runs the same kind of step against its demo app and checks the report it writes.
+
 ## Session report
 
 From the moment it starts, Vulna keeps a tally of the traffic: how many requests there were and what happened to them, by endpoint and by rule, and which scenario blocks were on when. The totals hold however long the run goes, since they don't come from the request log, which keeps only the last 5000 requests. `vulna run --report` writes the report when the run ends, and `GET /api/report` serves it at any time, as JSON or with `?format=markdown` or `?format=junit`.

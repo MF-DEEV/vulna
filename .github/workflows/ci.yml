@@ -68,9 +68,27 @@ jobs:
           bun run format:check
           bun run test
           bun run test:e2e
-          # Again, attached to the Vulna that `vulna run` starts around the tests.
+          # Again, attached to the Vulna that `vulna run` starts around the tests,
+          # as the README's workflow does, and its report is checked.
           "$VULNA_BIN" run -q -c playwright/e2e/vulna.toml -t http://127.0.0.1:19131 \
-            -p 0 --panel-port 0 --expect 'requests>=5' -- bun run test:e2e
+            -p 0 --panel-port 0 --expect 'requests>=5' --expect 'scenario_fired>=1' \
+            -r vulna-report/report.json -r vulna-report/report.md \
+            -r vulna-report/junit.xml -r vulna-report/requests.har \
+            -- bun run test:e2e
+          jq -e '.report_version == 1 and .run.ended_by == "command" and .run.exit_code == 0
+            and .totals.requests >= 5 and (.timeline | length) >= 3
+            and any(.rules[]; .rule_id == "orders-500")' vulna-report/report.json
+          jq -e '.log.entries | length >= 5' vulna-report/requests.har
+          grep -q '^## Vulna report' vulna-report/report.md
+          grep -q '<testsuites' vulna-report/junit.xml
+          cat vulna-report/report.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: vulna-report-${{ matrix.os }}
+          path: packages/vulna-report/
+          if-no-files-found: ignore
+          retention-days: 7
       - name: TypeScript bindings are up to date
         shell: bash
         run: |
