@@ -223,6 +223,8 @@ export function DeviceScreen(props: {
 
   let socket: ScreenSocket | undefined;
   createEffect(() => {
+    // Each device's screen starts without the last one's decoding trouble.
+    setDecodeError(null);
     if (!running() || !props.online) return;
     if (android() && !canDecodeVideo()) {
       setDecodeError(NO_DECODER);
@@ -568,7 +570,7 @@ export function DeviceScreen(props: {
           </p>
         )}
       </Show>
-      <Show when={decodeError()}>
+      <Show when={android() && decodeError()}>
         {(message) => (
           <p class="field-error dv-error" role="alert">
             {message()}

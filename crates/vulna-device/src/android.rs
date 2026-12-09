@@ -9,6 +9,7 @@
 use std::{
     path::{Path, PathBuf},
     process::Stdio,
+    sync::atomic::{AtomicUsize, Ordering},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -21,7 +22,7 @@ use tokio::{
         tcp::{OwnedReadHalf, OwnedWriteHalf},
     },
     process::{Child, Command},
-    sync::{Mutex, mpsc},
+    sync::{Mutex, mpsc, oneshot},
 };
 use tracing::debug;
 use ts_rs::TS;
@@ -260,7 +261,7 @@ impl Mirror {
         reverse: &[u16],
     ) -> Result<(Self, mpsc::Receiver<Result<VideoEvent, String>>), String> {
         let adb = tools.adb.as_path();
-        let (id, tunnels) = prepare(tools, serial, reverse).await?;
+        let (id, tunnels) = prepare_whole(tools, serial, reverse).await?;
         let port = tunnels.port.unwrap_or_default();
         let mut server = Command::new(adb)
             .args(["-s", serial, "shell"])
@@ -434,6 +435,34 @@ impl Tunnels {
     }
 }
 
+/// Setups and removals still running on their own, which shutdown waits for.
+static CLEANING: AtomicUsize = AtomicUsize::new(0);
+
+/// Counts as cleaning while held.
+struct Busy;
+
+impl Busy {
+    fn new() -> Self {
+        CLEANING.fetch_add(1, Ordering::AcqRel);
+        Self
+    }
+}
+
+impl Drop for Busy {
+    fn drop(&mut self) {
+        CLEANING.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+/// Waits, up to `limit`, for removals still running after a mirror was
+/// dropped (a cancelled start, say), so quitting doesn't cut them short.
+pub async fn settle(limit: Duration) {
+    let deadline = tokio::time::Instant::now() + limit;
+    while CLEANING.load(Ordering::Acquire) > 0 && tokio::time::Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+}
+
 impl Drop for Tunnels {
     fn drop(&mut self) {
         let calls = self.removals();
@@ -442,7 +471,9 @@ impl Drop for Tunnels {
         }
         // Dropped where nothing can be awaited: adb runs on a thread of its own.
         let adb = self.adb.clone();
+        let busy = Busy::new();
         std::thread::spawn(move || {
+            let _busy = busy;
             for call in calls {
                 let _ = std::process::Command::new(&adb)
                     .args(call)
@@ -453,6 +484,27 @@ impl Drop for Tunnels {
             }
         });
     }
+}
+
+/// [`prepare`], run to the end even when the start is cancelled: an adb
+/// call cut off halfway still lands on the device, after the guard has
+/// cleaned up. Whatever a cancelled start set up is removed once it is done.
+async fn prepare_whole(
+    tools: &Tools,
+    serial: &str,
+    reverse: &[u16],
+) -> Result<(u32, Tunnels), String> {
+    let (tools, serial, reverse) = (tools.clone(), serial.to_owned(), reverse.to_vec());
+    let (done, prepared) = oneshot::channel();
+    let busy = Busy::new();
+    tokio::spawn(async move {
+        let _busy = busy;
+        // With nobody waiting, the result drops here, and its guard with it.
+        drop(done.send(prepare(&tools, &serial, &reverse).await));
+    });
+    prepared
+        .await
+        .map_err(|_| "preparing the device stopped".to_owned())?
 }
 
 /// Pushes the server, forwards a local port to its socket and reverses
@@ -782,18 +834,16 @@ pub fn shortcut_keycode(key: &str) -> Option<u32> {
 }
 
 /// Android's meta state for the CDP-style modifier bits (Alt 1, Control 2,
-/// Meta 4, Shift 8).
+/// Meta 4, Shift 8). Meta (⌘ on a Mac) counts as Control, which is what
+/// Android's text fields take for select all, copy and paste.
 #[must_use]
 pub fn meta_state(modifiers: u32) -> u32 {
     let mut meta = 0;
     if modifiers & 1 != 0 {
         meta |= 0x02; // ALT_ON
     }
-    if modifiers & 2 != 0 {
+    if modifiers & 0b110 != 0 {
         meta |= 0x1000; // CTRL_ON
-    }
-    if modifiers & 4 != 0 {
-        meta |= 0x1_0000; // META_ON
     }
     if modifiers & 8 != 0 {
         meta |= 0x01; // SHIFT_ON
@@ -936,6 +986,7 @@ mod tests {
         assert_eq!(keycode("Enter"), Some(66));
         assert_eq!(keycode("a"), None);
         assert_eq!(meta_state(8 | 2), 0x1001);
+        assert_eq!(meta_state(4), 0x1000, "Cmd is Ctrl");
         assert_eq!(
             shell_quote("http://x/?a='b'&c"),
             r"'http://x/?a='\''b'\''&c'"

@@ -203,6 +203,8 @@ pub struct Device {
     running: tokio::sync::Mutex<Option<Running>>,
     /// Cancels the launch under way, if one is.
     launching: Mutex<Option<CancellationToken>>,
+    /// Launches not finished yet, cancelled ones included.
+    launches: AtomicU64,
     /// One viewport change at a time: each is several calls.
     resizing: tokio::sync::Mutex<()>,
     state: Mutex<State>,
@@ -212,6 +214,9 @@ pub struct Device {
     screenshots_on: AtomicBool,
     /// A finger is down on a touch screen.
     touching: AtomicBool,
+    /// Android key codes pressed as shortcuts, to release whatever modifier
+    /// is let go first.
+    keys_down: Mutex<std::collections::HashSet<u32>>,
     last_shot: Mutex<Option<Instant>>,
     generation: AtomicU64,
     frames: broadcast::Sender<StreamItem>,
@@ -237,6 +242,7 @@ impl Device {
             reverse: options.reverse,
             running: tokio::sync::Mutex::new(None),
             launching: Mutex::new(None),
+            launches: AtomicU64::new(0),
             resizing: tokio::sync::Mutex::new(()),
             state: Mutex::default(),
             recording: Mutex::default(),
@@ -244,6 +250,7 @@ impl Device {
             screenshots: Mutex::default(),
             screenshots_on: AtomicBool::new(options.screenshots),
             touching: AtomicBool::new(false),
+            keys_down: Mutex::default(),
             last_shot: Mutex::new(None),
             generation: AtomicU64::new(0),
             frames: broadcast::channel(64).0,
@@ -494,6 +501,7 @@ impl Device {
                 return Err(DeviceError::Running);
             }
             *launching = Some(cancel.clone());
+            self.launches.fetch_add(1, Ordering::AcqRel);
             // Under the same locks, so a stop can't slip in before it.
             let mut state = lock(&self.state);
             state.source = Some(source);
@@ -503,8 +511,9 @@ impl Device {
             state.serial = None;
             state.name = None;
         }
-        // A finger left down on the last device is not down on this one.
+        // A finger or key left down on the last device is not down on this one.
         self.touching.store(false, Ordering::Relaxed);
+        lock(&self.keys_down).clear();
         self.announce();
         Ok(cancel)
     }
@@ -520,6 +529,8 @@ impl Device {
             // Dropping the launch kills the browser or the mirror.
             () = cancel.cancelled() => None,
         };
+        // The launch is over, and what it set up is gone or being removed.
+        self.launches.fetch_sub(1, Ordering::AcqRel);
         let mut running = self.running.lock().await;
         lock(&self.launching).take();
         match launched {
@@ -867,6 +878,15 @@ impl Device {
         if let Some(gone) = running.take() {
             shut(gone).await;
         }
+        drop(running);
+        // A cancelled launch lets go of what it set up as it ends, and an
+        // Android one cleans up on a thread of its own: wait for both, so
+        // quitting right after doesn't cut them short.
+        let deadline = tokio::time::Instant::now() + STOP_TIMEOUT;
+        while self.launches.load(Ordering::Acquire) > 0 && tokio::time::Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        android::settle(Duration::from_secs(3)).await;
         self.set_state(|s| {
             s.browser = BrowserState::Stopped;
             s.error = None;
@@ -905,7 +925,7 @@ impl Device {
         command: DeviceCommand,
     ) -> Result<(), DeviceError> {
         let screen = lock(&self.state).viewport;
-        let messages = android_input(&command, screen, &self.touching)?;
+        let messages = android_input(&command, screen, &self.touching, &self.keys_down)?;
         for message in messages {
             mirror.send(&message).await.map_err(DeviceError::Android)?;
         }
@@ -1086,6 +1106,7 @@ fn android_input(
     command: &DeviceCommand,
     screen: Option<Viewport>,
     touching: &AtomicBool,
+    keys_down: &Mutex<std::collections::HashSet<u32>>,
 ) -> Result<Vec<Vec<u8>>, DeviceError> {
     let size = || -> Result<(u16, u16), DeviceError> {
         let screen = screen.ok_or_else(|| DeviceError::Invalid("no screen yet".to_owned()))?;
@@ -1151,13 +1172,18 @@ fn android_input(
             ) {
                 (Some(code), _) => vec![android::key(down, code, meta).to_vec()],
                 (None, Some(text)) if down => android::type_text(text),
-                // A shortcut such as Ctrl+A types nothing; it is a key press.
-                (None, None) if modifiers.unwrap_or(0) & 0b111 != 0 => {
-                    android::shortcut_keycode(key)
-                        .map(|code| android::key(down, code, meta).to_vec())
-                        .into_iter()
-                        .collect()
-                }
+                // A shortcut such as Ctrl+A types nothing; it is a key press,
+                // and its release follows even when Ctrl went up first.
+                (None, None) => match android::shortcut_keycode(key) {
+                    Some(code) if down && modifiers.unwrap_or(0) & 0b111 != 0 => {
+                        lock(keys_down).insert(code);
+                        vec![android::key(true, code, meta).to_vec()]
+                    }
+                    Some(code) if !down && lock(keys_down).remove(&code) => {
+                        vec![android::key(false, code, meta).to_vec()]
+                    }
+                    _ => Vec::new(),
+                },
                 _ => Vec::new(),
             }
         }
@@ -1530,7 +1556,8 @@ mod tests {
             delta_x: None,
             delta_y: Some(100.0),
         };
-        let sent = |command| android_input(&command, screen, &touching).unwrap();
+        let keys_down = Mutex::default();
+        let sent = |command| android_input(&command, screen, &touching, &keys_down).unwrap();
         assert_eq!(sent(mouse(MouseAction::Move)), Vec::<Vec<u8>>::new());
         let down = sent(mouse(MouseAction::Down));
         assert_eq!(down[0][..2], [2, 0]);
@@ -1564,11 +1591,12 @@ mod tests {
             android_input(
                 &DeviceCommand::Viewport { viewport: phone },
                 screen,
-                &touching
+                &touching,
+                &keys_down
             ),
             Err(DeviceError::Invalid(_))
         ));
-        assert!(android_input(&mouse(MouseAction::Down), None, &touching).is_err());
+        assert!(android_input(&mouse(MouseAction::Down), None, &touching, &keys_down).is_err());
     }
 
     #[test]
