@@ -113,7 +113,9 @@ Vulna ships read-only presets. To change one, save a copy under your own id.
 
 ## The Scenarios tab
 
-The Scenarios tab lists your scenarios and the presets. It shows the one you pick as a timeline, with a row per track, a ruler and a playhead, and it has Play, Pause, Stop and a Loop switch.
+The Scenarios tab lists your scenarios and the presets, each with a small map of its tracks and blocks. The one you pick gets a player and a timeline, with a row per track, a ruler and a playhead.
+
+The player has Play, Pause, Stop and a Loop switch. It shows whether the scenario is playing, where the playhead is, how many blocks are on, and how often each track fired in the last 10 s, with a particle sphere that flares when one of its blocks fires. The cue list has every block's start and end in time order, with the last one the playhead passed marked. Picking a cue moves the playhead there and opens its block; a block that ends with the scenario only opens.
 
 - Play starts from the marker on the ruler. Click or drag the ruler to move the marker, or the playhead while the scenario plays.
 - Drag a block to move it, along its track or onto another, and drag its edges to change when it starts and ends. Blocks snap to a tenth of a second and never overlap: a block stops at its neighbour, or lands on the far side when you drag it well past it. Blocks narrower than 40 px hide their edge handles; resize those with the keyboard or in the inspector.
@@ -123,7 +125,7 @@ The Scenarios tab lists your scenarios and the presets. It shows the one you pic
 - Presets are read-only. "Save a copy to edit" makes one of your own.
 - "Scenario settings" holds the name, the id (renaming keeps it playing), a description, an optional length and a seed.
 - The Loop switch saves `loop` on your own scenarios. On a preset, it applies to this run only.
-- Blocks under the playhead are hatched and say `on`.
+- Blocks under the playhead turn cyan and say `on`. The block you picked has a lime outline.
 
 With the keyboard:
 
@@ -137,7 +139,7 @@ The Monitor shows the scenario that is playing: where its playhead is, which blo
 
 ## Sharing a scenario
 
-"Export TOML" (or "JSON") in the Scenarios tab downloads a scenario together with the Rack rules its blocks use, as `[[rule]]` and `[[scenario]]` tables you could paste into a `vulna.toml`. Presets export the same way.
+TOML (or JSON) next to the scenario's name in the Scenarios tab downloads a scenario together with the Rack rules its blocks use, as `[[rule]]` and `[[scenario]]` tables you could paste into a `vulna.toml`. Presets export the same way.
 
 "Import a file" takes such a file in either format, or a whole `vulna.toml` with one `[[scenario]]` (its other settings stay out), and adds the scenario and the rules it uses in one step. Either all of it goes in, or nothing does.
 

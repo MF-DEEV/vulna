@@ -26,7 +26,7 @@ The first release: a local reverse proxy and web panel for breaking an app's API
 - `[[scenario]]` timelines with blocks on network, API and data tracks, each a disturbance of its own or a set of Rack rules.
 - A player with play, pause, seek and loop, and seeded dice per scenario.
 - Five read-only presets: subway tunnel, Black Friday, bad deploy, flaky mobile and bad data.
-- The Scenarios tab with a timeline editor that works with the keyboard, and import and export of a scenario with the rules it uses.
+- The Scenarios tab with a timeline editor that works with the keyboard, a player that shows what is on and how often each track fires, a cue list of every block's start and end, and import and export of a scenario with the rules it uses.
 
 ### Device view
 

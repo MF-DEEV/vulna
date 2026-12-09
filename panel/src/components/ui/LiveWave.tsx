@@ -1,4 +1,4 @@
-import { createEffect, onCleanup, onMount } from "solid-js";
+import { createEffect, onCleanup, onMount, untrack } from "solid-js";
 import type { EventFeed } from "../../lib/feed";
 import { isBroken } from "../../lib/events";
 import { reducedMotion } from "../../lib/motion";
@@ -19,6 +19,11 @@ export function LiveWave(props: { feed: EventFeed; live: boolean }) {
   const total = new Float32Array(BUCKETS);
   const broken = new Float32Array(BUCKETS);
   const visible = createVisible(() => canvas);
+  /** `props.live`, for the feed's callback. */
+  let moving = untrack(() => props.live);
+  createEffect(() => {
+    moving = props.live;
+  });
 
   const shift = () => {
     total.copyWithin(0, 1);
@@ -58,9 +63,9 @@ export function LiveWave(props: { feed: EventFeed; live: boolean }) {
 
   onMount(() => {
     const off = props.feed.subscribe(({ events, initial }) => {
-      // While hidden the wave doesn't move, so traffic from then would pile
-      // into one bar.
-      if (initial || !visible()) return;
+      // While hidden or standing still the wave doesn't move, so traffic from
+      // then would pile into one bar.
+      if (initial || !visible() || !moving) return;
       total[BUCKETS - 1] = (total[BUCKETS - 1] ?? 0) + events.length;
       broken[BUCKETS - 1] = (broken[BUCKETS - 1] ?? 0) + events.filter(isBroken).length;
     });

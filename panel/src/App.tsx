@@ -33,7 +33,14 @@ import { EventFeed } from "./lib/feed";
 import { computeGlance, rateBuckets } from "./lib/metrics";
 import { motionPaused, reducedMotion, setMotionPaused } from "./lib/motion";
 import { describeRunning } from "./lib/running";
-import { addFires, forgetRequests, pushItem, ruleChanges, type TraceItem } from "./lib/trace";
+import {
+  addFires,
+  countFires,
+  forgetRequests,
+  pushItem,
+  ruleChanges,
+  type TraceItem,
+} from "./lib/trace";
 import { frameUrl, momentOf, screenshotFor, screenshotUrl, SETTLE_MS } from "./lib/screen";
 import { createLive } from "./lib/live";
 import { focusById, focusModule } from "./lib/focus";
@@ -45,6 +52,7 @@ import {
   isPreset,
   isRulesBlock,
   playheadAt,
+  scenarioKey,
   scenarioLabel,
   scenarioLength,
 } from "./lib/timeline";
@@ -180,8 +188,13 @@ export function App() {
     feed.subscribe(({ events, initial }) => {
       if (initial) return;
       for (const e of events) {
-        for (const a of e.applied)
+        for (const a of e.applied) {
           for (const listener of fireListeners.get(a.rule_id) ?? []) listener();
+          // A scenario's own sphere flares for any of its blocks.
+          if (a.scenario)
+            for (const listener of fireListeners.get(scenarioKey(a.scenario.scenario)) ?? [])
+              listener();
+        }
       }
       if (events.some((e) => e.applied.length > 0)) setTrace((items) => addFires(items, events));
     }),
@@ -308,23 +321,11 @@ export function App() {
   });
   const glance = createMemo(() => computeGlance(untrack(live.samples), now()));
   const buckets = createMemo(() => rateBuckets(untrack(live.samples), now()));
-  /** How often each rule fired in the last 10 s. */
-  const firesByRule = createMemo(() => {
-    const cutoff = now() - 10_000;
-    const counts = new Map<string, number>();
-    const events = untrack(live.events);
-    for (let i = events.length - 1; i >= 0; i--) {
-      const e = events[i];
-      if (!e) continue;
-      if (e.started_at_ms + e.total_ms < cutoff) {
-        // Events are in arrival order; a slow old one can still be later on.
-        if (e.started_at_ms < cutoff - 120_000) break;
-        continue;
-      }
-      for (const a of e.applied) counts.set(a.rule_id, (counts.get(a.rule_id) ?? 0) + 1);
-    }
-    return counts;
-  });
+  /**
+   * How often each rule fired in the last 10 s, and each playing scenario's
+   * tracks under `scenarioKey(id, track)`.
+   */
+  const firesByRule = createMemo(() => countFires(untrack(live.events), now() - 10_000));
   /** Rack rules the playing scenario's active blocks turned on. */
   const scenarioRules = createMemo(() => {
     const p = live.status()?.playback;
@@ -886,6 +887,9 @@ export function App() {
             savePath={live.status()?.config_path ?? null}
             visible={view() === "scenarios"}
             reducedMotion={reducedMotion()}
+            feed={feed}
+            fires={firesByRule()}
+            fireSource={fireSource}
             bindImport={(open) => {
               openImport = open;
             }}

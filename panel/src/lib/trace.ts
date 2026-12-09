@@ -3,6 +3,7 @@ import type { ModuleKind } from "../bindings/ModuleKind";
 import type { RequestEvent } from "../bindings/RequestEvent";
 import type { RuleConfig } from "../bindings/RuleConfig";
 import { moduleTag } from "./events";
+import { scenarioKey } from "./timeline";
 
 /** One thing Vulna did, for the Monitor's activity trace. */
 export interface TraceItem {
@@ -137,4 +138,30 @@ export function ruleChanges(
     if (!now.has(rule.id)) out.push(item(`${rule.id} removed`, rule));
   }
   return out;
+}
+
+/**
+ * How often each rule fired among the requests that finished after `cutoff`,
+ * and each scenario's tracks under `scenarioKey(id, track)`. Events are in
+ * arrival order, so the walk goes back from the newest and stops well past the
+ * cutoff (a slow old request can still have finished after it).
+ */
+export function countFires(events: readonly RequestEvent[], cutoff: number): Map<string, number> {
+  const counts = new Map<string, number>();
+  for (let i = events.length - 1; i >= 0; i--) {
+    const e = events[i];
+    if (!e) continue;
+    if (e.started_at_ms + e.total_ms < cutoff) {
+      if (e.started_at_ms < cutoff - 120_000) break;
+      continue;
+    }
+    for (const a of e.applied) {
+      counts.set(a.rule_id, (counts.get(a.rule_id) ?? 0) + 1);
+      if (a.scenario) {
+        const key = scenarioKey(a.scenario.scenario, a.scenario.track);
+        counts.set(key, (counts.get(key) ?? 0) + 1);
+      }
+    }
+  }
+  return counts;
 }

@@ -1,9 +1,11 @@
 import { describe, expect, test } from "bun:test";
+import { scenarioKey } from "./timeline";
 import { defaultRule } from "./rules";
 import { testApplied, testEvent } from "./testing";
 import {
   addFires,
   BURST_MS,
+  countFires,
   forgetRequests,
   MAX_TRACE,
   pushItem,
@@ -102,5 +104,44 @@ describe("ruleChanges", () => {
       "boom removed",
     ]);
     expect(ruleChanges([on], [on], 5)).toEqual([]);
+  });
+});
+
+describe("countFires", () => {
+  const at = (start: number, total: number, applied = [testApplied()]) =>
+    testEvent({ started_at_ms: start, total_ms: total, applied });
+
+  test("counts each rule among the requests that finished after the cutoff", () => {
+    const counts = countFires(
+      [
+        at(1_000, 10, [testApplied({ rule_id: "old" })]),
+        at(50_000, 10, [testApplied({ rule_id: "a" }), testApplied({ rule_id: "b" })]),
+        at(51_000, 10, [testApplied({ rule_id: "a" })]),
+      ],
+      40_000,
+    );
+    expect(counts.get("a")).toBe(2);
+    expect(counts.get("b")).toBe(1);
+    expect(counts.has("old")).toBe(false);
+  });
+
+  test("a slow request that started before the cutoff counts if it finished after it", () => {
+    const counts = countFires([at(35_000, 8_000), at(50_000, 10, [])], 40_000);
+    expect(counts.get("r")).toBe(1);
+  });
+
+  test("a scenario block's fires also count for its scenario and track", () => {
+    const fromBlock = testApplied({
+      rule_id: "ride/0",
+      scenario: { scenario: "ride", block: 0, track: "network" },
+    });
+    const counts = countFires([at(50_000, 10, [fromBlock]), at(50_100, 10, [fromBlock])], 40_000);
+    expect(counts.get("ride/0")).toBe(2);
+    expect(counts.get(scenarioKey("ride", "network"))).toBe(2);
+    expect(counts.has(scenarioKey("ride", "api"))).toBe(false);
+  });
+
+  test("no events, no counts", () => {
+    expect(countFires([], 0).size).toBe(0);
   });
 });

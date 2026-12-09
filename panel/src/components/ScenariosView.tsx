@@ -1,9 +1,19 @@
+import {
+  IconActivity,
+  IconCopy,
+  IconDownload,
+  IconFileImport,
+  IconLock,
+  IconPlayerPause,
+  IconPlus,
+} from "@tabler/icons-solidjs";
 import { createEffect, createMemo, createSignal, For, on, onCleanup, Show } from "solid-js";
 import type { Playback } from "../bindings/Playback";
 import type { RuleConfig } from "../bindings/RuleConfig";
 import type { ScenarioConfig } from "../bindings/ScenarioConfig";
 import type { ImportResult } from "../bindings/ImportResult";
 import { api, exportUrl } from "../lib/api";
+import type { EventFeed } from "../lib/feed";
 import { focusById } from "../lib/focus";
 import type { Scenarios } from "../lib/scenarios";
 import {
@@ -18,11 +28,17 @@ import {
   scenarioLength,
 } from "../lib/timeline";
 import { BlockInspector } from "./BlockInspector";
+import { CueList } from "./CueList";
+import type { FireSource } from "./MiniSphere";
 import { ImportScenario } from "./ImportScenario";
 import { SavedTo } from "./SavedTo";
+import { ScenarioMap } from "./ScenarioMap";
+import { ScenarioPlayer } from "./ScenarioPlayer";
 import { Timeline } from "./Timeline";
 import { TimeField } from "./TimeField";
 import { WholeNumberField } from "./WholeNumberField";
+import { FileTile } from "./ui/FileTile";
+import { StatusChip } from "./ui/StatusChip";
 
 const ID_PATTERN = /^[A-Za-z0-9_.:-]{1,64}$/;
 
@@ -42,6 +58,11 @@ export function ScenariosView(props: {
   reducedMotion: boolean;
   /** Hands out a way to open the import dialog, for ⌘K. */
   bindImport: (open: () => void) => void;
+  /** New events, for the player's waveform. */
+  feed: EventFeed;
+  /** Fires in the last 10 s, by rule and by `scenarioKey`. */
+  fires: ReadonlyMap<string, number>;
+  fireSource: FireSource;
 }) {
   const all = () => [...props.scenarios.list(), ...props.presets];
   const [selectedId, setSelectedId] = createSignal<string | null>(null);
@@ -186,8 +207,11 @@ export function ScenariosView(props: {
   };
   const stop = async () => {
     setPlayError(null);
+    const stopButton = document.activeElement;
     const result = await api.stop();
     if (!result.ok) setPlayError(result.message);
+    // The button disables itself once stopped, which drops focus.
+    else if (stopButton?.id === "tp-stop") focusById("tp-play");
   };
   const seek = (ms: number) => {
     if (!loaded()) {
@@ -359,39 +383,81 @@ export function ScenariosView(props: {
     return placed ? null : e.message;
   };
 
-  const item = (s: ScenarioConfig) => {
+  /** One list item, keyed by id: an update from Vulna keeps its element and focus. */
+  const item = (id: string, from: () => readonly ScenarioConfig[]) => (
+    <Show when={from().find((x) => x.id === id)}>{(s) => itemFor(s)}</Show>
+  );
+  const itemFor = (scenario: () => ScenarioConfig) => {
+    const s = {
+      get id() {
+        return scenario().id;
+      },
+      get block() {
+        return scenario().block;
+      },
+    };
     const playing = () =>
       props.playback?.scenario === s.id && props.playback.state !== "stopped"
         ? props.playback.state
         : null;
+    /** Where the player is in this scenario, while it is the one loaded. */
+    const head = () => {
+      const p = props.playback;
+      if (!playing() || !p) return null;
+      return s.id === selectedId() ? playhead() : playheadAt(p, props.playbackAt, now());
+    };
     return (
       <li>
         <button
           type="button"
           class="sc-item"
+          classList={{ live: playing() === "playing" }}
           aria-current={selectedId() === s.id ? "true" : undefined}
           onClick={() => {
             select(s.id);
           }}
         >
-          <span class="sc-item-name">{scenarioLabel(s)}</span>
+          <span class="sc-item-top">
+            <span class="sc-item-name">{scenarioLabel(scenario())}</span>
+            <Show when={playing()}>
+              {(p) => (
+                <StatusChip
+                  class="sc-item-chip"
+                  tone={p() === "playing" ? "on" : "idle"}
+                  label={p() === "playing" ? "PLAYING" : "PAUSED"}
+                  icon={p() === "playing" ? IconActivity : IconPlayerPause}
+                />
+              )}
+            </Show>
+          </span>
+          <ScenarioMap scenario={scenario()} playhead={head()} />
           <span class="mono sc-item-meta">
-            {formatClock(scenarioLength(s))}, {String(s.block.length)}{" "}
+            {formatClock(scenarioLength(scenario()))}, {String(s.block.length)}{" "}
             {s.block.length === 1 ? "block" : "blocks"}
-            <Show when={playing()}>{(p) => <b>, {p()}</b>}</Show>
           </span>
         </button>
       </li>
     );
   };
 
-  const inspected = createMemo(() => {
-    const index = selectedBlock();
-    return index !== null && index < (scenario()?.block.length ?? 0) ? { index } : null;
-  });
+  // Equal while the same block stays picked, so an edit doesn't rebuild the
+  // inspector (and drop focus from the control being used).
+  const inspected = createMemo(
+    () => {
+      const index = selectedBlock();
+      return index !== null && index < (scenario()?.block.length ?? 0) ? { index } : null;
+    },
+    undefined,
+    { equals: (a, b) => a?.index === b?.index },
+  );
 
-  const playLabel = () =>
-    state() === "playing" ? "Pause" : state() === "paused" ? "Resume" : "Play";
+  /** The scenario in the player, for the header. */
+  const nowPlaying = () => {
+    const p = props.playback;
+    if (!p?.scenario || p.state === "stopped") return null;
+    const found = all().find((x) => x.id === p.scenario);
+    return { state: p.state, label: found ? scenarioLabel(found) : p.scenario };
+  };
   const otherPlaying = () => {
     const p = props.playback;
     if (!p?.scenario || p.scenario === selectedId() || p.state === "stopped") return null;
@@ -401,8 +467,8 @@ export function ScenariosView(props: {
   return (
     <section class="sc-view" aria-labelledby="scenarios-title">
       <div class="rack-head">
-        <div>
-          <h1 id="scenarios-title" class="disp" tabIndex={-1}>
+        <div class="rack-intro">
+          <h1 id="scenarios-title" class="view-title" tabIndex={-1}>
             Scenarios
           </h1>
           <p>
@@ -411,12 +477,38 @@ export function ScenariosView(props: {
             <SavedTo path={props.savePath} />.
           </p>
         </div>
+        <div class="rack-chips" aria-hidden="true">
+          <Show when={nowPlaying()}>
+            {(p) => (
+              <StatusChip
+                tone={p().state === "playing" ? "on" : "idle"}
+                label={`${p().state === "playing" ? "PLAYING" : "PAUSED"} ${p().label}`}
+                icon={p().state === "playing" ? IconActivity : IconPlayerPause}
+                class="sc-now-chip"
+              />
+            )}
+          </Show>
+          <StatusChip
+            tone="idle"
+            label={`${String(props.scenarios.list().length)} YOURS`}
+            icon={IconFileImport}
+          />
+          <StatusChip
+            tone="idle"
+            label={`${String(props.presets.length)} PRESETS`}
+            icon={IconLock}
+          />
+        </div>
       </div>
       <div class="sc-split">
         <nav class="sc-list" aria-label="Scenarios">
-          <h2 class="lbl">Yours</h2>
+          <h2 class="lbl sc-list-h">
+            Yours <span class="sc-n">{props.scenarios.list().length}</span>
+          </h2>
           <ul>
-            <For each={props.scenarios.list()}>{item}</For>
+            <For each={props.scenarios.list().map((x) => x.id)}>
+              {(id) => item(id, props.scenarios.list)}
+            </For>
           </ul>
           <Show when={props.scenarios.list().length === 0}>
             <p class="note">None yet. Start one, or copy a preset.</p>
@@ -428,6 +520,7 @@ export function ScenariosView(props: {
             disabled={!props.online}
             onClick={() => void create()}
           >
+            <IconPlus size={16} strokeWidth={1.6} aria-hidden="true" />
             New scenario
           </button>
           <button
@@ -439,6 +532,7 @@ export function ScenariosView(props: {
               openImport();
             }}
           >
+            <IconFileImport size={16} strokeWidth={1.6} aria-hidden="true" />
             Import a file
           </button>
           <ImportScenario
@@ -456,9 +550,11 @@ export function ScenariosView(props: {
               </p>
             )}
           </Show>
-          <h2 class="lbl">Presets</h2>
+          <h2 class="lbl sc-list-h">
+            Presets <span class="sc-n">{props.presets.length}</span>
+          </h2>
           <ul>
-            <For each={props.presets}>{item}</For>
+            <For each={props.presets.map((x) => x.id)}>{(id) => item(id, () => props.presets)}</For>
           </ul>
         </nav>
 
@@ -470,9 +566,11 @@ export function ScenariosView(props: {
             <div class="sc-editor">
               <header class="sc-h">
                 <div>
-                  <div class="mono sc-id">
-                    {s().id}
-                    {preset() ? " · preset, read-only" : ""}
+                  <div class="sc-id-row">
+                    <span class="mono sc-id">{s().id}</span>
+                    <Show when={preset()}>
+                      <StatusChip tone="idle" label="PRESET, READ-ONLY" icon={IconLock} />
+                    </Show>
                   </div>
                   <h2 class="disp" id="sc-title" tabIndex={-1}>
                     {scenarioLabel(s())}
@@ -483,32 +581,42 @@ export function ScenariosView(props: {
                 </div>
                 <div class="sc-actions">
                   <a
-                    class="btn ghost"
+                    class="xfile"
                     href={props.online ? exportUrl(s().id, "toml") : undefined}
                     aria-disabled={props.online ? undefined : "true"}
                     download=""
                     title="The scenario and the Rack rules it uses, as vulna.toml tables"
                   >
-                    Export TOML
+                    <FileTile kind="TOML" />
+                    <span>
+                      <span class="sr-only">Export </span>TOML
+                    </span>
+                    <IconDownload size={16} strokeWidth={1.5} aria-hidden="true" />
                   </a>
                   <a
-                    class="btn ghost"
+                    class="xfile"
                     href={props.online ? exportUrl(s().id, "json") : undefined}
                     aria-disabled={props.online ? undefined : "true"}
                     download=""
+                    title="The same, as JSON for the control API"
                   >
-                    JSON
-                    <span class="sr-only"> export</span>
+                    <FileTile kind="JSON" />
+                    <span>
+                      <span class="sr-only">Export </span>JSON
+                    </span>
+                    <IconDownload size={16} strokeWidth={1.5} aria-hidden="true" />
                   </a>
+                  <span class="sc-actions-sep" aria-hidden="true" />
                   <Show
                     when={!preset()}
                     fallback={
                       <button
                         type="button"
-                        class="btn"
+                        class="btn accent"
                         disabled={!props.online}
                         onClick={() => void copy()}
                       >
+                        <IconCopy size={16} strokeWidth={1.6} aria-hidden="true" />
                         Save a copy to edit
                       </button>
                     }
@@ -522,6 +630,7 @@ export function ScenariosView(props: {
                       disabled={!props.online}
                       onClick={() => void copy()}
                     >
+                      <IconCopy size={16} strokeWidth={1.6} aria-hidden="true" />
                       Duplicate
                     </button>
                     <button
@@ -549,49 +658,36 @@ export function ScenariosView(props: {
                 </div>
               </header>
 
-              <div class="transport" role="group" aria-label="Player">
-                <button
-                  type="button"
-                  class="btn tp-play"
-                  disabled={!props.online || scenarioLength(s()) === 0}
-                  aria-describedby="tp-note"
-                  onClick={() => void play()}
-                >
-                  {playLabel()}
-                </button>
-                <button
-                  type="button"
-                  class="btn"
-                  disabled={!props.online || !loaded() || state() === "stopped"}
-                  onClick={() => void stop()}
-                >
-                  Stop
-                </button>
-                <span class="tp-loop">
-                  <button
-                    type="button"
-                    class="sw"
-                    role="switch"
-                    id="tp-loop"
-                    aria-checked={looping()}
-                    aria-label="Loop"
-                    disabled={!props.online}
-                    onClick={toggleLoop}
+              <div class="sc-stage">
+                <ScenarioPlayer
+                  scenario={s()}
+                  state={state()}
+                  loaded={loaded()}
+                  playhead={playhead()}
+                  active={props.playback?.active ?? []}
+                  iteration={props.playback?.iteration ?? 0}
+                  pausedAt={props.playback?.position_ms ?? 0}
+                  looping={looping()}
+                  online={props.online}
+                  armed={props.armed}
+                  fires={props.fires}
+                  fireSource={props.fireSource}
+                  feed={props.feed}
+                  onPlay={() => void play()}
+                  onStop={() => void stop()}
+                  onToggleLoop={toggleLoop}
+                />
+                <div class="sc-side">
+                  <CueList
+                    scenario={s()}
+                    playhead={playhead()}
+                    invalid={error()?.block ?? null}
+                    onGo={(c, moves) => {
+                      if (moves) seek(c.at);
+                      pick(c.index);
+                    }}
                   />
-                  <span class="lbl" aria-hidden="true">
-                    Loop
-                  </span>
-                </span>
-                <span class="tp-clock mono" aria-hidden="true">
-                  {formatClock(playhead())} / {formatClock(scenarioLength(s()))}
-                </span>
-                <span class="tp-state mono" role="status">
-                  {state() === "playing"
-                    ? `playing${(props.playback?.iteration ?? 0) > 0 ? `, pass ${String((props.playback?.iteration ?? 0) + 1)}` : ""}`
-                    : state() === "paused"
-                      ? `paused at ${formatClock(props.playback?.position_ms ?? 0)}`
-                      : "stopped"}
-                </span>
+                </div>
               </div>
               <p class="hint" id="tp-note">
                 {scenarioLength(s()) === 0
@@ -639,6 +735,7 @@ export function ScenariosView(props: {
                 }
                 playhead={playhead()}
                 loaded={loaded()}
+                playing={state() === "playing"}
                 active={props.playback?.active ?? []}
                 selected={selectedBlock()}
                 invalid={error()?.block ?? null}

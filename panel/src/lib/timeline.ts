@@ -307,3 +307,42 @@ export function copyId(source: string, taken: readonly string[]): string {
     if (!used.has(id)) return id;
   }
 }
+
+/** A moment a block switches on or off, for the cue list. */
+export interface Cue {
+  at: number;
+  /** The block's position in the scenario. */
+  index: number;
+  edge: "start" | "end";
+}
+
+/**
+ * Every block's start and end, in time order. At the same moment an end comes
+ * before a start, the way the player hands over from one block to the next.
+ */
+export function cueList(s: ScenarioConfig): Cue[] {
+  const cues = s.block.flatMap((b, index): Cue[] => [
+    { at: b.start_ms, index, edge: "start" },
+    { at: endOf(b), index, edge: "end" },
+  ]);
+  return cues.sort(
+    (a, b) => a.at - b.at || (a.edge === b.edge ? a.index - b.index : a.edge === "end" ? -1 : 1),
+  );
+}
+
+/** The position in `cues` of the last one at or before `ms`, or -1 before the first. */
+export function cueAt(cues: readonly Cue[], ms: number): number {
+  let found = -1;
+  for (let i = 0; i < cues.length; i++) {
+    if ((cues[i]?.at ?? Infinity) > ms) break;
+    found = i;
+  }
+  return found;
+}
+
+/**
+ * The key a scenario's fires go under, next to the rules' ids: the whole
+ * scenario, or one of its tracks. Rule ids can't contain a space.
+ */
+export const scenarioKey = (id: string, track?: Track): string =>
+  track ? `scenario ${id} ${track}` : `scenario ${id}`;
