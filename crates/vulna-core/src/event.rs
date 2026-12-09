@@ -1,6 +1,9 @@
 //! Per-request records produced by the observer layer.
 
-use std::{sync::Arc, time::Duration};
+use std::{
+    sync::Arc,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
 
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
@@ -102,6 +105,53 @@ pub struct BodyOutcome {
 }
 
 impl RequestEvent {
+    /// A connection an Offline rule reset as a whole. There is no request to
+    /// describe, so `method` is `-` and `path` says which connection it was.
+    #[must_use]
+    pub fn reset_connection(
+        applied: &crate::engine::Applied,
+        state: crate::connection::ConnectionState,
+    ) -> Self {
+        let (path, error) = match state {
+            crate::connection::ConnectionState::New => (
+                "(new connection)",
+                "an Offline rule reset the connection as it opened",
+            ),
+            crate::connection::ConnectionState::Open => (
+                "(open connection)",
+                "an Offline rule reset an open connection",
+            ),
+        };
+        Self {
+            id: 0,
+            seq: 0,
+            started_at_ms: SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX)),
+            method: "-".to_owned(),
+            path: path.to_owned(),
+            upstream: None,
+            upstream_status: None,
+            status: None,
+            upstream_ms: 0.0,
+            injected_ms: 0.0,
+            total_ms: 0.0,
+            applied: vec![AppliedModule {
+                rule_id: applied.rule_id.to_string(),
+                module: applied.kind,
+                tag: applied.tag(),
+                path: applied.path.to_string(),
+                method: applied.method.as_deref().map(str::to_owned),
+                probability: applied.probability.get(),
+            }],
+            error: Some(error.to_owned()),
+            upgrade: false,
+            body: None,
+            captured: false,
+            mutation: None,
+        }
+    }
+
     #[must_use]
     pub fn is_disturbed(&self) -> bool {
         !self.applied.is_empty()

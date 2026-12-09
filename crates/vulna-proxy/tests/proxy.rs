@@ -1189,3 +1189,189 @@ async fn shutdown_lets_go_of_held_connections() {
         started.elapsed()
     );
 }
+
+#[tokio::test]
+async fn offline_resets_new_connections_before_any_request() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let h =
+        Harness::with_http_upstream(vec![rule("net-down", "**", 100.0, Module::Offline)], 0).await;
+    let mut stream = tokio::net::TcpStream::connect(h.addr).await.unwrap();
+    // The connect itself works; the first read sees the reset.
+    let _ = stream.write_all(b"GET / HTTP/1.1\r\nhost: x\r\n\r\n").await;
+    let mut buf = [0u8; 64];
+    let read = stream.read(&mut buf).await;
+    assert!(
+        matches!(&read, Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset),
+        "{read:?}"
+    );
+    let events = h.wait_for(|e| !e.is_empty()).await;
+    assert_eq!(events[0].method, "-");
+    assert_eq!(events[0].path, "(new connection)");
+
+    // A client that sends nothing is reset after a second.
+    let mut silent = tokio::net::TcpStream::connect(h.addr).await.unwrap();
+    let started = Instant::now();
+    let read = silent.read(&mut buf).await;
+    assert!(
+        matches!(&read, Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset),
+        "{read:?}"
+    );
+    assert!(
+        started.elapsed() >= Duration::from_millis(900),
+        "{:?}",
+        started.elapsed()
+    );
+    assert_eq!(events[0].status, None);
+    assert_eq!(events[0].applied[0].tag, "offline");
+
+    // Once the rule is off, connections go through again.
+    h.engine.set_armed(false);
+    assert_eq!(h.get("/api/x").await.0, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn going_offline_resets_open_connections() {
+    let h = Harness::with_http_upstream(vec![], 0).await;
+    let req = Request::get(h.url("/sse")).body(Full::default()).unwrap();
+    let (res, _) = h.request(req).await;
+    let mut body = res.into_body();
+    let first = body.frame().await.unwrap().unwrap().into_data().unwrap();
+    assert_eq!(&first[..], b"data: tick 0\n\n");
+
+    let mut offline = rule("net-down", "**", 100.0, Module::Offline);
+    h.engine
+        .replace_rules(RuleSet::new(vec![offline.clone()]).unwrap());
+    let next = tokio::time::timeout(Duration::from_secs(2), body.frame())
+        .await
+        .expect("the stream ended instead of hanging");
+    assert!(matches!(next, Some(Err(_))), "{next:?}");
+    let events = h
+        .wait_for(|e| e.iter().any(|e| e.path == "(open connection)"))
+        .await;
+    assert!(
+        events.iter().any(|e| e.path == "(open connection)"),
+        "{events:?}"
+    );
+    // The stream that was cut is not taken for the app hanging up.
+    let events = h
+        .wait_for(|e| {
+            e.iter().any(|e| {
+                e.path == "/sse"
+                    && e.body
+                        .as_ref()
+                        .is_some_and(|b| b.state != BodyState::Streaming)
+            })
+        })
+        .await;
+    let sse = events.iter().find(|e| e.path == "/sse").unwrap();
+    let body = sse.body.as_ref().unwrap();
+    assert_eq!(body.state, BodyState::Failed, "{sse:?}");
+    assert_eq!(
+        body.error.as_deref(),
+        Some("an Offline rule reset the connection")
+    );
+
+    // Back online: new connections work again.
+    offline.enabled = false;
+    h.engine.replace_rules(RuleSet::new(vec![offline]).unwrap());
+    assert_eq!(h.get("/api/x").await.0, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn going_offline_resets_open_websockets() {
+    let http = spawn_http_upstream().await;
+    let ws = spawn_ws_upstream().await;
+    let h = Harness::start(
+        vec![upstream("api", http, "/"), upstream("live", ws, "/ws")],
+        vec![],
+        0,
+    )
+    .await;
+    let (mut socket, _) = tokio_tungstenite::connect_async(format!("ws://{}/ws", h.addr))
+        .await
+        .unwrap();
+    socket.send(Message::text("hi")).await.unwrap();
+    assert!(socket.next().await.unwrap().is_ok());
+
+    h.engine
+        .replace_rules(RuleSet::new(vec![rule("net-down", "**", 100.0, Module::Offline)]).unwrap());
+    let next = tokio::time::timeout(Duration::from_secs(2), socket.next())
+        .await
+        .expect("the socket stayed open");
+    let reset = matches!(
+        &next,
+        Some(Err(tokio_tungstenite::tungstenite::Error::Io(e)))
+            if e.kind() == std::io::ErrorKind::ConnectionReset
+    );
+    assert!(reset, "{next:?}");
+}
+
+#[tokio::test]
+async fn offline_on_some_paths_resets_those_requests_and_their_connection() {
+    let h =
+        Harness::with_http_upstream(vec![rule("down", "/api/**", 100.0, Module::Offline)], 0).await;
+    assert_eq!(h.get("/health").await.0, StatusCode::OK);
+
+    for http2 in [false, true] {
+        let client = Client::builder(TokioExecutor::new())
+            .http2_only(http2)
+            .build_http::<Full<Bytes>>();
+        let err = client
+            .request(
+                Request::get(h.url("/api/orders"))
+                    .body(Full::default())
+                    .unwrap(),
+            )
+            .await
+            .unwrap_err();
+        let text = format!("{err:?}");
+        assert!(
+            text.contains("reset") || text.contains("Reset") || text.contains("closed"),
+            "http2 {http2}: {text}"
+        );
+    }
+    let events = h.events();
+    let offline: Vec<_> = events.iter().filter(|e| e.path == "/api/orders").collect();
+    assert_eq!(offline.len(), 2);
+    assert!(
+        offline
+            .iter()
+            .all(|e| e.upstream.is_none() && e.status.is_none())
+    );
+}
+
+#[tokio::test]
+async fn bandwidth_paces_a_real_download() {
+    let h = Harness::with_http_upstream(
+        vec![rule(
+            "slow-net",
+            "/big",
+            100.0,
+            Module::Bandwidth {
+                profile: vulna_core::NetworkProfile::Custom,
+                down_kbps: Some(1000),
+                up_kbps: None,
+                latency_ms: Some(100),
+            },
+        )],
+        0,
+    )
+    .await;
+    // 262 144 bytes at 125 000 bytes a second, plus the 100 ms round trip.
+    let started = Instant::now();
+    let (status, body, headers_after) = h.get("/big").await;
+    let took = started.elapsed();
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body.len(), 256 * 1024);
+    assert!(
+        headers_after >= Duration::from_millis(100),
+        "{headers_after:?}"
+    );
+    let expected = Duration::from_millis(100 + 2097);
+    assert!(
+        took > expected.mul_f64(0.95) && took < expected.mul_f64(1.10),
+        "{took:?}"
+    );
+    assert_eq!(h.events()[0].applied[0].tag, "throttled 1000 kbps");
+}

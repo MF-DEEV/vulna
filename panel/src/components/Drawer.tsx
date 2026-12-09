@@ -1,7 +1,7 @@
 import { For, Show } from "solid-js";
 import type { CaptureSettings } from "../bindings/CaptureSettings";
 import type { MutationReport } from "../bindings/MutationReport";
-import { MUTATIONS } from "../lib/rules";
+import { describeThrottleTag, MUTATIONS } from "../lib/rules";
 import type { RequestEvent } from "../bindings/RequestEvent";
 import { formatBytes } from "../lib/diff";
 import { BodyDiff } from "./BodyDiff";
@@ -9,9 +9,11 @@ import {
   describeRule,
   formatClock,
   formatMs,
+  isConnectionEvent,
   moduleTag,
   replacedStatus,
   statusText,
+  throughputLabel,
 } from "../lib/events";
 
 function Timing(props: { event: RequestEvent }) {
@@ -49,6 +51,14 @@ function Note(props: { event: RequestEvent }) {
     const timeout = e.applied.find((a) => a.module === "timeout");
     const upstream =
       e.upstream_status === null ? "" : ` The upstream had answered ${String(e.upstream_status)}.`;
+    if (e.applied.some((a) => a.module === "offline")) {
+      if (e.path === "(open connection)")
+        return "The network went offline while this connection was open, so Vulna reset it. Any request still on it broke off.";
+      return isConnectionEvent(e)
+        ? "An Offline rule that covers every request took the network down, so this connection was reset as soon as it opened, before a request got through. The app saw a connection reset."
+        : "An Offline rule reset the connection, so the app saw a connection reset. The request never reached the upstream.";
+    }
+    const throttle = e.applied.find((a) => a.module === "bandwidth");
     if (e.status === null) {
       if (drop?.tag === "hung")
         return `Vulna is holding the connection open without answering, for up to 10 minutes. The app sees nothing until it gives up.${upstream}`;
@@ -81,8 +91,20 @@ function Note(props: { event: RequestEvent }) {
         `Vulna replaced the response with its own ${statusText(e)}; the upstream had answered the same status.`,
       );
     }
+    if (throttle) {
+      const network = describeThrottleTag(throttle.tag) ?? throttle.tag;
+      parts.push(`Vulna slowed the exchange to ${network}.`);
+      const rate = e.body ? throughputLabel(e.body.bytes, e.body.ms) : null;
+      if (e.body && rate && e.body.state === "complete")
+        parts.push(
+          `The body took ${formatMs(e.body.ms)} to come down, ${formatBytes(e.body.bytes)} at ${rate}.`,
+        );
+    }
     if (e.injected_ms > 0 && !timeout) {
-      parts.push(`Vulna held the response for ${formatMs(e.injected_ms)} before passing it on.`);
+      const roundTrip = throttle && e.applied.some((a) => a.module === "latency");
+      parts.push(
+        `Vulna held the response for ${formatMs(e.injected_ms)}${roundTrip ? ", the Latency delay and the network's round trip together," : ""} before passing it on.`,
+      );
     }
     if (e.body?.state === "failed" && drop) {
       parts.push(
@@ -218,13 +240,16 @@ export function Drawer(props: {
               <Show when={e().mutation}>{(m) => <Mutations report={m()} />}</Show>
               <Note event={e()} />
             </section>
-            <BodyDiff
-              event={e()}
-              capture={props.capture}
-              online={props.online}
-              onCapture={props.onCapture}
-              runId={props.runId}
-            />
+            {/* A connection reset as a whole carried no request of its own. */}
+            <Show when={!isConnectionEvent(e())}>
+              <BodyDiff
+                event={e()}
+                capture={props.capture}
+                online={props.online}
+                onCapture={props.onCapture}
+                runId={props.runId}
+              />
+            </Show>
           </>
         )}
       </Show>

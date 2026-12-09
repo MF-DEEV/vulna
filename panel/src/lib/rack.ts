@@ -16,6 +16,10 @@ export type Field =
   | "mode"
   | "after"
   | "afterBytes"
+  | "profile"
+  | "downKbps"
+  | "upKbps"
+  | "latencyMs"
   | "path"
   | "method"
   | "enabled"
@@ -62,6 +66,10 @@ export function fieldOf(message: string): Field | null {
   if (m.includes("seed")) return "seed";
   if (m.includes("after_bytes")) return "afterBytes";
   if (m.includes("after_ms")) return "after";
+  if (m.includes("down_kbps")) return "downKbps";
+  if (m.includes("up_kbps")) return "upKbps";
+  if (m.includes("latency_ms")) return "latencyMs";
+  if (/\bprofile\b/.test(m)) return "profile";
   if (/\bmode\b/.test(m)) return "mode";
   if (/\brate\b/.test(m)) return "rate";
   if (m.includes("delay_ms")) return "delay";

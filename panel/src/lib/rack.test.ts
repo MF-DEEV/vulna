@@ -52,6 +52,14 @@ describe("fieldOf", () => {
     );
     expect(fieldOf("rule `a`: status must be within 400..=599, got 200")).toBe("status");
     expect(fieldOf("rule `generate`: probability must be within 0..=100")).toBe("probability");
+    expect(fieldOf("rule `a`: down_kbps must be within 1..=10000000 kbps, got 0")).toBe("downKbps");
+    expect(fieldOf("rule `a`: up_kbps must be within 1..=10000000 kbps, got 0")).toBe("upKbps");
+    expect(fieldOf("rule `a`: latency_ms must be at most 3600000 ms (one hour), got 4")).toBe(
+      "latencyMs",
+    );
+    expect(fieldOf("unknown variant `5g`, expected one of `edge`, `3g` for profile")).toBe(
+      "profile",
+    );
     expect(fieldOf("the rules in vulna.toml were changed outside Vulna")).toBeNull();
     // The rule id must not decide the field.
     expect(fieldOf("rule `status-api`: invalid method `G T`")).toBe("method");

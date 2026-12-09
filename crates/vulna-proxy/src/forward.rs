@@ -25,7 +25,7 @@ use hyper_util::{
 use tower::Service;
 use tracing::debug;
 use vulna_core::{
-    BoxError, ProxyBody, UpstreamOutcome,
+    BoxError, OfflineReset, ProxyBody, UpstreamOutcome,
     body::{self, describe_error},
     headers::upgrade_protocol,
 };
@@ -75,6 +75,7 @@ impl Forward {
 
         let upgrade = upgrade_protocol(req.headers());
         let client_upgrade = upgrade.is_some().then(|| hyper::upgrade::on(&mut req));
+        let going_offline = req.extensions().get::<GoingOffline>().cloned();
 
         let original_host = req.headers().get(HOST).cloned().or_else(|| {
             req.uri()
@@ -120,7 +121,12 @@ impl Forward {
         let upgraded = client_upgrade.is_some();
         if let Some(client_upgrade) = client_upgrade {
             let upstream_upgrade = hyper::upgrade::on(&mut res);
-            tokio::spawn(tunnel(client_upgrade, upstream_upgrade, Arc::clone(&name)));
+            tokio::spawn(tunnel(
+                client_upgrade,
+                upstream_upgrade,
+                Arc::clone(&name),
+                going_offline,
+            ));
         }
 
         let response_upgrade = upgraded
@@ -159,10 +165,19 @@ impl Service<Request<ProxyBody>> for Forward {
     }
 }
 
+/// Tells a tunnel when the network goes offline, and the connection under it
+/// that it should then be reset. Put in the request extensions by the server.
+#[derive(Clone, Debug)]
+pub(crate) struct GoingOffline {
+    pub(crate) offline: tokio::sync::watch::Receiver<bool>,
+    pub(crate) reset: OfflineReset,
+}
+
 async fn tunnel(
     client: hyper::upgrade::OnUpgrade,
     upstream: hyper::upgrade::OnUpgrade,
     name: Arc<str>,
+    going_offline: Option<GoingOffline>,
 ) {
     let (client, upstream) = match tokio::try_join!(client, upstream) {
         Ok(pair) => pair,
@@ -173,8 +188,23 @@ async fn tunnel(
     };
     let mut client = TokioIo::new(client);
     let mut upstream = TokioIo::new(upstream);
-    if let Err(err) = tokio::io::copy_bidirectional(&mut client, &mut upstream).await {
-        debug!(upstream = %name, error = %err, "upgraded connection closed with error");
+    let offline = async {
+        let Some(GoingOffline { mut offline, reset }) = going_offline else {
+            return std::future::pending().await;
+        };
+        if offline.wait_for(|offline| *offline).await.is_err() {
+            return std::future::pending().await;
+        }
+        reset.set();
+    };
+    // Dropping the client side resets it once the flag is up.
+    tokio::select! {
+        result = tokio::io::copy_bidirectional(&mut client, &mut upstream) => {
+            if let Err(err) = result {
+                debug!(upstream = %name, error = %err, "upgraded connection closed with error");
+            }
+        }
+        () = offline => debug!(upstream = %name, "upgraded connection reset, the network is offline"),
     }
 }
 

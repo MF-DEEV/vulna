@@ -1,4 +1,13 @@
-use std::{convert::Infallible, future::Future, io, time::Duration};
+use std::{
+    convert::Infallible,
+    future::Future,
+    io,
+    net::SocketAddr,
+    pin::Pin,
+    sync::Arc,
+    task::{Context, Poll},
+    time::Duration,
+};
 
 use http::{Request, Response};
 use hyper::body::Incoming;
@@ -6,25 +15,49 @@ use hyper_util::{
     rt::{TokioExecutor, TokioIo},
     server::{conn::auto, graceful::GracefulShutdown},
 };
-use tokio::net::TcpListener;
+use tokio::{
+    io::{AsyncRead, AsyncWrite, ReadBuf},
+    net::{TcpListener, TcpStream},
+    sync::{Notify, watch},
+};
 use tower::{Service, ServiceExt};
 use tracing::{debug, warn};
-use vulna_core::{ConnectionFate, ProxyBody};
+use vulna_core::{BoxError, ConnectionFate, ConnectionState, OfflineReset, ProxyBody};
 
-use crate::forward::ClientAddr;
+use crate::forward::{ClientAddr, GoingOffline};
 
 /// How long in-flight connections may keep running after shutdown is requested.
 const DRAIN_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long a connection that opens while the network is offline may take to
+/// send its first bytes before it is reset anyway.
+const FIRST_BYTES_WAIT: Duration = Duration::from_secs(1);
 /// The longest a Drop rule holds a connection. hyper doesn't read a held
 /// connection, so a client that pipelines and leaves would otherwise keep it
 /// open until shutdown.
 const HANG_LIMIT: Duration = Duration::from_secs(10 * 60);
+
+/// Takes the whole network down while `offline` holds `true`: connections are
+/// reset as they open, and open ones are reset when it turns `true`.
+pub struct Gate {
+    pub offline: watch::Receiver<bool>,
+    /// Told about each connection reset this way.
+    pub on_reset: Box<dyn Fn(ConnectionState) + Send + Sync>,
+}
+
+impl std::fmt::Debug for Gate {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Gate")
+            .field("offline", &*self.offline.borrow())
+            .finish_non_exhaustive()
+    }
+}
 
 /// Accepts connections on `listener` (HTTP/1.1 and h2c) until `shutdown` resolves,
 /// then drains open connections.
 pub async fn serve<S>(
     listener: TcpListener,
     service: S,
+    gate: Gate,
     shutdown: impl Future<Output = ()>,
 ) -> io::Result<()>
 where
@@ -40,6 +73,7 @@ where
     // the drain timeout.
     let (stopping, stop) = tokio::sync::watch::channel(false);
     let mut shutdown = std::pin::pin!(shutdown);
+    let on_reset: Arc<dyn Fn(ConnectionState) + Send + Sync> = Arc::from(gate.on_reset);
 
     loop {
         let (stream, remote) = tokio::select! {
@@ -54,43 +88,65 @@ where
             },
             () = &mut shutdown => break,
         };
+        if *gate.offline.borrow() {
+            let on_reset = Arc::clone(&on_reset);
+            tokio::spawn(async move {
+                // A reset that lands while the client is still setting up the
+                // socket trips some clients up (Node's fetch throws EINVAL from
+                // a socket option call); once it has written, it gets the reset.
+                let _ = tokio::time::timeout(FIRST_BYTES_WAIT, stream.peek(&mut [0; 1])).await;
+                // With no linger, closing sends a reset instead of a FIN.
+                if let Err(err) = stream.set_zero_linger() {
+                    debug!(error = %err, "set_zero_linger failed");
+                }
+                drop(stream);
+                on_reset(ConnectionState::New);
+            });
+            continue;
+        }
         if let Err(err) = stream.set_nodelay(true) {
             debug!(error = %err, "set_nodelay failed");
         }
 
         let service = service.clone();
         let stop = stop.clone();
+        let reset = OfflineReset::default();
+        let kill = Arc::new(Notify::new());
+        let io = Resettable {
+            inner: stream,
+            reset: reset.clone(),
+        };
+        let (connection_reset, connection_kill) = (reset.clone(), Arc::clone(&kill));
+        let offline_signal = gate.offline.clone();
         let hyper_service = hyper::service::service_fn(move |mut req: Request<Incoming>| {
             req.extensions_mut().insert(ClientAddr(remote));
+            req.extensions_mut().insert(connection_reset.clone());
+            req.extensions_mut().insert(GoingOffline {
+                offline: offline_signal.clone(),
+                reset: connection_reset.clone(),
+            });
             let call = service.clone().oneshot(req);
             let mut stop = stop.clone();
+            let (reset, kill) = (connection_reset.clone(), Arc::clone(&connection_kill));
             async move {
                 let Ok(res) = call.await;
-                match res.extensions().get::<ConnectionFate>() {
-                    None => Ok(res),
-                    // When the service fails, hyper drops an HTTP/1 connection
-                    // without writing a response; on HTTP/2 it resets the stream.
-                    Some(ConnectionFate::Close) => Err(Dropped),
-                    // Held until the client gives up, Vulna shuts down or
-                    // `HANG_LIMIT` passes.
-                    Some(ConnectionFate::Hang) => {
-                        let _ =
-                            tokio::time::timeout(HANG_LIMIT, stop.wait_for(|stopping| *stopping))
-                                .await;
-                        Err(Dropped)
-                    }
-                }
+                carry_out(res, &reset, &kill, &mut stop).await
             }
         });
         let conn = builder
-            .serve_connection_with_upgrades(TokioIo::new(stream), hyper_service)
+            .serve_connection_with_upgrades(TokioIo::new(io), hyper_service)
             .into_owned();
         let conn = graceful.watch(conn);
-        tokio::spawn(async move {
-            if let Err(err) = conn.await {
-                debug!(client = %remote, error = %err, "connection closed with error");
-            }
-        });
+        tokio::spawn(watch_connection(
+            conn,
+            remote,
+            kill,
+            Offline {
+                signal: gate.offline.clone(),
+                reset,
+                on_reset: Arc::clone(&on_reset),
+            },
+        ));
     }
 
     drop(listener);
@@ -100,6 +156,74 @@ where
         () = tokio::time::sleep(DRAIN_TIMEOUT) => debug!("drain timeout elapsed"),
     }
     Ok(())
+}
+
+/// Sends `res`, or does what its [`ConnectionFate`] says instead.
+async fn carry_out(
+    res: Response<ProxyBody>,
+    reset: &OfflineReset,
+    kill: &Notify,
+    stop: &mut watch::Receiver<bool>,
+) -> Result<Response<ProxyBody>, Dropped> {
+    match res.extensions().get::<ConnectionFate>() {
+        None => Ok(res),
+        // The whole connection goes, HTTP/2 streams included, with a TCP
+        // reset once the socket is dropped.
+        Some(ConnectionFate::Reset) => {
+            reset.set();
+            kill.notify_one();
+            Err(Dropped)
+        }
+        // When the service fails, hyper drops an HTTP/1 connection without
+        // writing a response; on HTTP/2 it resets the stream.
+        Some(ConnectionFate::Close) => Err(Dropped),
+        // Held until the client gives up, Vulna shuts down or `HANG_LIMIT`
+        // passes.
+        Some(ConnectionFate::Hang) => {
+            let _ = tokio::time::timeout(HANG_LIMIT, stop.wait_for(|stopping| *stopping)).await;
+            Err(Dropped)
+        }
+    }
+}
+
+/// What a connection needs to go down with the network.
+struct Offline {
+    signal: watch::Receiver<bool>,
+    reset: OfflineReset,
+    on_reset: Arc<dyn Fn(ConnectionState) + Send + Sync>,
+}
+
+/// Runs `conn` until it ends, a request on it resets it (`kill`), or the
+/// network goes offline. Dropping it drops the socket, which then resets.
+async fn watch_connection<C>(conn: C, remote: SocketAddr, kill: Arc<Notify>, offline: Offline)
+where
+    C: Future<Output = Result<(), BoxError>>,
+{
+    let Offline {
+        mut signal,
+        reset,
+        on_reset,
+    } = offline;
+    // The flag goes up before the connection is dropped, so the requests
+    // still on it see why they stopped.
+    let going_offline = async {
+        if signal.wait_for(|offline| *offline).await.is_err() {
+            return std::future::pending().await;
+        }
+        reset.set();
+    };
+    tokio::select! {
+        result = conn => {
+            if let Err(err) = result {
+                debug!(client = %remote, error = %err, "connection closed with error");
+            }
+        }
+        () = kill.notified() => debug!(client = %remote, "connection reset"),
+        () = going_offline => {
+            on_reset(ConnectionState::Open);
+            debug!(client = %remote, "connection reset, the network is offline");
+        }
+    }
 }
 
 /// Returned to hyper to make it close a connection without answering.
@@ -113,3 +237,59 @@ impl std::fmt::Display for Dropped {
 }
 
 impl std::error::Error for Dropped {}
+
+/// A TCP stream that closes with a reset instead of a FIN once asked to.
+struct Resettable {
+    inner: TcpStream,
+    reset: OfflineReset,
+}
+
+impl Drop for Resettable {
+    fn drop(&mut self) {
+        if self.reset.is_set()
+            && let Err(err) = self.inner.set_zero_linger()
+        {
+            debug!(error = %err, "set_zero_linger failed");
+        }
+    }
+}
+
+impl AsyncRead for Resettable {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.inner).poll_read(cx, buf)
+    }
+}
+
+impl AsyncWrite for Resettable {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        Pin::new(&mut self.inner).poll_write(cx, buf)
+    }
+
+    fn poll_write_vectored(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        bufs: &[io::IoSlice<'_>],
+    ) -> Poll<io::Result<usize>> {
+        Pin::new(&mut self.inner).poll_write_vectored(cx, bufs)
+    }
+
+    fn is_write_vectored(&self) -> bool {
+        self.inner.is_write_vectored()
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.inner).poll_flush(cx)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.inner).poll_shutdown(cx)
+    }
+}

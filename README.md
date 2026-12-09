@@ -1,6 +1,6 @@
 # Vulna
 
-Vulna is a local reverse proxy for breaking your app's API traffic on purpose. You put it between your app and its API, add latency, return 500s, drop connections, time out, or mangle the JSON it sends back, and watch how the app copes. A web panel shows the traffic live. Slow networks and offline mode are planned; see the roadmap in [docs/PLAN.md](docs/PLAN.md).
+Vulna is a local reverse proxy for breaking your app's API traffic on purpose. You put it between your app and its API, then add latency, return 500s, drop connections, time out, mangle the JSON it sends back, slow the network down to EDGE or cut it off, and watch how the app copes. A web panel shows the traffic live. See the roadmap in [docs/PLAN.md](docs/PLAN.md) for what comes next.
 
 ```
 vulna --target https://api.example.com
@@ -66,6 +66,26 @@ after_ms = 5000           # give up 5 s after the request arrived
 status = 504              # the default; any 4xx or 5xx
 
 [[rule]]
+id = "slow-images"
+module = "bandwidth"
+path = "/img/**"
+profile = "3g"            # edge, 3g (the default), 4g, wifi or custom
+
+[[rule]]
+id = "hotel-wifi"
+module = "bandwidth"
+profile = "custom"
+down_kbps = 256           # custom only, required
+up_kbps = 64              # custom only; down_kbps when left out
+latency_ms = 300          # custom only; none when left out
+enabled = false
+
+[[rule]]
+id = "airplane-mode"
+module = "offline"        # path "**" by default: the whole network goes
+enabled = false
+
+[[rule]]
 id = "profile-junk"
 module = "mutate"
 path = "/api/user/*"
@@ -101,6 +121,24 @@ When several kinds fire on one request:
 
 With capture on, Error, Timeout and Drop still read the upstream's body in the background, so the drawer shows what the upstream sent.
 
+## Bandwidth and Offline
+
+A Bandwidth rule slows the requests it matches down to a network. The presets are the ones in Apple's Network Link Conditioner:
+
+| `profile` | Down | Up | Round trip |
+|---|---|---|---|
+| `edge` | 240 kbps | 200 kbps | 400 ms |
+| `3g` | 780 kbps | 330 kbps | 100 ms |
+| `4g` | 50 Mbps | 10 Mbps | 50 ms |
+| `wifi` | 40 Mbps | 33 Mbps | 1 ms |
+| `custom` | `down_kbps` | `up_kbps` | `latency_ms` |
+
+The request body goes up at the upload rate, the response waits for the round trip, and its body comes down at the download rate. Streams are paced too, a fiftieth of a second's worth of bytes at a time, so a large download arrives within a percent or so of the time the rate gives. All the requests one rule slows share its rate, the way parallel requests share a phone's connection: two downloads at once each get about half. The round trip counts as delay Vulna added, on top of a Latency rule's. The log tags the request `throttled 3G` (or `throttled 256 kbps`), and the drawer shows how long the body took and the rate it came down at. Bandwidth paces whatever the other modules produce, so an injected error or a cut body comes down slowly as well.
+
+An Offline rule acts as if the network had gone. A request it matches never reaches the upstream: Vulna resets its connection with a TCP RST, and the app sees a reset connection (curl exits with 56, Node reports `ECONNRESET`, and Chrome `ERR_CONNECTION_RESET`). The whole connection goes, so other requests on it fail too, HTTP/2 streams included. Nothing else fires on that request, not even a Latency rule.
+
+An Offline rule that covers every request (path `**`, no method or header, probability 100) takes the network down while it is on and Vulna is armed. New connections are reset as soon as they send their first bytes (or after a second, if they send nothing), before any request gets through, and connections already open are reset when it turns on, including idle keep-alive connections, server-sent event streams and WebSockets. The log shows each one as `- (new connection)` or `- (open connection)`, and a stream cut off this way gives the Offline rule as the reason it broke off. Turn the rule off or disarm Vulna and connections go through again. With a lower probability it rolls for each request instead and leaves connections alone.
+
 ## Mutate
 
 A Mutate rule corrupts JSON responses. Each time it fires it changes about `rate` percent of the values in the body, and always at least one. For each value it picks one of the mutations you listed:
@@ -132,9 +170,9 @@ Open `http://localhost:8090` while Vulna runs. The Monitor view shows:
 - a log you can filter and freeze
 - a detail drawer with the original and delivered status, upstream time next to the delay Vulna added, the rule that fired, and, with body capture on, the body the upstream sent next to the body the app received, with changed lines marked `-` and `+`
 
-The Rack view edits the rules live: every rule is a module with a fader, knobs, a status picker, a method and path, an on/off switch and a remove button. A Mutate module has a switch per mutation, a knob for the share of values it changes, a seed field, and "Preview on a sample", which runs the module's settings on a JSON document you can edit and shows it before and after; a seed you like can be kept on the module from there. A Drop module picks how the connection breaks, with a "cut after" field for `mid_body`, and a Timeout module has a fader for the limit and a status picker. "Add module" adds a Latency, Error, Drop, Timeout or Mutate module. Changes apply to the running proxy right away and are saved to the config file (unless you pass `--no-save`). If a change is refused (an invalid path, or a file edited by hand), the reason shows next to the control and the module goes back to what Vulna actually runs. The ARM switch in the top bar turns rule application on and off, and ⌘K (Ctrl K) opens a command palette for the common actions.
+The Rack view edits the rules live: every rule is a module with a fader, knobs, a status picker, a method and path, an on/off switch and a remove button. A Mutate module has a switch per mutation, a knob for the share of values it changes, a seed field, and "Preview on a sample", which runs the module's settings on a JSON document you can edit and shows it before and after; a seed you like can be kept on the module from there. A Drop module picks how the connection breaks, with a "cut after" field for `mid_body`, and a Timeout module has a fader for the limit and a status picker. A Bandwidth module picks a profile and shows its rates, with fields for the rates and round trip when it is `custom`. "Add module" adds a Latency, Error, Drop, Timeout, Bandwidth, Offline or Mutate module. Changes apply to the running proxy right away and are saved to the config file (unless you pass `--no-save`). If a change is refused (an invalid path, or a file edited by hand), the reason shows next to the control and the module goes back to what Vulna actually runs. The ARM switch in the top bar turns rule application on and off, and ⌘K (Ctrl K) opens a command palette for the common actions.
 
-Broken requests always carry a text tag, so nothing depends on colour. A body that broke off is tagged `body cut off` in the log even when no module fired. ⌘K also turns body capture on and off. The panel works from about 400 px wide and with the keyboard alone: arrow keys move through the log, and knobs and faders take arrows, Page Up/Down, Home and End as well as dragging and the scroll wheel.
+Broken requests always carry a text tag, so nothing depends on colour. A body that broke off is tagged `body cut off` in the log even when no module fired. ⌘K also turns body capture on and off and switches a Bandwidth module to another profile. The panel works from about 400 px wide and with the keyboard alone: arrow keys move through the log, and knobs and faders take arrows, Page Up/Down, Home and End as well as dragging and the scroll wheel.
 
 The panel is built into the binary. Build it before the release binary, or the binary serves only the API:
 

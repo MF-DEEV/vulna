@@ -1289,3 +1289,89 @@ async fn tags_only_list_what_reached_the_app() {
     .await;
     assert_eq!(tags(&sink), ["dropped"]);
 }
+
+#[tokio::test(start_paused = true)]
+async fn offline_resets_without_calling_the_upstream() {
+    use crate::connection::ConnectionFate;
+
+    let called = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let (engine, _) = setup(vec![
+        rule("off", Module::Offline),
+        rule(
+            "slow",
+            Module::Latency {
+                delay_ms: 500,
+                jitter_ms: 0,
+            },
+        ),
+    ]);
+    let sink = Arc::new(Recorder::default());
+    let seen = Arc::clone(&called);
+    let svc = pipeline(engine, Arc::clone(&sink) as Arc<dyn EventSink>).service(service_fn(
+        move |_: Request<ProxyBody>| {
+            seen.store(true, std::sync::atomic::Ordering::Relaxed);
+            async { Ok::<_, Infallible>(sized(200, "x", true)) }
+        },
+    ));
+    let started = tokio::time::Instant::now();
+    let res = svc
+        .oneshot(Request::get("/api/x").body(body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(started.elapsed(), Duration::ZERO, "no delay before a reset");
+    assert_eq!(
+        res.extensions().get::<ConnectionFate>(),
+        Some(&ConnectionFate::Reset)
+    );
+    assert!(!called.load(std::sync::atomic::Ordering::Relaxed));
+    let e = sink.recorded.lock().unwrap()[0].clone();
+    assert_eq!(e.status, None);
+    assert_eq!(e.upstream, None);
+    assert_eq!(e.injected_ms, 0.0);
+    let tags: Vec<&str> = e.applied.iter().map(|a| a.tag.as_str()).collect();
+    assert_eq!(tags, ["offline"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn bandwidth_paces_both_ways_and_adds_the_round_trip() {
+    use crate::rule::NetworkProfile;
+
+    let (engine, _) = setup(vec![rule(
+        "slow-net",
+        Module::Bandwidth {
+            profile: NetworkProfile::Custom,
+            down_kbps: Some(800),
+            up_kbps: Some(400),
+            latency_ms: Some(100),
+        },
+    )]);
+    let sink = Arc::new(Recorder::default());
+    // The upstream reads the whole upload before it answers.
+    let svc = pipeline(engine, Arc::clone(&sink) as Arc<dyn EventSink>).service(service_fn(
+        |req: Request<ProxyBody>| async move {
+            let up = req.into_body().collect().await.unwrap().to_bytes().len();
+            assert_eq!(up, 50_000);
+            Ok::<_, Infallible>(sized(200, "", true).map(|_| body::full(vec![b'x'; 200_000])))
+        },
+    ));
+    let started = tokio::time::Instant::now();
+    let res = svc
+        .oneshot(
+            Request::post("/api/x")
+                .body(body::full(vec![b'u'; 50_000]))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    // 50 000 bytes up at 50 000 bytes a second, then the 100 ms round trip.
+    assert_eq!(started.elapsed(), Duration::from_millis(1100));
+    let started = tokio::time::Instant::now();
+    let bytes = res.into_body().collect().await.unwrap().to_bytes();
+    assert_eq!(bytes.len(), 200_000);
+    // 200 000 bytes down at 100 000 bytes a second.
+    assert_eq!(started.elapsed(), Duration::from_secs(2));
+
+    let e = sink.recorded.lock().unwrap()[0].clone();
+    assert_eq!(e.applied[0].tag, "throttled 800 kbps");
+    assert_eq!(e.injected_ms, 100.0);
+}
