@@ -51,7 +51,7 @@ function Note(props: { event: RequestEvent }) {
       e.upstream_status === null ? "" : ` The upstream had answered ${String(e.upstream_status)}.`;
     if (e.status === null) {
       if (drop?.tag === "hung")
-        return `Vulna is holding the connection open and will never answer. The app sees nothing until it gives up.${upstream}`;
+        return `Vulna is holding the connection open without answering, for up to 10 minutes. The app sees nothing until it gives up.${upstream}`;
       if (drop)
         return `Vulna closed the connection without sending a response, so the app saw the connection fail.${upstream}`;
       return "The app closed the connection before Vulna answered.";

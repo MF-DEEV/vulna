@@ -22,7 +22,7 @@ use crate::{
 };
 
 /// Breaks the connection as the engine decided: closes it instead of
-/// answering, cuts the body partway, or holds it open forever.
+/// answering, cuts the body partway, or holds it open without answering.
 ///
 /// The request still reaches the upstream first, so a dropped response looks
 /// like one that got lost on its way back. Closing and holding are left to the
@@ -105,10 +105,16 @@ fn fate(res: Response<ProxyBody>, fate: ConnectionFate, captured: bool) -> Respo
     Response::from_parts(parts, body::empty())
 }
 
-/// Where a `mid_body` cut is set to happen, left in the response extensions:
-/// after that many bytes, or (`None`) just before the end.
+/// Where a `mid_body` cut is set to happen, left in the response extensions.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct CutAt(pub Option<u64>);
+pub enum CutAt {
+    /// After exactly this many bytes (the body's length is known).
+    Exactly(u64),
+    /// After this many bytes, or before the end if the body is shorter.
+    AtMost(u64),
+    /// Just before the end.
+    BeforeTheEnd,
+}
 
 /// How long a cut waits after its last byte before failing the body, so the
 /// connection can write out what it still holds. A client that reads more
@@ -144,7 +150,11 @@ fn cut(
         (Some(len), None) => Some(len / 2),
         (None, n) => n,
     };
-    parts.extensions.insert(CutAt(limit));
+    parts.extensions.insert(match (limit, length) {
+        (Some(n), Some(_)) => CutAt::Exactly(n),
+        (Some(n), None) => CutAt::AtMost(n),
+        (None, _) => CutAt::BeforeTheEnd,
+    });
     let body = Cut {
         inner,
         limit,

@@ -211,10 +211,13 @@ fn note_response(event: &mut RequestEvent, res: &Response<ProxyBody>) -> bool {
             ),
         };
         event.error = Some(error.to_owned());
-        // Only the delay and the drop itself reached the app.
-        event
-            .applied
-            .retain(|a| matches!(a.module, ModuleKind::Latency | ModuleKind::Drop));
+        // Only the waits and the drop itself reached the app.
+        event.applied.retain(|a| {
+            matches!(
+                a.module,
+                ModuleKind::Latency | ModuleKind::Timeout | ModuleKind::Drop
+            )
+        });
         set_drop_tag(event, tag.to_owned());
         return true;
     }
@@ -223,11 +226,12 @@ fn note_response(event: &mut RequestEvent, res: &Response<ProxyBody>) -> bool {
         // Nothing reached the Mutate layer's verdict, so nothing changed.
         None => event.applied.retain(|a| a.module != ModuleKind::Mutate),
     }
-    if let Some(CutAt(at)) = res.extensions().get::<CutAt>() {
-        let tag = at.map_or_else(
-            || "cut before the end".to_owned(),
-            |n| format!("cut after {n} B"),
-        );
+    if let Some(at) = res.extensions().get::<CutAt>() {
+        let tag = match at {
+            CutAt::Exactly(n) => format!("cut after {n} B"),
+            CutAt::AtMost(n) => format!("cut by {n} B"),
+            CutAt::BeforeTheEnd => "cut before the end".to_owned(),
+        };
         set_drop_tag(event, tag);
     }
     false

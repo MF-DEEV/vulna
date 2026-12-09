@@ -82,7 +82,7 @@ Vulna starts in SAFE mode and passes traffic through untouched. Start it with `-
 A Drop rule breaks the connection instead of the response. The request still reaches the upstream first, so it looks like an answer that got lost on its way back, the same as for Error. There are three modes:
 
 - `before_headers` closes the connection without writing anything. curl reports "empty reply from server", Node "socket hang up", and a browser a network error. Clients retry a request whose reused keep-alive connection closes without a reply (curl and browsers do it even for POST), so the upstream can see such a request twice, and with a `probability` below 100 the retry may get through.
-- `mid_body` sends the headers and part of the body, then closes the connection. With a `content-length`, the cut comes halfway (or after `after_bytes`, and always at least one byte short), so the app gets a body shorter than announced. Without one, every byte goes out but the end of the chunked body never does. An endless stream (server-sent events, say) is therefore only cut with `after_bytes`. Vulna waits a second after the last byte before cutting, so the connection can write it out. A client that reads more slowly than that may get fewer bytes than the log says were sent. A response that has no body (HEAD, 204, 304), or a body of unknown length to an HTTP/1.0 client, is closed before the headers instead, since a cut couldn't be seen there.
+- `mid_body` sends the headers and part of the body, then closes the connection. With a `content-length`, the cut comes halfway (or after `after_bytes`, and always at least one byte short), so the app gets a body shorter than announced. Without one, every byte goes out (up to `after_bytes`, if set) but the end of the chunked body never does. The log tags it `cut by N B` or `cut before the end`. An endless stream (server-sent events, say) is therefore only cut with `after_bytes`. Vulna waits a second after the last byte before cutting, so the connection can write it out. A client that reads more slowly than that may get fewer bytes than the log says were sent. A response that has no body (HEAD, 204, 304), or a body of unknown length to an HTTP/1.0 client, is closed before the headers instead, since a cut couldn't be seen there.
 - `hang` keeps the connection open and never answers. The request shows up in the log as soon as Vulna starts holding it, and the app waits until it gives up. Vulna lets go after 10 minutes, or when it shuts down.
 
 Over HTTP/2 (h2c), closing and cutting reset only that request's stream, and the connection carries on.
@@ -94,7 +94,7 @@ A Timeout rule gives up `after_ms` after the request arrived and answers `status
 
 When several kinds fire on one request:
 - Timeout's answer replaces Error's.
-- Latency adds its delay on top of Drop or Timeout.
+- Latency adds its delay on top of Drop or Timeout, and a Timeout's wait still happens before a Drop closes or holds the connection.
 - Drop applies to whatever comes back from below. A `mid_body` cut can land in a Timeout or Error answer or in a mutated body. `before_headers` and `hang` mean nothing reaches the app at all.
 - Mutate steps aside when Error, Timeout or a closing Drop means its body would never be seen.
 - The log tags only what the app actually got.

@@ -1273,7 +1273,14 @@ async fn tags_only_list_what_reached_the_app() {
         || sized(200, "x", true),
     )
     .await;
-    assert_eq!(tags(&sink), ["dropped", "+10ms"]);
+    assert_eq!(tags(&sink), ["dropped", "timeout 100ms", "+10ms"]);
+
+    // Without a length, a cut point past the end can only be an upper bound.
+    let (_, sink) = send(vec![drop_rule(DropMode::MidBody, Some(500))], "GET", || {
+        sized(200, "0123456789", false)
+    })
+    .await;
+    assert_eq!(tags(&sink), ["cut by 500 B"]);
 
     // A mid-body drop on a response without a body says it dropped it.
     let (_, sink) = send(vec![drop_rule(DropMode::MidBody, None)], "GET", || {

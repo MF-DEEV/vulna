@@ -82,7 +82,12 @@ function summary(x: CapturedExchange, changed: number, firstChange: number | nul
   const parts: string[] = [];
   if (!up) {
     parts.push("No upstream answered, so this body came from Vulna.");
-  } else if (app.body.state === "failed" && up.body.state !== "failed") {
+  } else if (
+    app.body.state === "failed" &&
+    up.body.state !== "failed" &&
+    // An Error or Timeout answer is not the upstream's body cut short.
+    app.status === up.status
+  ) {
     // Past the cut Vulna stops reading, so the upstream's size is only known
     // when its body was read to the end.
     parts.push(

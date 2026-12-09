@@ -198,9 +198,9 @@ export function ModuleCard(props: {
                 name={`${id()} gives up after`}
                 disabled={!props.online}
                 value={r().after_ms}
-                min={Math.min(100, r().after_ms)}
+                min={50}
                 max={(afterMax = grow(afterMax, r().after_ms))}
-                step={100}
+                step={50}
                 format={formatMs}
                 describedBy={errorId("after")}
                 onChange={(v) => {
