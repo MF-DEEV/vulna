@@ -1,23 +1,119 @@
 use std::{
+    ffi::OsString,
     net::IpAddr,
     path::{Path, PathBuf},
+    time::Duration,
 };
 
 use anyhow::Context as _;
-use clap::Parser;
+use clap::{Args, Parser, Subcommand};
 use vulna_core::{Config, UpstreamConfig};
+
+use crate::run::{Check, ReportTarget};
 
 const DEFAULT_CONFIG: &str = "vulna.toml";
 
 /// Break your app's API traffic on purpose and watch how it copes.
 #[derive(Debug, Parser)]
 #[command(name = "vulna", version)]
+pub(crate) struct Cli {
+    #[command(flatten)]
+    pub(crate) options: Options,
+
+    #[command(subcommand)]
+    pub(crate) command: Option<Command>,
+}
+
+#[derive(Debug, Subcommand)]
+pub(crate) enum Command {
+    /// Play a scenario without the panel open, around a test command, and
+    /// write a report of the session.
+    ///
+    /// The proxy and the control API start as they do without `run`, the
+    /// scenario plays, and the command runs with `VULNA_PROXY_URL` and
+    /// `VULNA_PANEL_URL` set. Vulna stops when the command exits and exits with
+    /// its code. Without a command, it stops when the scenario ends. Edits
+    /// made through the control API are never saved.
+    Run(RunArgs),
+}
+
+#[derive(Debug, Args)]
+#[command(next_help_heading = "Run options")]
+pub(crate) struct RunArgs {
+    /// Scenario to play: the id of one in vulna.toml, or a preset such as
+    /// preset:subway-tunnel. It plays once, unless you pass --loop.
+    #[arg(
+        short,
+        long,
+        value_name = "ID",
+        required_unless_present_any = ["duration", "command"]
+    )]
+    pub(crate) scenario: Option<String>,
+
+    /// Play the scenario over and over until the run ends.
+    #[arg(long = "loop", requires = "scenario")]
+    pub(crate) looping: bool,
+
+    /// Stop the scenario after this long, such as 90s, 2m or 1500ms. Without
+    /// a command, the run ends then too.
+    #[arg(long, value_name = "DURATION", value_parser = parse_duration)]
+    pub(crate) duration: Option<Duration>,
+
+    /// Write the session report here when the run ends. The format comes
+    /// from the extension (.json, .md, .xml for `JUnit`, .har for the request
+    /// log), or from a prefix such as md:PATH. Repeat for more files.
+    #[arg(short, long, value_name = "PATH")]
+    pub(crate) report: Vec<ReportTarget>,
+
+    /// Exit with 69 unless the report meets CHECK, such as `requests>=1`,
+    /// `failed<=10` or `scenario_fired>=1`. Repeat for more checks.
+    #[arg(long, value_name = "CHECK")]
+    pub(crate) expect: Vec<Check>,
+
+    /// Write the proxy's and the panel's addresses to this file as JSON once
+    /// they listen and the scenario plays. It is removed when Vulna stops.
+    #[arg(long, value_name = "PATH")]
+    pub(crate) ready_file: Option<PathBuf>,
+
+    /// How long the command's processes get to exit after Ctrl-C or
+    /// SIGTERM before they are killed.
+    #[arg(long, value_name = "DURATION", default_value = "10s", value_parser = parse_duration)]
+    pub(crate) grace: Duration,
+
+    /// The command to run against the proxy, after `--`.
+    #[arg(last = true, value_name = "COMMAND")]
+    pub(crate) command: Vec<OsString>,
+}
+
+/// `90s`, `2m`, `1500ms`, `1h`, or plain seconds.
+fn parse_duration(s: &str) -> Result<Duration, String> {
+    let s = s.trim();
+    let split = s
+        .find(|c: char| !(c.is_ascii_digit() || c == '.'))
+        .unwrap_or(s.len());
+    let (number, unit) = s.split_at(split);
+    let value: f64 = number
+        .parse()
+        .map_err(|_| format!("`{s}` is not a duration, such as 90s, 2m or 1500ms"))?;
+    let seconds = match unit.trim() {
+        "" | "s" => value,
+        "ms" => value / 1000.0,
+        "m" => value * 60.0,
+        "h" => value * 3600.0,
+        other => return Err(format!("unknown unit `{other}`; use ms, s, m or h")),
+    };
+    Duration::try_from_secs_f64(seconds).map_err(|_| format!("`{s}` is out of range"))
+}
+
+/// Settings shared by `vulna` and `vulna run`.
+#[derive(Debug, Args)]
 #[allow(
     clippy::struct_excessive_bools,
     reason = "each flag is an independent switch"
 )]
-pub(crate) struct Cli {
+pub(crate) struct Options {
     #[arg(
+        global = true,
         short,
         long,
         value_name = "URL",
@@ -27,29 +123,30 @@ pub(crate) struct Cli {
     pub(crate) target: Option<String>,
 
     /// Config file. Defaults to ./vulna.toml when it exists.
-    #[arg(short, long, value_name = "PATH", env = "VULNA_CONFIG")]
+    #[arg(global = true, short, long, value_name = "PATH", env = "VULNA_CONFIG")]
     pub(crate) config: Option<PathBuf>,
 
     /// Proxy port [default: 8080, or the port in vulna.toml].
-    #[arg(short, long, value_name = "PORT", env = "VULNA_PORT")]
+    #[arg(global = true, short, long, value_name = "PORT", env = "VULNA_PORT")]
     pub(crate) port: Option<u16>,
 
     /// Address the proxy binds to [default: 127.0.0.1, or the address in
     /// vulna.toml]. Use 0.0.0.0 to reach it from another device.
-    #[arg(long, value_name = "IP", env = "VULNA_HOST")]
+    #[arg(global = true, long, value_name = "IP", env = "VULNA_HOST")]
     pub(crate) host: Option<IpAddr>,
 
     /// Address the panel and control API bind to [default: 127.0.0.1, or the
     /// address in vulna.toml]. The API has no authentication; only expose it on
     /// a network you trust.
-    #[arg(long, value_name = "IP", env = "VULNA_PANEL_HOST")]
+    #[arg(global = true, long, value_name = "IP", env = "VULNA_PANEL_HOST")]
     pub(crate) panel_host: Option<IpAddr>,
 
     /// Panel and control API port [default: 8090, or the port in vulna.toml].
-    #[arg(long, value_name = "PORT", env = "VULNA_PANEL_PORT")]
+    #[arg(global = true, long, value_name = "PORT", env = "VULNA_PANEL_PORT")]
     pub(crate) panel_port: Option<u16>,
 
     #[arg(
+        global = true,
         long,
         value_name = "URL",
         env = "VULNA_FRONTEND",
@@ -59,58 +156,58 @@ pub(crate) struct Cli {
 
     /// Address the frontend is served on [default: 127.0.0.1, or the address
     /// in vulna.toml]. Use 0.0.0.0 to open the Device view from another device.
-    #[arg(long, value_name = "IP", env = "VULNA_FRONTEND_HOST")]
+    #[arg(global = true, long, value_name = "IP", env = "VULNA_FRONTEND_HOST")]
     pub(crate) frontend_host: Option<IpAddr>,
 
     /// Frontend port [default: 8070, or the port in vulna.toml].
-    #[arg(long, value_name = "PORT", env = "VULNA_FRONTEND_PORT")]
+    #[arg(global = true, long, value_name = "PORT", env = "VULNA_FRONTEND_PORT")]
     pub(crate) frontend_port: Option<u16>,
 
     /// Chromium for the Device view's browser [default: `[device] chromium`
     /// in vulna.toml, else the newest Chromium Playwright downloaded].
-    #[arg(long, value_name = "PATH", env = "VULNA_CHROMIUM")]
+    #[arg(global = true, long, value_name = "PATH", env = "VULNA_CHROMIUM")]
     pub(crate) chromium: Option<PathBuf>,
 
     /// adb, for the Device view's Android devices [default: `[device] adb` in
     /// vulna.toml, else the Android SDK's, else the one on PATH].
-    #[arg(long, value_name = "PATH", env = "VULNA_ADB")]
+    #[arg(global = true, long, value_name = "PATH", env = "VULNA_ADB")]
     pub(crate) adb: Option<PathBuf>,
 
     /// The scrcpy-server that comes with scrcpy, for Android devices
     /// [default: `[device] scrcpy_server` in vulna.toml, else
     /// `SCRCPY_SERVER_PATH`, else the one beside scrcpy or in share/scrcpy].
-    #[arg(long, value_name = "PATH", env = "VULNA_SCRCPY_SERVER")]
+    #[arg(global = true, long, value_name = "PATH", env = "VULNA_SCRCPY_SERVER")]
     pub(crate) scrcpy_server: Option<PathBuf>,
 
     /// Keep the Device view's screen whenever a module fires on a request.
-    #[arg(long)]
+    #[arg(global = true, long)]
     pub(crate) screenshots: bool,
 
     /// Keep rule and scenario edits made in the panel in memory instead of
     /// saving them to the config file.
-    #[arg(long)]
+    #[arg(global = true, long)]
     pub(crate) no_save: bool,
 
     /// Seed for rule probabilities, jitter and the values Mutate rules change,
     /// in the Rack and in scenarios, for reproducible runs.
-    #[arg(long, value_name = "N", env = "VULNA_SEED")]
+    #[arg(global = true, long, value_name = "N", env = "VULNA_SEED")]
     pub(crate) seed: Option<u64>,
 
     /// Start armed, so rules apply right away.
-    #[arg(long)]
+    #[arg(global = true, long)]
     pub(crate) arm: bool,
 
     /// Capture request and response headers and bodies for the panel's body
     /// diff (the first 64 KiB of each body, or `[capture] max_body_kb`).
-    #[arg(long)]
+    #[arg(global = true, long)]
     pub(crate) capture: bool,
 
     /// Don't print the request log.
-    #[arg(short, long)]
+    #[arg(global = true, short, long)]
     pub(crate) quiet: bool,
 }
 
-impl Cli {
+impl Options {
     /// The config file that will be read, if any.
     pub(crate) fn config_source(&self) -> Option<&Path> {
         match &self.config {
@@ -270,8 +367,10 @@ mod tests {
 
     use super::*;
 
-    fn parse(args: &[&str]) -> Cli {
-        Cli::try_parse_from(std::iter::once("vulna").chain(args.iter().copied())).unwrap()
+    fn parse(args: &[&str]) -> Options {
+        Cli::try_parse_from(std::iter::once("vulna").chain(args.iter().copied()))
+            .unwrap()
+            .options
     }
 
     #[test]
