@@ -167,7 +167,7 @@ export function Log(props: Props) {
           {frozen() ? ", frozen" : paused() ? ", paused while you browse" : ""}
         </span>
         <a
-          class="chip har"
+          class="chip"
           href={harUrl(filter() === "broken")}
           download=""
           title={

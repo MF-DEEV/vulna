@@ -7,6 +7,7 @@ const ev = (seq: number): RequestEvent => ({
   seq,
   started_at_ms: seq,
   method: "GET",
+  version: "HTTP/1.1",
   path: "/",
   connection: null,
   upstream: "api",

@@ -1,5 +1,8 @@
+use std::sync::Arc;
+
 use axum::{
     Json,
+    body::{Body, Bytes},
     extract::{FromRequest, FromRequestParts, Path, Query, State},
     http::{StatusCode, header},
     response::IntoResponse,
@@ -242,20 +245,29 @@ pub(crate) async fn har(
             crate::CAPTURE_BUDGET_BYTES / (1024 * 1024)
         ));
     }
-    // Decoding captured bodies takes a moment; keep it off the runtime.
-    let body = tokio::task::spawn_blocking(move || {
-        let recorded = requests
-            .into_iter()
-            .map(|(event, exchange)| har::Recorded {
-                event,
-                exchange: exchange.map(|x| x.snapshot()),
-            })
-            .collect();
-        serde_json::to_vec(&har::build(recorded, &proxy_url, &left_out))
-    })
-    .await
-    .map_err(|e| ApiError::internal(format!("failed to build the HAR file: {e}")))?
-    .map_err(|e| ApiError::internal(format!("failed to write the HAR file: {e}")))?;
+    // One export at a time: each decodes captured bodies, and two at once
+    // would only compete for memory.
+    let permit = Arc::clone(&state.exports)
+        .acquire_owned()
+        .await
+        .map_err(|_| ApiError::internal("HAR exports are shut down".to_owned()))?;
+    let (tx, rx) = tokio::sync::mpsc::channel(8);
+    // Decoding captured bodies takes a moment; keep it off the runtime. The
+    // file goes out as it is written, a request at a time.
+    tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        let recorded = requests.into_iter().map(|(event, exchange)| har::Recorded {
+            event,
+            exchange: exchange.map(|x| x.snapshot()),
+        });
+        let written = har::write(recorded, &proxy_url, &left_out, |piece| {
+            tx.blocking_send(Bytes::from(piece)).is_ok()
+        });
+        if let Err(err) = written {
+            tracing::warn!(error = %err, "writing the HAR file failed");
+        }
+    });
+    let body = Body::new(har::Stream::new(rx));
     let stamp: String = har::iso8601(now_ms())
         .chars()
         .take(19)

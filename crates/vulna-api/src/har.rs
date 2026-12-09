@@ -6,26 +6,22 @@
 //! to the request goes in `_vulna`, which HAR readers ignore, and so does the
 //! upstream's own response when a module replaced it.
 
-use axum::http::StatusCode;
+use std::{
+    convert::Infallible,
+    pin::Pin,
+    task::{Context, Poll},
+};
+
+use axum::{
+    body::{Bytes, HttpBody},
+    http::StatusCode,
+};
+use http_body::Frame;
 use serde::Serialize;
 use vulna_core::{
     AppliedModule, BodyOutcome, BodyState, CapturedBody, CapturedExchange, CapturedHeader,
     CapturedMessage, RequestEvent,
 };
-
-#[derive(Debug, Serialize)]
-pub(crate) struct Har {
-    log: Log,
-}
-
-#[derive(Debug, Serialize)]
-struct Log {
-    version: &'static str,
-    creator: Creator,
-    entries: Vec<Entry>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    comment: Option<String>,
-}
 
 #[derive(Debug, Serialize)]
 struct Creator {
@@ -66,6 +62,8 @@ struct Request {
 struct PostData {
     mime_type: String,
     text: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    comment: Option<String>,
     #[serde(rename = "_encoding", skip_serializing_if = "Option::is_none")]
     encoding: Option<&'static str>,
 }
@@ -92,6 +90,8 @@ struct Response {
 #[serde(rename_all = "camelCase")]
 struct Content {
     size: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    compression: Option<i64>,
     mime_type: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     text: Option<String>,
@@ -147,24 +147,65 @@ pub(crate) struct Recorded {
     pub(crate) exchange: Option<CapturedExchange>,
 }
 
-/// Builds the archive. `proxy_url` stands in for the host of requests whose
-/// headers were not captured; `left_out` is said in the log's comment.
-pub(crate) fn build(recorded: Vec<Recorded>, proxy_url: &str, left_out: &[String]) -> Har {
-    let entries = recorded
-        .into_iter()
-        .map(|r| entry(r.event, r.exchange, proxy_url))
-        .collect();
-    Har {
-        log: Log {
-            version: "1.2",
-            creator: Creator {
-                name: "Vulna",
-                version: env!("CARGO_PKG_VERSION"),
-            },
-            entries,
-            comment: (!left_out.is_empty()).then(|| left_out.join(" ")),
-        },
+/// The response body of an export: the pieces [`write`] sends, in order.
+pub(crate) struct Stream(tokio::sync::mpsc::Receiver<Bytes>);
+
+impl Stream {
+    pub(crate) fn new(pieces: tokio::sync::mpsc::Receiver<Bytes>) -> Self {
+        Self(pieces)
     }
+}
+
+impl HttpBody for Stream {
+    type Data = Bytes;
+    type Error = Infallible;
+
+    fn poll_frame(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<Frame<Bytes>, Infallible>>> {
+        self.0
+            .poll_recv(cx)
+            .map(|piece| piece.map(|b| Ok(Frame::data(b))))
+    }
+}
+
+/// Writes the archive a piece at a time through `emit`, building one entry
+/// (and decoding one request's bodies) at a time, so a large log never sits
+/// in memory whole. `proxy_url` stands in for the host of requests whose
+/// headers were not captured; `left_out` goes in the log's comment. Stops
+/// early when `emit` returns `false`.
+pub(crate) fn write(
+    recorded: impl IntoIterator<Item = Recorded>,
+    proxy_url: &str,
+    left_out: &[String],
+    mut emit: impl FnMut(Vec<u8>) -> bool,
+) -> serde_json::Result<()> {
+    let creator = serde_json::to_string(&Creator {
+        name: "Vulna",
+        version: env!("CARGO_PKG_VERSION"),
+    })?;
+    let comment = if left_out.is_empty() {
+        String::new()
+    } else {
+        format!(
+            r#""comment":{},"#,
+            serde_json::to_string(&left_out.join(" "))?
+        )
+    };
+    let head = format!(r#"{{"log":{{"version":"1.2","creator":{creator},{comment}"entries":["#);
+    if !emit(head.into_bytes()) {
+        return Ok(());
+    }
+    for (i, r) in recorded.into_iter().enumerate() {
+        let mut piece = if i == 0 { Vec::new() } else { vec![b','] };
+        serde_json::to_writer(&mut piece, &entry(r.event, r.exchange, proxy_url))?;
+        if !emit(piece) {
+            return Ok(());
+        }
+    }
+    emit(b"]}}".to_vec());
+    Ok(())
 }
 
 fn entry(event: RequestEvent, exchange: Option<CapturedExchange>, proxy_url: &str) -> Entry {
@@ -179,7 +220,7 @@ fn entry(event: RequestEvent, exchange: Option<CapturedExchange>, proxy_url: &st
         .filter(|up| replaced(up, delivered_part.as_ref()))
         .map(|up| UpstreamResponse {
             status: up.status,
-            content: content(Some(&up)),
+            content: content(Some(&up), true),
             headers: headers(up.headers),
         });
     Entry {
@@ -236,6 +277,7 @@ fn request(event: &RequestEvent, captured: Option<CapturedMessage>, proxy_url: &
                 PostData {
                     mime_type,
                     text,
+                    comment: body_comment(&m.body),
                     encoding,
                 }
             });
@@ -266,6 +308,7 @@ fn response(event: &RequestEvent, delivered: Option<&CapturedMessage>) -> Respon
             headers: Vec::new(),
             content: Content {
                 size: 0,
+                compression: None,
                 mime_type: String::new(),
                 text: None,
                 encoding: None,
@@ -307,7 +350,7 @@ fn response(event: &RequestEvent, delivered: Option<&CapturedMessage>) -> Respon
         http_version: event.version.clone(),
         cookies: [],
         redirect_url: header(&headers_list, "location").unwrap_or_default(),
-        content: content(delivered),
+        content: content(delivered, event.captured),
         headers: headers(headers_list),
         headers_size: -1,
         body_size,
@@ -315,40 +358,79 @@ fn response(event: &RequestEvent, delivered: Option<&CapturedMessage>) -> Respon
     }
 }
 
-/// A response body as HAR wants it: decoded, as text or base64.
-fn content(message: Option<&CapturedMessage>) -> Content {
+/// A response body as HAR wants it: decoded, as text or base64. `captured`
+/// says whether the request ran with capture on.
+fn content(message: Option<&CapturedMessage>, captured: bool) -> Content {
     let Some(m) = message else {
         return Content {
             size: -1,
+            compression: None,
             mime_type: String::new(),
             text: None,
             encoding: None,
-            comment: Some("body capture was off for this request".to_owned()),
+            comment: Some(missing_bodies(captured).to_owned()),
         };
     };
     let (text, encoding) = body_text(&m.body);
-    let mut notes: Vec<String> = Vec::new();
-    if m.body.partial {
-        notes.push(format!(
-            "only the first {} bytes were kept (capture max_body_kb)",
-            m.body.kept
-        ));
-    }
-    if let Some(note) = &m.body.note {
-        notes.push(note.clone());
-    }
+    let shown = decoded_len(&text, encoding);
+    // Whole and readable: the decoded length. Cut short without an encoding:
+    // the bytes that went through. Otherwise only what is shown is known.
+    let size = if !m.body.partial && (m.body.encoding.is_none() || m.body.decoded) {
+        shown
+    } else if m.body.partial && m.body.encoding.is_none() {
+        m.body.size
+    } else {
+        shown
+    };
+    let compression = (m.body.decoded && !m.body.partial && size > m.body.size)
+        .then(|| i64::try_from(size - m.body.size).unwrap_or(i64::MAX));
     Content {
-        // The decoded size is known only for a body kept whole.
-        size: if m.body.partial || (m.body.encoding.is_some() && !m.body.decoded) {
-            i64::try_from(m.body.size).unwrap_or(i64::MAX)
-        } else {
-            i64::try_from(m.body.kept).unwrap_or(i64::MAX)
-        },
+        size: i64::try_from(size).unwrap_or(i64::MAX),
+        compression,
         mime_type: header(&m.headers, "content-type").unwrap_or_default(),
         text: Some(text),
         encoding,
-        comment: (!notes.is_empty()).then(|| notes.join("; ")),
+        comment: body_comment(&m.body),
     }
+}
+
+/// Why an entry has no headers or bodies.
+fn missing_bodies(captured: bool) -> &'static str {
+    if captured {
+        "the captured bodies were let go to keep captures within the capture budget"
+    } else {
+        "body capture was off for this request"
+    }
+}
+
+/// What a reader should know about a captured body: it was cut at the
+/// capture limit, was still arriving, or could not be decoded.
+fn body_comment(body: &CapturedBody) -> Option<String> {
+    let mut notes: Vec<String> = Vec::new();
+    if body.partial {
+        notes.push(format!(
+            "only the first {} bytes were kept (capture max_body_kb)",
+            body.kept
+        ));
+    }
+    if body.state == BodyState::Streaming {
+        notes.push("the body was still arriving when the file was exported".to_owned());
+    }
+    if let Some(note) = &body.note {
+        notes.push(note.clone());
+    }
+    (!notes.is_empty()).then(|| notes.join("; "))
+}
+
+/// Bytes in `text`, decoding base64 when `encoding` says so.
+fn decoded_len(text: &str, encoding: Option<&str>) -> u64 {
+    let len = if encoding == Some("base64") {
+        let padding = text.bytes().rev().take_while(|&b| b == b'=').count();
+        (text.len() / 4 * 3).saturating_sub(padding)
+    } else {
+        text.len()
+    };
+    u64::try_from(len).unwrap_or(u64::MAX)
 }
 
 fn body_text(body: &CapturedBody) -> (String, Option<&'static str>) {
@@ -424,6 +506,212 @@ mod tests {
         assert_eq!(iso8601(951_782_400_000), "2000-02-29T00:00:00.000Z");
         assert_eq!(iso8601(1_796_781_191_249), "2026-12-09T01:53:11.249Z");
         assert_eq!(iso8601(4_107_542_399_999), "2100-02-28T23:59:59.999Z");
+    }
+
+    fn event(status: Option<u16>) -> RequestEvent {
+        RequestEvent {
+            id: 1,
+            seq: 1,
+            started_at_ms: 0,
+            method: "GET".into(),
+            version: "HTTP/2".into(),
+            path: "/img".into(),
+            connection: None,
+            upstream: Some("api".into()),
+            upstream_status: status,
+            status,
+            upstream_ms: 3.0,
+            injected_ms: 0.0,
+            total_ms: 4.0,
+            applied: Vec::new(),
+            error: None,
+            upgrade: false,
+            body: None,
+            captured: true,
+            mutation: None,
+        }
+    }
+
+    fn message(status: Option<u16>, body: CapturedBody) -> CapturedMessage {
+        CapturedMessage {
+            status,
+            headers: vec![CapturedHeader {
+                name: "content-type".into(),
+                value: "image/png".into(),
+            }],
+            body,
+        }
+    }
+
+    fn body(text: Option<&str>, base64: Option<&str>, size: u64, kept: u64) -> CapturedBody {
+        CapturedBody {
+            size,
+            kept,
+            state: BodyState::Complete,
+            error: None,
+            encoding: None,
+            decoded: false,
+            text: text.map(str::to_owned),
+            base64: base64.map(str::to_owned),
+            partial: kept < size,
+            note: None,
+        }
+    }
+
+    /// Writes `recorded` and parses the result back.
+    fn archive(recorded: Vec<Recorded>, left_out: &[String]) -> serde_json::Value {
+        let mut out = Vec::new();
+        write(recorded, "http://localhost:8080", left_out, |piece| {
+            out.extend_from_slice(&piece);
+            true
+        })
+        .unwrap();
+        serde_json::from_slice(&out).unwrap()
+    }
+
+    #[test]
+    fn writes_a_whole_archive_a_piece_at_a_time() {
+        let empty = archive(Vec::new(), &[]);
+        assert_eq!(empty["log"]["version"], "1.2");
+        assert_eq!(empty["log"]["entries"], serde_json::json!([]));
+        assert!(empty["log"].get("comment").is_none());
+
+        let two = archive(
+            vec![
+                Recorded {
+                    event: event(Some(200)),
+                    exchange: None,
+                },
+                Recorded {
+                    event: event(Some(201)),
+                    exchange: None,
+                },
+            ],
+            &["a \"quoted\" note.".to_owned()],
+        );
+        assert_eq!(two["log"]["entries"].as_array().unwrap().len(), 2);
+        assert_eq!(two["log"]["comment"], "a \"quoted\" note.");
+
+        // A reader that hangs up stops the writing.
+        let mut pieces = 0;
+        write(
+            vec![Recorded {
+                event: event(Some(200)),
+                exchange: None,
+            }],
+            "",
+            &[],
+            |_| {
+                pieces += 1;
+                false
+            },
+        )
+        .unwrap();
+        assert_eq!(pieces, 1);
+    }
+
+    #[test]
+    fn a_request_without_a_response_has_status_zero_and_the_reason() {
+        let mut lost = event(None);
+        lost.error = Some("an Offline rule reset the connection".into());
+        lost.captured = false;
+        let har = archive(
+            vec![Recorded {
+                event: lost,
+                exchange: None,
+            }],
+            &[],
+        );
+        let entry = &har["log"]["entries"][0];
+        assert_eq!(entry["response"]["status"], 0);
+        assert_eq!(
+            entry["response"]["_error"],
+            "an Offline rule reset the connection"
+        );
+        assert_eq!(entry["request"]["url"], "http://localhost:8080/img");
+        assert_eq!(entry["request"]["httpVersion"], "HTTP/2");
+    }
+
+    #[test]
+    fn says_why_bodies_are_missing() {
+        let mut kept = event(Some(200));
+        kept.captured = false;
+        let har = archive(
+            vec![
+                Recorded {
+                    event: kept,
+                    exchange: None,
+                },
+                Recorded {
+                    event: event(Some(200)),
+                    exchange: None,
+                },
+            ],
+            &[],
+        );
+        let comment = |i: usize| har["log"]["entries"][i]["response"]["content"]["comment"].clone();
+        assert_eq!(comment(0), "body capture was off for this request");
+        assert!(comment(1).as_str().unwrap().contains("capture budget"));
+    }
+
+    #[test]
+    fn binary_and_truncated_bodies_say_so() {
+        let mut upload = body(None, Some("AAAA"), 10, 3);
+        upload.state = BodyState::Complete;
+        let mut arriving = body(None, Some("iVBORw=="), 9, 4);
+        arriving.state = BodyState::Streaming;
+        let exchange = CapturedExchange {
+            limit: 4,
+            request: CapturedMessage {
+                status: None,
+                headers: vec![CapturedHeader {
+                    name: "host".into(),
+                    value: "app.test:8080".into(),
+                }],
+                body: upload,
+            },
+            upstream: Some(message(Some(200), arriving.clone())),
+            delivered: Some(message(Some(200), arriving)),
+        };
+        let har = archive(
+            vec![Recorded {
+                event: event(Some(200)),
+                exchange: Some(exchange),
+            }],
+            &[],
+        );
+        let entry = &har["log"]["entries"][0];
+        assert_eq!(entry["request"]["url"], "http://app.test:8080/img");
+        assert_eq!(entry["request"]["postData"]["_encoding"], "base64");
+        assert!(
+            entry["request"]["postData"]["comment"]
+                .as_str()
+                .unwrap()
+                .contains("first 3 bytes")
+        );
+        let content = &entry["response"]["content"];
+        assert_eq!(content["encoding"], "base64");
+        assert_eq!(content["text"], "iVBORw==");
+        assert_eq!(content["size"], 9);
+        let comment = content["comment"].as_str().unwrap();
+        assert!(comment.contains("first 4 bytes"), "{comment}");
+        assert!(comment.contains("still arriving"), "{comment}");
+        assert_eq!(entry["response"]["bodySize"], 9);
+        // Nothing was replaced, so the upstream's response is not repeated.
+        assert!(entry["_vulna"].get("upstreamResponse").is_none());
+    }
+
+    #[test]
+    fn a_decoded_body_reports_its_size_and_compression() {
+        let mut gz = body(Some("hello hello hello"), None, 9, 9);
+        gz.encoding = Some("gzip".into());
+        gz.decoded = true;
+        let content = content(Some(&message(Some(200), gz)), true);
+        assert_eq!(content.size, 17);
+        assert_eq!(content.compression, Some(8));
+        assert_eq!(decoded_len("iVBORw==", Some("base64")), 4);
+        assert_eq!(decoded_len("AAAA", Some("base64")), 3);
+        assert_eq!(decoded_len("héllo", None), 6);
     }
 
     #[test]

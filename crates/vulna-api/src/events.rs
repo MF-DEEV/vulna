@@ -289,6 +289,31 @@ mod tests {
     }
 
     #[test]
+    fn lists_requests_for_export() {
+        let (hub, _) = broadcast::channel(8);
+        let log = EventLog::new(10, hub);
+        log.record(event(1));
+        log.record(RequestEvent {
+            body: Some(vulna_core::BodyOutcome {
+                state: BodyState::Failed,
+                bytes: 3,
+                ms: 1.0,
+                error: None,
+            }),
+            ..event(2)
+        });
+        log.record(RequestEvent {
+            connection: Some(vulna_core::ConnectionState::New),
+            ..event(0)
+        });
+        let (all, connections) = log.requests(false);
+        assert_eq!(all.iter().map(|(e, _)| e.id).collect::<Vec<_>>(), [1, 2]);
+        assert_eq!(connections, 1);
+        let (broken, _) = log.requests(true);
+        assert_eq!(broken.iter().map(|(e, _)| e.id).collect::<Vec<_>>(), [2]);
+    }
+
+    #[test]
     fn keeps_only_the_newest_events() {
         let (hub, _) = broadcast::channel(4);
         let log = EventLog::new(3, hub);
