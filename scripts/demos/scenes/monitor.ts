@@ -58,7 +58,7 @@ export const dashboard: PanelScene = {
   about: "The Monitor: readouts, throughput, Activity, module cards, the 60 s chart and endpoints",
   traffic: 10,
   setup: busier,
-  output: { width: 1000, fps: 7, poster: 1, lossy: 35, quality: 70 },
+  output: { speed: 1.25, width: 1000, fps: 7, poster: 1, lossy: 35, quality: 70 },
   run: async (d, { page, action }) => {
     await page.waitForTimeout(9000);
     await action();
@@ -84,7 +84,13 @@ export const log: PanelScene = {
   about: "The request log: broken only, freeze, and a request's details",
   traffic: 9,
   setup: busier,
-  output: { width: 1200, fps: 10, clip: { x: 0, y: 0, width: 1440, height: 900 }, poster: 3 },
+  output: {
+    speed: 1.25,
+    width: 1200,
+    fps: 10,
+    clip: { x: 0, y: 0, width: 1440, height: 900 },
+    poster: 3,
+  },
   run: async (d, { page, action }) => {
     await page.waitForTimeout(5000);
     await page.evaluate(() => {
@@ -114,7 +120,13 @@ export const palette: PanelScene = {
   name: "palette",
   about: "The ⌘K palette: arm Vulna, play a preset, turn a rule on",
   traffic: 8,
-  output: { width: 1100, fps: 10, clip: { x: 0, y: 0, width: 1440, height: 620 }, poster: 2 },
+  output: {
+    speed: 1.1,
+    width: 1100,
+    fps: 10,
+    clip: { x: 0, y: 0, width: 1440, height: 620 },
+    poster: 2,
+  },
   run: async (d, { page, action }) => {
     await page.waitForTimeout(3000);
     await action();

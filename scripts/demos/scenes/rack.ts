@@ -37,7 +37,13 @@ export const add: PanelScene = {
   config: withoutRules,
   setup: () => arm(true),
   viewport: { width: 1440, height: 900 },
-  output: { width: 1000, fps: 10, clip: { x: 0, y: 60, width: 1000, height: 640 }, poster: 9 },
+  output: {
+    speed: 1.6,
+    width: 1000,
+    fps: 10,
+    clip: { x: 0, y: 60, width: 1000, height: 640 },
+    poster: 9,
+  },
   run: async (d, { page, action }) => {
     await tab(page, "Rack");
     await action();
@@ -76,7 +82,13 @@ export const edit: PanelScene = {
     await arm(true);
   },
   viewport: { width: 1440, height: 900 },
-  output: { width: 1100, fps: 10, clip: { x: 0, y: 60, width: 1440, height: 800 }, poster: 2 },
+  output: {
+    speed: 1.3,
+    width: 1100,
+    fps: 10,
+    clip: { x: 0, y: 60, width: 1440, height: 800 },
+    poster: 2,
+  },
   run: async (d, { page, action }) => {
     await tab(page, "Rack");
     await action();
@@ -113,7 +125,7 @@ export const save: PanelScene = {
     ],
     height: 640,
   },
-  output: { width: 1130, fps: 10, poster: 8 },
+  output: { speed: 1.3, width: 1130, fps: 10, poster: 8 },
   run: async (d, { page, context, vulna, action }) => {
     await tab(page, "Rack");
     const file = await fileView(context, vulna.config, FILE, /^\[\[upstream\]\]/);
@@ -196,7 +208,7 @@ export const mutate: PanelScene = {
   about: "Mutate: pick the mutations, preview them on a sample before and after, keep a seed",
   setup: () => arm(true),
   viewport: { width: 1440, height: 1000 },
-  output: { width: 1200, fps: 10, poster: 5 },
+  output: { speed: 1.6, width: 1200, fps: 10, poster: 5 },
   run: async (d, { page, action }) => {
     await tab(page, "Rack");
     const mod = rackModule(page, "catalog-junk");

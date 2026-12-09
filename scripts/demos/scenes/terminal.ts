@@ -17,7 +17,7 @@ export const cli: TapeScene = {
   tape: "cli.tape",
   shop: true,
   traffic: 1.5,
-  output: { ...TERMINAL, poster: 9 },
+  output: { speed: 1.2, ...TERMINAL, poster: 9 },
   prepare: async (work) => {
     await writeFile(
       join(work, "vulna.toml"),
@@ -57,7 +57,7 @@ export const run: TapeScene = {
     "vulna run: a scenario around a command, its exit code, and an --expect check that fails it",
   tape: "run.tape",
   shop: true,
-  output: { ...TERMINAL, poster: 10 },
+  output: { speed: 2, ...TERMINAL, poster: 10 },
   prepare: async (work) => {
     await copyFile(
       join(import.meta.dir, "../tapes/checkout-check.ts"),
@@ -105,7 +105,7 @@ export const exports: TapeScene = {
     await arm(true);
     await Bun.sleep(8000);
   },
-  output: { ...TERMINAL, poster: 7 },
+  output: { speed: 1.6, ...TERMINAL, poster: 7 },
 };
 
 export const api: TapeScene = {
@@ -114,7 +114,7 @@ export const api: TapeScene = {
   about: "The control API with curl: arm, add a seeded Mutate rule, the same mangled answer twice",
   tape: "api.tape",
   vulna: true,
-  output: { ...TERMINAL, poster: 9 },
+  output: { speed: 2, ...TERMINAL, poster: 9 },
 };
 
 export const playwright: TapeScene = {
@@ -122,5 +122,5 @@ export const playwright: TapeScene = {
   name: "ci-playwright",
   about: "The Playwright helper: the demo shop's bug-hunting tests under vulna run",
   tape: "playwright.tape",
-  output: { ...TERMINAL, poster: 12 },
+  output: { speed: 1.4, ...TERMINAL, poster: 12 },
 };

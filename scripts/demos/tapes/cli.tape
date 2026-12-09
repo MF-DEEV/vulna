@@ -21,6 +21,7 @@ Sleep 3s
 Type "vulna --arm -p 19400 --panel-port 19401"
 Sleep 500ms
 Enter
-Sleep 7s
+Wait+Screen@20s /2 loaded, ARMED/
+Sleep 6s
 Ctrl+C
 Sleep 1.2s

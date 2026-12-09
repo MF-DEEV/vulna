@@ -33,4 +33,5 @@ Enter
 Sleep 1s
 Type `curl -s localhost:19400/api/products/orbit | jq -c '{name, artist, price, stock}'`
 Enter
+Wait+Screen@10s /Ana Ferreira/
 Sleep 3s

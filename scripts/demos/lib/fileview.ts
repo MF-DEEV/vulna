@@ -74,9 +74,12 @@ export async function fileView(
   const timer = setInterval(() => {
     if (busy) return;
     busy = true;
-    void render().finally(() => {
-      busy = false;
-    });
+    // The page can close under a tick when a take ends early.
+    void render()
+      .catch(() => {})
+      .finally(() => {
+        busy = false;
+      });
   }, 250);
   return {
     page,

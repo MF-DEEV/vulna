@@ -1,12 +1,12 @@
 // Records a page with the DevTools screencast (every frame Chromium paints,
 // with its time), then turns the frames into a GIF for the README, an MP4 for
 // the landing page and a poster frame.
-import { mkdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
 import type { Page } from "playwright-core";
 
-import { OUT } from "./stack.ts";
+import { OUT, track } from "./stack.ts";
 
 export const MEDIA = join(import.meta.dir, "../../../docs/media");
 
@@ -27,6 +27,11 @@ export interface Output {
   clip?: Clip;
   /** Seconds into the take for the poster frame. */
   poster?: number;
+  /**
+   * Plays the take faster than it was recorded, so a long one fits in a short
+   * loop. 1 by default.
+   */
+  speed?: number;
   /** gifski's quality, 1 to 100. */
   quality?: number;
   /** gifski's motion and lossy quality, 1 to 100: lower is smaller and noisier. */
@@ -122,6 +127,11 @@ export class Recorder {
     list.push(`file '${(frames.at(-1) as Frame).file}'`);
     const concat = join(this.dir, "list.txt");
     await writeFile(concat, `${list.join("\n")}\n`);
+    // What --reencode needs to make the same files again from these frames.
+    await writeFile(
+      join(this.dir, "take.json"),
+      JSON.stringify({ scale: this.scale, frame: this.frameSize }),
+    );
     return concat;
   }
 
@@ -192,8 +202,19 @@ export async function sideBySide(name: string, panes: Pane[], height: number, ou
   await encodeConcat(joined, name, whole, 1, true);
 }
 
+/** Encodes the frames of a scene's last take again, as its recording did. */
+export async function reencodeTake(name: string, out: Output): Promise<void> {
+  const dir = join(OUT, "frames", name);
+  const take = JSON.parse(await readFile(join(dir, "take.json"), "utf8")) as {
+    scale: number;
+    frame: { width: number; height: number };
+  };
+  await encodeConcat(join(dir, "list.txt"), name, out, take.scale, false, take.frame);
+}
+
 async function run(cmd: string[]): Promise<void> {
   const proc = Bun.spawn(cmd, { stdout: "ignore", stderr: "pipe" });
+  track(proc);
   const err = await new Response(proc.stderr).text();
   if ((await proc.exited) !== 0) throw new Error(`${cmd[0] ?? ""} failed:\n${err.slice(-2000)}`);
 }
@@ -207,6 +228,7 @@ function cropFilter(out: Output, scale: number, frame?: { width: number; height:
     parts.push(`crop=${px(c.width)}:${px(c.height)}:${px(c.x)}:${px(c.y)}`);
   }
   parts.push(`scale=${String(out.width)}:-2:flags=lanczos`);
+  if (out.speed !== undefined && out.speed !== 1) parts.push(`setpts=PTS/${String(out.speed)}`);
   return parts.join(",");
 }
 
@@ -247,7 +269,7 @@ export async function encodeConcat(
     "-movflags",
     "+faststart",
     "-an",
-    join(MEDIA, `${name}.mp4`),
+    join(work, `${name}.mp4`),
   ]);
 
   await run([
@@ -276,7 +298,7 @@ export async function encodeConcat(
     "--width",
     String(out.width),
     "-o",
-    join(MEDIA, `${name}.gif`),
+    join(work, `${name}.gif`),
     ...pngs,
   ]);
 
@@ -290,7 +312,11 @@ export async function encodeConcat(
     pngs[posterIndex] ?? pngs[0] ?? "",
     "-q:v",
     "6",
-    join(MEDIA, `${name}.jpg`),
+    join(work, `${name}.jpg`),
   ]);
+  // All three land together, so a failed encode leaves the last take whole.
+  for (const ext of ["mp4", "gif", "jpg"]) {
+    await rename(join(work, `${name}.${ext}`), join(MEDIA, `${name}.${ext}`));
+  }
   await rm(work, { recursive: true, force: true });
 }

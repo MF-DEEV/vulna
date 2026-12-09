@@ -3,7 +3,7 @@
 // Everything listens on 19400-19419, so a Vulna on the default ports keeps
 // running untouched.
 import { copyFile, mkdir, readFile, rm, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 
 import type { Subprocess } from "bun";
 
@@ -22,13 +22,14 @@ export const PROXY = `http://localhost:${String(PORTS.proxy)}`;
 export const PANEL = `http://localhost:${String(PORTS.panel)}`;
 export const FRONTEND = `http://localhost:${String(PORTS.frontend)}`;
 
-export const VULNA_BIN = process.env["VULNA_BIN"] ?? join(ROOT, "target/release/vulna");
+export const VULNA_BIN = resolve(process.env["VULNA_BIN"] ?? join(ROOT, "target/release/vulna"));
 
 const children = new Set<Subprocess>();
 
-function track(proc: Subprocess, name: string): Subprocess {
+/** Remembers a process this run started, so stopAll() can stop it. */
+export function track(proc: Subprocess, name?: string): Subprocess {
   children.add(proc);
-  console.log(`  started ${name} (pid ${String(proc.pid)})`);
+  if (name !== undefined) console.log(`  started ${name} (pid ${String(proc.pid)})`);
   void proc.exited.then(() => children.delete(proc));
   return proc;
 }
@@ -41,11 +42,20 @@ export async function stopAll(): Promise<void> {
   for (const proc of children) proc.kill("SIGKILL");
 }
 
+/** Throws when something already answers at the address, such as one left over from a run. */
+async function mustBeFree(url: string, what: string): Promise<void> {
+  const answered = await fetch(url, { signal: AbortSignal.timeout(1000) }).then(
+    () => true,
+    () => false,
+  );
+  if (answered) throw new Error(`something already answers at ${url}, where ${what} goes`);
+}
+
 async function waitFor(url: string, what: string, proc: Subprocess): Promise<void> {
   for (let i = 0; i < 150; i++) {
     if (proc.exitCode !== null) throw new Error(`${what} exited with ${String(proc.exitCode)}`);
     try {
-      if ((await fetch(url)).ok) return;
+      if ((await fetch(url, { signal: AbortSignal.timeout(1000) })).ok) return;
     } catch {
       // Not listening yet.
     }
@@ -55,6 +65,7 @@ async function waitFor(url: string, what: string, proc: Subprocess): Promise<voi
 }
 
 export async function startShop(): Promise<void> {
+  await mustBeFree(`http://127.0.0.1:${String(PORTS.shopWeb)}/config.json`, "the shop");
   const shop = track(
     Bun.spawn(["bun", join(ROOT, "examples/shop/server.ts")], {
       env: {
@@ -95,6 +106,7 @@ export async function startVulna(opts: VulnaOptions = {}): Promise<Vulna> {
   await rm(work, { recursive: true, force: true });
   await mkdir(work, { recursive: true });
   const config = join(work, "vulna.toml");
+  await mustBeFree(`${PANEL}/api/status`, "Vulna");
   const source = join(ROOT, "examples/shop/vulna.toml");
   if (opts.config === undefined) await copyFile(source, config);
   else await writeFile(config, opts.config(await readFile(source, "utf8")));
@@ -136,6 +148,7 @@ export async function startVulna(opts: VulnaOptions = {}): Promise<Vulna> {
 /** Calls the control API and throws on an error answer. */
 export async function api<T = unknown>(method: string, path: string, body?: unknown): Promise<T> {
   const res = await fetch(`${PANEL}/api${path}`, {
+    signal: AbortSignal.timeout(15_000),
     method,
     headers: body === undefined ? {} : { "content-type": "application/json" },
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),

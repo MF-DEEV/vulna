@@ -16,7 +16,12 @@ const PHONE = { width: 390, height: 844 };
  */
 async function measure(path: string, names: string[]): Promise<Map<string, Point>> {
   const executablePath = process.env["PLAYWRIGHT_CHROMIUM_PATH"];
-  const browser = await chromium.launch(executablePath === undefined ? {} : { executablePath });
+  const browser = await chromium.launch({
+    ...(executablePath === undefined ? {} : { executablePath }),
+    handleSIGINT: false,
+    handleSIGTERM: false,
+    handleSIGHUP: false,
+  });
   try {
     const page = await browser.newPage({ viewport: PHONE, isMobile: true, hasTouch: true });
     const api = encodeURIComponent(`http://127.0.0.1:${String(PORTS.shopApi)}`);
@@ -64,7 +69,7 @@ export const frame: PanelScene = {
   about: "Device view, Frame: the shop at phone, tablet and laptop size, rotated, and an address",
   traffic: 0,
   viewport: { width: 1440, height: 1000 },
-  output: { width: 1200, fps: 10, poster: 1 },
+  output: { speed: 1.5, width: 1200, fps: 10, poster: 1 },
   run: async (d, { page, action }) => {
     await deviceFrame(page);
     await action();
@@ -94,7 +99,7 @@ export const browser: PanelScene = {
   traffic: 0,
   setup: () => arm(true),
   viewport: { width: 1440, height: 1000 },
-  output: { width: 1200, fps: 10, poster: 4 },
+  output: { speed: 1.8, width: 1200, fps: 10, poster: 4 },
   cleanup: stopDevice,
   run: async (d, { page, action }) => {
     const at = await measure("/", ["Landscape", "Abstract", "Pattern"]);
@@ -133,7 +138,7 @@ export const screenshots: PanelScene = {
     await arm(true);
   },
   viewport: { width: 1440, height: 1000 },
-  output: { width: 1200, fps: 10, poster: 9 },
+  output: { speed: 1.4, width: 1200, fps: 10, poster: 9 },
   cleanup: stopDevice,
   run: async (d, { page, action }) => {
     const at = await measure("/", ["Landscape", "Abstract", "Pattern"]);

@@ -44,6 +44,9 @@ const adb = (...args: string[]) => sh([ADB, ...args], { ANDROID_ADB_SERVER_PORT:
 let emulator: Subprocess | null = null;
 
 async function bootEmulator(): Promise<void> {
+  // Another emulator on these ports would answer for this one.
+  const taken = await adb("devices").catch(() => "");
+  if (taken.includes(SERIAL)) throw new Error(`a device is already connected as ${SERIAL}`);
   emulator = Bun.spawn(
     [
       join(SDK, "emulator/emulator"),
@@ -59,15 +62,15 @@ async function bootEmulator(): Promise<void> {
     { stdout: "ignore", stderr: "ignore" },
   );
   console.log(`  started the emulator (pid ${String(emulator.pid)})`);
-  for (let i = 0; i < 180; i++) {
-    if (emulator.exitCode !== null) throw new Error("the emulator exited");
+  let booted = false;
+  for (let i = 0; i < 180 && !booted; i++) {
+    if (emulator.exitCode !== null) throw new Error(`the emulator for the AVD ${AVD} exited`);
     await adb("connect", SERIAL).catch(() => "");
-    const booted = await adb("-s", SERIAL, "shell", "getprop", "sys.boot_completed").catch(
-      () => "",
-    );
-    if (booted === "1") break;
-    await Bun.sleep(1000);
+    const prop = await adb("-s", SERIAL, "shell", "getprop", "sys.boot_completed").catch(() => "");
+    booted = prop === "1";
+    if (!booted) await Bun.sleep(1000);
   }
+  if (!booted) throw new Error(`the emulator for the AVD ${AVD} didn't boot in 3 minutes`);
   // Keep the screen awake and unlocked for the take.
   await adb("-s", SERIAL, "shell", "svc", "power", "stayon", "true");
   await adb("-s", SERIAL, "shell", "input", "keyevent", "KEYCODE_WAKEUP");
@@ -107,7 +110,7 @@ export const android: PanelScene = {
     await arm(true);
   },
   viewport: { width: 1440, height: 1000 },
-  output: { width: 1200, fps: 10, poster: 6 },
+  output: { speed: 1.5, width: 1200, fps: 10, poster: 6 },
   cleanup: stopEmulator,
   after: stopAdb,
   run: async (d, { page, action }) => {
@@ -134,12 +137,13 @@ export const android: PanelScene = {
   },
 };
 
-let simulator: { udid: string; created: boolean } | null = null;
+let simulator: { udid: string; created: boolean; wasBooted: boolean } | null = null;
 
 async function bootSimulator(): Promise<void> {
   const named = process.env["DEMO_IOS_UDID"];
   if (named !== undefined) {
-    simulator = { udid: named, created: false };
+    const state = await sh(["xcrun", "simctl", "list", "devices", named]);
+    simulator = { udid: named, created: false, wasBooted: state.includes("(Booted)") };
   } else {
     const runtimes = JSON.parse(await sh(["xcrun", "simctl", "list", "-j", "runtimes"])) as {
       runtimes: { identifier: string; isAvailable: boolean; platform?: string }[];
@@ -154,7 +158,7 @@ async function bootSimulator(): Promise<void> {
       "com.apple.CoreSimulator.SimDeviceType.iPhone-17",
       runtime.identifier,
     ]);
-    simulator = { udid, created: true };
+    simulator = { udid, created: true, wasBooted: false };
     console.log(`  created the iOS Simulator ${udid}`);
   }
   await sh(["xcrun", "simctl", "bootstatus", simulator.udid, "-b"]);
@@ -166,7 +170,10 @@ async function bootSimulator(): Promise<void> {
 
 async function removeSimulator(): Promise<void> {
   if (simulator === null) return;
-  await sh(["xcrun", "simctl", "shutdown", simulator.udid]).catch(() => "");
+  // A simulator someone had running stays running.
+  if (!simulator.wasBooted) {
+    await sh(["xcrun", "simctl", "shutdown", simulator.udid]).catch(() => "");
+  }
   if (simulator.created) {
     await sh(["xcrun", "simctl", "delete", simulator.udid]);
     console.log(`  deleted the iOS Simulator ${simulator.udid}`);
@@ -185,7 +192,7 @@ export const ios: PanelScene = {
     await arm(true);
   },
   viewport: { width: 1440, height: 1000 },
-  output: { width: 1200, fps: 10, poster: 6 },
+  output: { speed: 1.25, width: 1200, fps: 10, poster: 6 },
   cleanup: removeSimulator,
   run: async (d, { page, action }) => {
     await tab(page, "Device");

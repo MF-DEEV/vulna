@@ -12,7 +12,7 @@ export const player: PanelScene = {
   name: "scenarios-player",
   about: "Scenarios: play the subway tunnel preset, seek into the tunnel, pause, loop",
   traffic: 9,
-  output: { width: 1200, fps: 10, poster: 6 },
+  output: { speed: 1.4, width: 1200, fps: 10, poster: 6 },
   run: async (d, { page, action }) => {
     await tab(page, "Scenarios");
     await action();
@@ -40,7 +40,7 @@ export const editor: PanelScene = {
   about: "The timeline editor: drag a block, stretch it, edit it in the inspector, add one",
   traffic: 4,
   viewport: { width: 1440, height: 1000 },
-  output: { width: 1200, fps: 10, poster: 3 },
+  output: { speed: 1.7, width: 1200, fps: 10, poster: 3 },
   run: async (d, { page, action }) => {
     await tab(page, "Scenarios");
     await page.locator(".sc-item", { hasText: "Flash sale" }).click();
@@ -77,7 +77,7 @@ export const share: PanelScene = {
   name: "scenarios-share",
   about: "Export a scenario as TOML, import it back, and take new ids when its id is taken",
   traffic: 0,
-  output: { width: 1200, fps: 10, poster: 6 },
+  output: { speed: 1.2, width: 1200, fps: 10, poster: 6 },
   run: async (d, { page, action }) => {
     await tab(page, "Scenarios");
     await page.locator(".sc-item", { hasText: "Train ride" }).click();
@@ -85,11 +85,13 @@ export const share: PanelScene = {
     await action();
     await d.wait(1000);
     const download = page.waitForEvent("download");
+    download.catch(() => {});
     await d.click(page.getByRole("link", { name: "Export TOML" }));
     const file = join(OUT, "train-ride.toml");
     await (await download).saveAs(file);
     // A teammate's version of the same scenario, with 3G where EDGE was.
     const text = await readFile(file, "utf8");
+    if (!text.includes('profile = "edge"')) throw new Error("the export has no EDGE block");
     await writeFile(file, text.replace('profile = "edge"', 'profile = "3g"'));
     await d.wait(800);
     await d.click(page.getByRole("button", { name: "Import a file" }));

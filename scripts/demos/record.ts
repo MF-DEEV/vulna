@@ -7,13 +7,13 @@
 // Needs a release build of Vulna with the panel (VULNA_BIN, or
 // ../../target/release/vulna), Playwright's Chromium, ffmpeg, gifski, and vhs
 // for the terminal scenes. See docs/media/README.md.
-import { mkdir, rm } from "node:fs/promises";
+import { mkdir, rm, symlink } from "node:fs/promises";
 import { join } from "node:path";
 
-import { chromium } from "playwright-core";
+import { type Browser, chromium } from "playwright-core";
 
 import { Director, installCursor } from "./lib/director.ts";
-import { MEDIA, Recorder, encodeConcat, sideBySide } from "./lib/record.ts";
+import { MEDIA, Recorder, encodeConcat, reencodeTake, sideBySide } from "./lib/record.ts";
 import type { PanelScene, Scene, TapeScene } from "./lib/scene.ts";
 import {
   OUT,
@@ -23,6 +23,7 @@ import {
   startShop,
   startVulna,
   stopAll,
+  track,
   traffic,
 } from "./lib/stack.ts";
 import { scenes } from "./scenes/index.ts";
@@ -34,6 +35,12 @@ const reencode = argv.includes("--reencode");
 // gets a process of its own, so one that hangs or crashes can't take the
 // browser or the ports of the next one with it.
 const child = argv.includes("--child");
+const FLAGS = ["--reencode", "--child", "--list"];
+const unknown = argv.filter((a) => a.startsWith("-") && !FLAGS.includes(a));
+if (unknown.length > 0) {
+  console.error(`unknown option ${unknown.join(", ")}; the options are ${FLAGS.join(", ")}`);
+  process.exit(2);
+}
 const args = argv.filter((a) => !a.startsWith("--") || a === "--list");
 if (args.includes("--list")) {
   for (const s of scenes) console.log(`${s.name.padEnd(22)} ${s.about}`);
@@ -49,34 +56,69 @@ if (picked.length === 0) {
   console.error(`no scene called ${args.join(", ")}; --list shows them`);
   process.exit(2);
 }
-if (!(await Bun.file(VULNA_BIN).exists())) {
+if (!reencode && !(await Bun.file(VULNA_BIN).exists())) {
   console.error(
     `no Vulna at ${VULNA_BIN}; build it with the panel first (see docs/media/README.md)`,
   );
   process.exit(2);
 }
 
+/** What the scene being recorded must undo, whichever way the run ends. */
+let undo: (() => Promise<void>)[] = [];
+
+async function undoAll(): Promise<void> {
+  for (const step of undo) {
+    await step().catch((e: unknown) => {
+      console.error("  cleanup failed:", e);
+    });
+  }
+  undo = [];
+}
+
 process.on("SIGINT", () => {
-  void stopAll().then(() => process.exit(130));
+  void undoAll().then(() => process.exit(130));
 });
 
 const SCENE_LIMIT_S = 240;
 
 async function panelScene(scene: PanelScene): Promise<void> {
-  await startShop();
-  const vulna = await startVulna({
-    ...(scene.args === undefined ? {} : { args: scene.args }),
-    ...(scene.env === undefined ? {} : { env: scene.env }),
-    ...(scene.config === undefined ? {} : { config: scene.config }),
-  });
-  const shoppers = (scene.traffic ?? 8) > 0 ? traffic(scene.traffic ?? 8) : null;
-  const executablePath = process.env["PLAYWRIGHT_CHROMIUM_PATH"];
-  const browser = await chromium.launch({
-    ...(executablePath === undefined ? {} : { executablePath }),
-    args: ["--hide-scrollbars", "--force-device-scale-factor=2"],
-  });
+  let browser: Browser | undefined;
+  let shoppers: { stop: () => Promise<void> } | null = null;
+  // Undone in this order: the scene's devices, the browser, the traffic,
+  // the shop and Vulna, then what has to outlive Vulna (an adb server).
+  undo = [
+    async () => {
+      await scene.cleanup?.();
+    },
+    async () => {
+      await browser?.close();
+    },
+    async () => {
+      await shoppers?.stop();
+    },
+    stopAll,
+    async () => {
+      await scene.after?.();
+    },
+  ];
   let recs: Recorder[] = [];
   try {
+    await startShop();
+    const vulna = await startVulna({
+      ...(scene.args === undefined ? {} : { args: scene.args }),
+      ...(scene.env === undefined ? {} : { env: scene.env }),
+      ...(scene.config === undefined ? {} : { config: scene.config }),
+    });
+    shoppers = (scene.traffic ?? 8) > 0 ? traffic(scene.traffic ?? 8) : null;
+    const executablePath = process.env["PLAYWRIGHT_CHROMIUM_PATH"];
+    browser = await chromium.launch({
+      ...(executablePath === undefined ? {} : { executablePath }),
+      args: ["--hide-scrollbars", "--force-device-scale-factor=2"],
+      // Ctrl-C is handled below, so the scene's own cleanup runs before the browser goes.
+      handleSIGINT: false,
+      handleSIGTERM: false,
+      handleSIGHUP: false,
+    });
     await scene.setup?.();
     const context = await browser.newContext({
       viewport: scene.viewport ?? { width: 1440, height: 900 },
@@ -128,15 +170,7 @@ async function panelScene(scene: PanelScene): Promise<void> {
       await sideBySide(scene.name, panes, height, scene.output);
     }
   } finally {
-    await scene.cleanup?.().catch((e: unknown) => {
-      console.error(`  cleanup of ${scene.name} failed:`, e);
-    });
-    await browser.close();
-    await shoppers?.stop();
-    await stopAll();
-    await scene.after?.().catch((e: unknown) => {
-      console.error(`  cleanup of ${scene.name} failed:`, e);
-    });
+    await undoAll();
   }
 }
 
@@ -157,11 +191,30 @@ async function bannerTools(): Promise<Record<string, string>> {
   return tools;
 }
 
+/**
+ * A folder with `vulna` in it, linked to VULNA_BIN, for the tapes to find
+ * first on PATH whatever the binary is called.
+ */
+async function vulnaOnPath(): Promise<string> {
+  const bin = join(OUT, "bin");
+  await rm(bin, { recursive: true, force: true });
+  await mkdir(bin, { recursive: true });
+  await symlink(VULNA_BIN, join(bin, "vulna"));
+  return bin;
+}
+
 async function tapeScene(scene: TapeScene): Promise<void> {
-  if (scene.shop === true || scene.vulna === true) await startShop();
-  if (scene.vulna === true) await startVulna();
-  const shoppers = (scene.traffic ?? 0) > 0 ? traffic(scene.traffic) : null;
+  let shoppers: { stop: () => Promise<void> } | null = null;
+  undo = [
+    async () => {
+      await shoppers?.stop();
+    },
+    stopAll,
+  ];
   try {
+    if (scene.shop === true || scene.vulna === true) await startShop();
+    if (scene.vulna === true) await startVulna();
+    shoppers = (scene.traffic ?? 0) > 0 ? traffic(scene.traffic) : null;
     const dir = join(OUT, "tapes");
     const work = join(OUT, "tape-work", scene.name);
     await rm(work, { recursive: true, force: true });
@@ -169,25 +222,28 @@ async function tapeScene(scene: TapeScene): Promise<void> {
     await mkdir(dir, { recursive: true });
     await scene.prepare?.(work);
     await scene.setup?.();
-    const proc = Bun.spawn(["vhs", join(import.meta.dir, "tapes", scene.tape)], {
-      // Tapes write their video into the folder they run in.
-      cwd: dir,
-      env: {
-        ...process.env,
-        VULNA_BIN,
-        REPO: ROOT,
-        DEMO_WORK: work,
-        ...(await bannerTools()),
-        PATH: `${join(VULNA_BIN, "..")}:${process.env["PATH"] ?? ""}`,
-      },
-      stdout: "inherit",
-      stderr: "inherit",
-    });
+    const bin = await vulnaOnPath();
+    const proc = track(
+      Bun.spawn(["vhs", join(import.meta.dir, "tapes", scene.tape)], {
+        // Tapes write their video into the folder they run in.
+        cwd: dir,
+        env: {
+          ...process.env,
+          VULNA_BIN,
+          REPO: ROOT,
+          DEMO_WORK: work,
+          ...(await bannerTools()),
+          PATH: `${bin}:${process.env["PATH"] ?? ""}`,
+        },
+        stdout: "inherit",
+        stderr: "inherit",
+      }),
+      "vhs",
+    );
     if ((await proc.exited) !== 0) throw new Error(`vhs ${scene.tape} failed`);
     await encodeConcat(join(dir, `${scene.name}.mp4`), scene.name, scene.output, 1, true);
   } finally {
-    await shoppers?.stop();
-    await stopAll();
+    await undoAll();
   }
 }
 
@@ -196,14 +252,24 @@ async function inChild(scene: Scene): Promise<void> {
     stdout: "inherit",
     stderr: "inherit",
   });
-  const killer = setTimeout(
-    () => {
-      proc.kill("SIGINT");
-    },
-    (SCENE_LIMIT_S + 120) * 1000,
-  );
+  // A scene that outlives its limit by far gets Ctrl-C, so it cleans up after
+  // itself, and SIGKILL a minute later if that doesn't end it.
+  const timers = [
+    setTimeout(
+      () => {
+        proc.kill("SIGINT");
+      },
+      (SCENE_LIMIT_S + 120) * 1000,
+    ),
+    setTimeout(
+      () => {
+        proc.kill("SIGKILL");
+      },
+      (SCENE_LIMIT_S + 180) * 1000,
+    ),
+  ];
   const code = await proc.exited;
-  clearTimeout(killer);
+  for (const t of timers) clearTimeout(t);
   if (code !== 0) throw new Error(`exited with ${String(code)}`);
 }
 
@@ -222,16 +288,17 @@ for (const scene of picked) {
   const started = Date.now();
   try {
     if (reencode) {
-      const panel = scene.kind === "panel";
-      const joined = panel && scene.panes !== undefined;
-      const input = !panel
-        ? join(OUT, "tapes", `${scene.name}.mp4`)
-        : joined
-          ? join(OUT, "frames", scene.name, "joined.mp4")
-          : join(OUT, "frames", scene.name, "list.txt");
-      const out = { ...scene.output };
-      if (joined) delete out.clip;
-      await encodeConcat(input, scene.name, out, panel && !joined ? 2 : 1, !panel || joined);
+      if (scene.kind === "tape") {
+        const input = join(OUT, "tapes", `${scene.name}.mp4`);
+        await encodeConcat(input, scene.name, scene.output, 1, true);
+      } else if (scene.panes !== undefined) {
+        const out = { ...scene.output };
+        delete out.clip;
+        const input = join(OUT, "frames", scene.name, "joined.mp4");
+        await encodeConcat(input, scene.name, out, 1, true);
+      } else {
+        await reencodeTake(scene.name, scene.output);
+      }
     } else {
       await (scene.kind === "panel" ? panelScene(scene) : tapeScene(scene));
     }
@@ -246,6 +313,7 @@ for (const scene of picked) {
     failed.push(scene.name);
   }
 }
+await undoAll();
 if (child) process.exit(failed.length > 0 ? 1 : 0);
 if (failed.length > 0) {
   console.error(`failed: ${failed.join(", ")}`);

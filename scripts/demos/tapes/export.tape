@@ -23,4 +23,5 @@ Enter
 Sleep 4s
 Type "clear && curl -s 'localhost:19401/api/report?format=markdown' | head -24"
 Enter
-Sleep 5s
+Wait+Screen@10s /Vulna report/
+Sleep 4s
