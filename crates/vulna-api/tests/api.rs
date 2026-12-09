@@ -1389,6 +1389,109 @@ async fn events_and_har_name_the_scenario_block() {
 }
 
 #[tokio::test]
+async fn reports_the_whole_session_past_the_log() {
+    let api = Api::new("report");
+    let sink = api.state.event_sink();
+    api.call("POST", "/api/rules", Some(latency("slow", 1)))
+        .await;
+    let scenario = json!({
+        "id": "s",
+        "name": "Bad day",
+        "block": [
+            { "track": "network", "start_ms": 0, "duration_ms": 60000, "rules": ["slow"] },
+            { "name": "down", "track": "api", "start_ms": 0, "duration_ms": 60000, "module": "error", "status": 503 },
+        ]
+    });
+    api.call("POST", "/api/scenarios", Some(scenario)).await;
+    api.call(
+        "POST",
+        "/api/playback/start",
+        Some(json!({ "scenario": "s" })),
+    )
+    .await;
+    // The log keeps 100 events; the report counts them all.
+    for i in 0..150 {
+        through_pipeline(&api.engine, &sink, &format!("/api/items/{i}?k=v")).await;
+    }
+    api.call("POST", "/api/playback/stop", None).await;
+
+    let (status, report) = api.call("GET", "/api/report", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(report["report_version"], 1);
+    assert_eq!(report["totals"]["requests"], 150);
+    assert_eq!(report["totals"]["failed"], 150);
+    assert_eq!(
+        report["totals"]["statuses"],
+        json!([{ "status": 503, "count": 150 }])
+    );
+    assert_eq!(report["endpoints"][0]["route"], "/api/items/:id");
+    assert_eq!(report["endpoints"][0]["method"], "POST");
+    assert_eq!(report["plays"][0]["scenario"], "s");
+    assert_eq!(report["plays"][0]["name"], "Bad day");
+    assert!(report["plays"][0]["end_ms"].is_u64());
+    let timeline = report["timeline"].as_array().unwrap();
+    assert_eq!(timeline.len(), 2);
+    assert_eq!(timeline[0]["rules"], json!(["slow"]));
+    assert_eq!(timeline[1]["name"], "down");
+    assert_eq!(timeline[1]["module"], "error");
+    assert!(timeline.iter().all(|s| s["fired"] == 150));
+    let rules = report["rules"].as_array().unwrap();
+    assert_eq!(rules.len(), 2);
+    assert!(
+        rules
+            .iter()
+            .all(|r| r["fired"] == 150 && r["failed"] == 150)
+    );
+    assert_eq!(report["failures"].as_array().unwrap().len(), 50);
+    assert_eq!(report["run"], Value::Null);
+    assert_eq!(report["seed"], 1);
+
+    let res = api
+        .app
+        .clone()
+        .oneshot(
+            Request::get("/api/report?format=markdown")
+                .header("host", "localhost:8090")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        res.headers()["content-type"],
+        "text/markdown; charset=utf-8"
+    );
+    let md = res.into_body().collect().await.unwrap().to_bytes();
+    let md = std::str::from_utf8(&md).unwrap();
+    assert!(md.contains("| 150 | 150 (100.0%) | 150 | 0 | 0 |"), "{md}");
+    assert!(md.contains("down `s/2`"), "{md}");
+
+    let res = api
+        .app
+        .clone()
+        .oneshot(
+            Request::get("/api/report?format=junit")
+                .header("host", "localhost:8090")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        res.headers()["content-type"],
+        "application/xml; charset=utf-8"
+    );
+
+    let (status, _) = api.call("GET", "/api/report?format=pdf", None).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    let mut har = Vec::new();
+    api.state.write_har(&mut har).unwrap();
+    let har: Value = serde_json::from_slice(&har).unwrap();
+    assert_eq!(har["log"]["entries"].as_array().unwrap().len(), 100);
+}
+
+#[tokio::test]
 async fn scenarios_export_and_import_with_their_rules() {
     let from = Api::new("export");
     from.call("POST", "/api/rules", Some(latency("slow", 5)))

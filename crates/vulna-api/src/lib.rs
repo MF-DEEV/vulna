@@ -18,6 +18,7 @@
 //! | GET | `/api/playback` | where the player is |
 //! | POST | `/api/playback/{start,pause,resume,stop,seek,loop}` | drive the player |
 //! | POST | `/api/mutate/preview` | a Mutate rule's settings applied to a sample document |
+//! | GET | `/api/report?format=json` | the session report: JSON, `markdown` or `junit` |
 //! | GET | `/api/device` | the Device view's device, recording and screenshots |
 //! | POST, DELETE | `/api/device/browser` | start Chromium, stop whichever device runs |
 //! | POST, DELETE | `/api/device/android` | mirror an Android device, stop whichever runs |
@@ -39,6 +40,7 @@ mod error;
 mod events;
 mod guard;
 mod har;
+pub mod report;
 mod routes;
 mod store;
 pub mod transfer;
@@ -51,14 +53,18 @@ use axum::{
     Router, middleware,
     routing::{get, post, put},
 };
-use tokio::{net::TcpListener, sync::broadcast};
+use tokio::{
+    net::TcpListener,
+    sync::{broadcast, watch},
+};
 use tokio_util::sync::CancellationToken;
-use vulna_core::{Engine, EventSink, Player, ScenarioConfig};
+use vulna_core::{Engine, EventSink, Playback, Player, ScenarioConfig, scenario::presets};
 use vulna_device::{Device, DeviceUpdate};
 
 pub use device::FRAME_AT_HEADER;
 pub use error::ApiError;
 pub use events::{CAPTURE_BUDGET_BYTES, EventLog, MissingExchange};
+pub use report::SessionReport;
 pub use store::{ConfigStore, PersistError, Saved, persist};
 pub use types::{
     CaptureRequest, FrontendInfo, LoopRequest, MutatePreviewRequest, SeekRequest, ServerMessage,
@@ -85,6 +91,7 @@ pub struct AppState {
     store: Arc<ConfigStore>,
     events: Arc<EventLog>,
     hub: broadcast::Sender<ServerMessage>,
+    playback: watch::Receiver<Playback>,
     info: Arc<ProxyInfo>,
     /// Keeps the broadcast order of ARM, capture and player switches equal to
     /// the order they were flipped in.
@@ -111,9 +118,14 @@ impl AppState {
         shutdown: CancellationToken,
     ) -> Self {
         let (hub, _) = broadcast::channel(HUB_CAPACITY);
+        let events = Arc::new(EventLog::new(event_capacity, hub.clone()));
+        let (playback_tx, playback) = watch::channel(Playback::default());
         let player = Player::new(Arc::clone(&engine), {
             let hub = hub.clone();
+            let recorder = Arc::clone(events.recorder());
             move |playback| {
+                recorder.playback(playback);
+                playback_tx.send_replace(playback.clone());
                 let _ = hub.send(ServerMessage::Playback {
                     playback: playback.clone(),
                 });
@@ -138,11 +150,12 @@ impl AppState {
                 config_path,
                 hub.clone(),
             )),
-            events: Arc::new(EventLog::new(event_capacity, hub.clone())),
+            events,
             engine,
             player,
             device,
             hub,
+            playback,
             info: Arc::new(info),
             switch_lock: Arc::default(),
             exports: Arc::new(tokio::sync::Semaphore::new(1)),
@@ -177,6 +190,68 @@ impl AppState {
     #[must_use]
     pub fn device(&self) -> &Arc<Device> {
         &self.device
+    }
+
+    /// The player's state, updated on every change.
+    #[must_use]
+    pub fn watch_playback(&self) -> watch::Receiver<Playback> {
+        self.playback.clone()
+    }
+
+    /// Plays the user scenario or preset `id`, as `POST /api/playback/start`
+    /// does: it arms a SAFE Vulna.
+    pub async fn start_scenario(
+        &self,
+        id: &str,
+        looping: Option<bool>,
+    ) -> Result<Playback, ApiError> {
+        let _guard = self.switch_lock.lock().await;
+        let playback = self.store.start(id, None, looping).await?;
+        routes::arm_if_safe(self);
+        Ok(playback)
+    }
+
+    /// Stops the scenario, as `POST /api/playback/stop` does.
+    pub async fn stop_scenario(&self) -> Playback {
+        let _guard = self.switch_lock.lock().await;
+        self.player.stop()
+    }
+
+    /// The session report as of now, without a [`report::RunSummary`].
+    #[must_use]
+    pub fn report(&self) -> SessionReport {
+        let scenarios = self.store.scenarios();
+        self.events
+            .recorder()
+            .report(self.run_id, self.engine.seed(), |id| {
+                presets::get(id)
+                    .cloned()
+                    .or_else(|| scenarios.iter().find(|s| s.id == id).cloned())
+            })
+    }
+
+    /// Writes the requests in the log as a HAR file, as `GET /api/har` serves
+    /// it. Blocks while it decodes captured bodies.
+    pub fn write_har(&self, out: &mut impl io::Write) -> io::Result<()> {
+        let (requests, connections) = self.events.requests(false);
+        let recorded = requests.into_iter().map(|(event, exchange)| har::Recorded {
+            event,
+            exchange: exchange.and_then(|x| x.upgrade()).map(|x| x.snapshot()),
+        });
+        let mut failed = None;
+        har::write(
+            recorded,
+            &self.info.proxy_url,
+            connections,
+            |piece| match out.write_all(&piece) {
+                Ok(()) => true,
+                Err(err) => {
+                    failed = Some(err);
+                    false
+                }
+            },
+        )?;
+        failed.map_or(Ok(()), Err)
     }
 }
 
@@ -254,6 +329,7 @@ pub fn router(state: AppState) -> Router {
         .route("/events/{seq}/body", get(routes::event_body))
         .route("/har", get(routes::har))
         .route("/mutate/preview", post(routes::mutate_preview))
+        .route("/report", get(routes::report))
         .route("/device", get(device::status))
         .route("/device/browser", post(device::start).delete(device::stop))
         .route(

@@ -361,8 +361,7 @@ pub(crate) async fn resume(State(state): State<AppState>) -> Result<Json<Playbac
 }
 
 pub(crate) async fn stop(State(state): State<AppState>) -> Json<Playback> {
-    let _guard = state.switch_lock.lock().await;
-    Json(state.player.stop())
+    Json(state.stop_scenario().await)
 }
 
 pub(crate) async fn seek(
@@ -390,10 +389,48 @@ pub(crate) async fn set_loop(
 }
 
 /// Arms Vulna if it is SAFE. The caller holds the switch lock.
-fn arm_if_safe(state: &AppState) {
+pub(crate) fn arm_if_safe(state: &AppState) {
     if !state.engine.is_armed() {
         state.engine.set_armed(true);
         let _ = state.hub.send(ServerMessage::Armed { armed: true });
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum ReportFormat {
+    #[default]
+    Json,
+    #[serde(alias = "md")]
+    Markdown,
+    #[serde(alias = "xml")]
+    Junit,
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct ReportQuery {
+    #[serde(default)]
+    format: ReportFormat,
+}
+
+/// The session report so far.
+pub(crate) async fn report(
+    State(state): State<AppState>,
+    ApiQuery(query): ApiQuery<ReportQuery>,
+) -> axum::response::Response {
+    let report = state.report();
+    match query.format {
+        ReportFormat::Json => Json(report).into_response(),
+        ReportFormat::Markdown => (
+            [(header::CONTENT_TYPE, "text/markdown; charset=utf-8")],
+            crate::report::markdown(&report),
+        )
+            .into_response(),
+        ReportFormat::Junit => (
+            [(header::CONTENT_TYPE, "application/xml; charset=utf-8")],
+            crate::report::junit(&report),
+        )
+            .into_response(),
     }
 }
 

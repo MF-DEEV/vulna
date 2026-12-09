@@ -17,7 +17,8 @@ clap.workspace = true
 jiff.workspace = true
 rust-embed.workspace = true
 axum.workspace = true
-tokio.workspace = true
+serde_json.workspace = true
+tokio = { workspace = true, features = ["process"] }
 tokio-util.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
@@ -25,6 +26,9 @@ vulna-api.workspace = true
 vulna-core.workspace = true
 vulna-device.workspace = true
 vulna-proxy.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+rustix.workspace = true
 
 [dev-dependencies]
 tower.workspace = true

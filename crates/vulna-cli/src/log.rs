@@ -33,7 +33,9 @@ pub(crate) struct Banner<'a> {
     pub(crate) save: Option<&'a Path>,
 }
 
-pub(crate) fn banner(b: &Banner<'_>) {
+/// Prints the banner to stdout, or to stderr where stdout belongs to
+/// someone else.
+pub(crate) fn banner(b: &Banner<'_>, to_stderr: bool) {
     let mut out = String::new();
     let _ = writeln!(out, "vulna {}", env!("CARGO_PKG_VERSION"));
     let _ = writeln!(out, "  proxy     http://{}", display_addr(b.proxy));
@@ -118,7 +120,11 @@ pub(crate) fn banner(b: &Banner<'_>) {
     if b.scenarios > 0 {
         let _ = writeln!(out, "  scenarios {} loaded", b.scenarios);
     }
-    print!("{out}");
+    if to_stderr {
+        eprint!("{out}");
+    } else {
+        print!("{out}");
+    }
 }
 
 /// Shows `localhost` for loopback binds, since that is what users type.
@@ -140,8 +146,8 @@ enum Line {
 }
 
 /// Prints one line per request from a background task, so request handling never
-/// waits on stdout. A response body that does not arrive in full gets a second
-/// line when it breaks off.
+/// waits on the terminal. A response body that does not arrive in full gets a
+/// second line when it breaks off.
 #[derive(Debug)]
 pub(crate) struct TerminalLog {
     tx: mpsc::Sender<Line>,
@@ -149,9 +155,10 @@ pub(crate) struct TerminalLog {
 }
 
 impl TerminalLog {
-    pub(crate) fn spawn() -> Self {
+    /// Prints to stdout, or to stderr where stdout belongs to someone else.
+    pub(crate) fn spawn(to_stderr: bool) -> Self {
         let (tx, mut rx) = mpsc::channel::<Line>(BACKLOG);
-        let style = Style::detect();
+        let style = Style::detect(to_stderr);
         let tz = TimeZone::system();
         tokio::spawn(async move {
             let mut line = String::new();
@@ -161,8 +168,12 @@ impl TerminalLog {
                     Line::Request(event) => format_event(&mut line, &event, &tz, style),
                     Line::Body(event) => format_body(&mut line, &event, &tz, style),
                 }
-                let mut stdout = std::io::stdout().lock();
-                if writeln!(stdout, "{line}").is_err() {
+                let written = if to_stderr {
+                    writeln!(std::io::stderr().lock(), "{line}")
+                } else {
+                    writeln!(std::io::stdout().lock(), "{line}")
+                };
+                if written.is_err() {
                     break;
                 }
             }
@@ -176,7 +187,7 @@ impl TerminalLog {
 
 impl TerminalLog {
     fn send(&self, line: Line) {
-        // A closed channel means stdout went away (e.g. piped into `head`); there
+        // A closed channel means the output went away (e.g. piped into `head`); there
         // is nobody left to warn.
         if let Err(mpsc::error::TrySendError::Full(_)) = self.tx.try_send(line) {
             let dropped = self.dropped.fetch_add(1, Ordering::Relaxed) + 1;
@@ -210,9 +221,14 @@ pub(crate) enum Style {
 }
 
 impl Style {
-    fn detect() -> Self {
+    fn detect(stderr: bool) -> Self {
         let no_color = std::env::var_os("NO_COLOR").is_some_and(|v| !v.is_empty());
-        if !no_color && std::io::stdout().is_terminal() {
+        let terminal = if stderr {
+            std::io::stderr().is_terminal()
+        } else {
+            std::io::stdout().is_terminal()
+        };
+        if !no_color && terminal {
             Self::Ansi
         } else {
             Self::Plain

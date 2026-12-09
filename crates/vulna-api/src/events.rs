@@ -6,7 +6,7 @@ use std::{
 use tokio::sync::broadcast;
 use vulna_core::{BodyState, EventSink, Exchange, RequestEvent};
 
-use crate::types::ServerMessage;
+use crate::{report::Recorder, types::ServerMessage};
 
 /// Captured bytes kept across all requests before the oldest captures are let go.
 pub const CAPTURE_BUDGET_BYTES: usize = 64 * 1024 * 1024;
@@ -54,6 +54,8 @@ pub struct EventLog {
     budget: usize,
     inner: Mutex<Inner>,
     hub: broadcast::Sender<ServerMessage>,
+    /// Tallies every event for the session report, past what the log keeps.
+    recorder: Arc<Recorder>,
 }
 
 impl EventLog {
@@ -78,7 +80,14 @@ impl EventLog {
                 ..Inner::default()
             }),
             hub,
+            recorder: Arc::new(Recorder::new()),
         }
+    }
+
+    /// The tally behind the session report.
+    #[must_use]
+    pub fn recorder(&self) -> &Arc<Recorder> {
+        &self.recorder
     }
 
     fn lock(&self) -> MutexGuard<'_, Inner> {
@@ -169,6 +178,7 @@ impl EventLog {
         if over_budget {
             self.evict(&mut inner);
         }
+        self.recorder.record(&event);
         // Sent under the lock so subscribers see events in `seq` order; `send`
         // never blocks. No receivers just means no panel is open.
         let _ = self.hub.send(ServerMessage::Event { event });
@@ -233,6 +243,7 @@ impl EventSink for EventLog {
     }
 
     fn finish(&self, event: RequestEvent) {
+        self.recorder.finish(&event);
         let Some(body) = event.body.clone() else {
             return;
         };
