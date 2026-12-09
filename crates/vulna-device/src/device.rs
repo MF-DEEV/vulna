@@ -205,6 +205,11 @@ pub struct Device {
     launching: Mutex<Option<CancellationToken>>,
     /// Launches not finished yet, cancelled ones included.
     launches: AtomicU64,
+    /// Stops under way. A start waits until none is, so a stop never waits
+    /// on a launch it didn't cancel.
+    stopping: AtomicU64,
+    /// Set as Vulna shuts down: nothing starts any more.
+    closed: AtomicBool,
     /// One viewport change at a time: each is several calls.
     resizing: tokio::sync::Mutex<()>,
     state: Mutex<State>,
@@ -243,6 +248,8 @@ impl Device {
             running: tokio::sync::Mutex::new(None),
             launching: Mutex::new(None),
             launches: AtomicU64::new(0),
+            stopping: AtomicU64::new(0),
+            closed: AtomicBool::new(false),
             resizing: tokio::sync::Mutex::new(()),
             state: Mutex::default(),
             recording: Mutex::default(),
@@ -497,6 +504,9 @@ impl Device {
         {
             let running = self.running.lock().await;
             let mut launching = lock(&self.launching);
+            if self.closed.load(Ordering::Acquire) || self.stopping.load(Ordering::Acquire) > 0 {
+                return Err(DeviceError::Stopped);
+            }
             if running.is_some() || launching.is_some() {
                 return Err(DeviceError::Running);
             }
@@ -524,13 +534,14 @@ impl Device {
         url: Option<String>,
         cancel: CancellationToken,
     ) -> Result<DeviceStatus, DeviceError> {
+        // Counted from `begin` until this returns, a panic included, so a
+        // stop waits for a cancelled launch to let go of what it set up.
+        let _counted = Counted(&self.launches);
         let launched = tokio::select! {
             launched = launch => Some(launched),
             // Dropping the launch kills the browser or the mirror.
             () = cancel.cancelled() => None,
         };
-        // The launch is over, and what it set up is gone or being removed.
-        self.launches.fetch_sub(1, Ordering::AcqRel);
         let mut running = self.running.lock().await;
         lock(&self.launching).take();
         match launched {
@@ -868,9 +879,22 @@ impl Device {
         }
     }
 
+    /// Stops the device for good, as Vulna shuts down: a start that is
+    /// still on its way is refused rather than left running.
+    pub async fn close(&self) -> DeviceStatus {
+        self.closed.store(true, Ordering::Release);
+        self.stop().await
+    }
+
     /// Closes the browser, or cancels its launch. The recording and
     /// screenshots stay.
     pub async fn stop(&self) -> DeviceStatus {
+        // Taken under the lock `begin` holds, so no start gets past it now.
+        let _stopping = {
+            let _launching = lock(&self.launching);
+            self.stopping.fetch_add(1, Ordering::AcqRel);
+            Counted(&self.stopping)
+        };
         if let Some(launch) = lock(&self.launching).take() {
             launch.cancel();
         }
@@ -886,7 +910,7 @@ impl Device {
         while self.launches.load(Ordering::Acquire) > 0 && tokio::time::Instant::now() < deadline {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
-        android::settle(Duration::from_secs(3)).await;
+        android::settle(deadline.saturating_duration_since(tokio::time::Instant::now())).await;
         self.set_state(|s| {
             s.browser = BrowserState::Stopped;
             s.error = None;
@@ -1102,6 +1126,15 @@ fn only_device(devices: &[AndroidDevice]) -> Result<String, DeviceError> {
 
 /// The control messages for a command on an Android screen of `screen`'s
 /// size: pointer input is a finger, keys are key codes or typed text.
+/// Takes one off a count when dropped.
+struct Counted<'a>(&'a AtomicU64);
+
+impl Drop for Counted<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
 fn android_input(
     command: &DeviceCommand,
     screen: Option<Viewport>,
@@ -1181,6 +1214,14 @@ fn android_input(
                     }
                     Some(code) if !down && lock(keys_down).remove(&code) => {
                         vec![android::key(false, code, meta).to_vec()]
+                    }
+                    // Browsers on a Mac send no key-up for a key let go while
+                    // ⌘ is held, so letting go of the modifier releases them.
+                    None if !down && matches!(key.as_str(), "Control" | "Meta" | "Alt") => {
+                        lock(keys_down)
+                            .drain()
+                            .map(|code| android::key(false, code, meta).to_vec())
+                            .collect()
                     }
                     _ => Vec::new(),
                 },
@@ -1585,6 +1626,47 @@ mod tests {
         assert_eq!(
             sent(key(KeyAction::Down, "Enter", Some("\r")))[0][..6],
             [0, 0, 0, 0, 0, 66]
+        );
+        // Ctrl+A is a key press with Ctrl's meta state.
+        let held = |action, key: &str, modifiers| DeviceCommand::Key {
+            action,
+            key: key.into(),
+            code: String::new(),
+            text: None,
+            key_code: None,
+            modifiers,
+        };
+        let ctrl_a = sent(held(KeyAction::Down, "a", Some(2)));
+        assert_eq!(ctrl_a[0][..6], [0, 0, 0, 0, 0, 29]);
+        assert_eq!(ctrl_a[0][10..14], 0x1000u32.to_be_bytes());
+        // Ctrl let go first releases A, and A's own key-up then sends nothing.
+        assert_eq!(
+            sent(held(KeyAction::Up, "Control", None))[0][..6],
+            [0, 1, 0, 0, 0, 29]
+        );
+        assert_eq!(sent(held(KeyAction::Up, "a", None)), Vec::<Vec<u8>>::new());
+        // A in the usual order comes up once.
+        sent(held(KeyAction::Down, "a", Some(2)));
+        assert_eq!(
+            sent(held(KeyAction::Up, "a", Some(2)))[0][..6],
+            [0, 1, 0, 0, 0, 29]
+        );
+        assert_eq!(
+            sent(held(KeyAction::Up, "Control", None)),
+            Vec::<Vec<u8>>::new()
+        );
+        // ⌘ is Ctrl. A Mac sends no key-up for A while ⌘ is held, and
+        // letting go of ⌘ releases it.
+        let cmd_a = sent(held(KeyAction::Down, "a", Some(4)));
+        assert_eq!(cmd_a[0][10..14], 0x1000u32.to_be_bytes());
+        assert_eq!(
+            sent(held(KeyAction::Up, "Meta", None))[0][..6],
+            [0, 1, 0, 0, 0, 29]
+        );
+        // A letter with no modifier, and no text, is not a shortcut.
+        assert_eq!(
+            sent(held(KeyAction::Down, "a", None)),
+            Vec::<Vec<u8>>::new()
         );
         assert_eq!(sent(DeviceCommand::Back).len(), 2);
         assert!(matches!(

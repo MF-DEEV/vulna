@@ -135,7 +135,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
     shutdown.cancel();
     signal.abort();
     // The browser goes before Vulna does, with its temporary profile.
-    if tokio::time::timeout(PANEL_DRAIN, device.stop())
+    if tokio::time::timeout(PANEL_DRAIN, device.close())
         .await
         .is_err()
     {
