@@ -237,6 +237,16 @@ Open `http://localhost:8090` while Vulna runs. The Monitor view shows:
 
 The Rack view edits the rules live: every rule is a module with a fader, knobs, a status picker, a method and path, an on/off switch and a remove button. A Mutate module has a switch per mutation, a knob for the share of values it changes, a seed field, and "Preview on a sample", which runs the module's settings on a JSON document you can edit and shows it before and after; a seed you like can be kept on the module from there. A Drop module picks how the connection breaks, with a "cut after" field for `mid_body`, and a Timeout module has a fader for the limit and a status picker. A Bandwidth module picks a profile and shows its rates, with fields for the rates and round trip when it is `custom`. "Add module" adds a Latency, Error, Drop, Timeout, Bandwidth, Offline or Mutate module. Changes apply to the running proxy right away and are saved to the config file (unless you pass `--no-save`). If a change is refused (an invalid path, a file edited by hand, or removing a rule a scenario uses), the reason shows next to the control and the module goes back to what Vulna actually runs. The ARM switch in the top bar turns rule application on and off, and ⌘K (Ctrl K) opens a command palette for the common actions.
 
+The Scenarios view lists your scenarios and the presets. It shows the selected one as a timeline with a row per track, a ruler and a playhead, and it has Play, Pause, Stop and a Loop switch. Play starts from the marker on the ruler; click or drag the ruler to move it, or to move the playhead while the scenario plays. Drag a block to move it, along its track or onto another, and drag its edges to change when it starts and ends. Blocks snap to a tenth of a second and stop at their neighbours. With the keyboard:
+
+- Tab to a block. The arrows move it by a second (by a tenth with Alt).
+- Shift with the arrows makes it longer or shorter.
+- Up and down move it to another track.
+- Delete or Backspace, pressed twice, removes it.
+- The ruler takes arrows, Page Up/Down, Home and End.
+
+The + next to a track adds a block at the playhead, and so does double-clicking an empty part of a track. Pick a block to edit it below the timeline: its name, start, length and track, and what it turns on. That is either a module, with the same controls as in the Rack, or Rack rules picked by id. Edits save as you make them, like the Rack's, and a refused edit shows its reason next to the field and marks the block `not saved`. Presets are read-only; "Save a copy to edit" makes one of your own. "Scenario settings" holds the name, the id (renaming keeps it playing), a description, an optional length and a seed. The Loop switch saves `loop` on your own scenarios, and on a preset it applies to this run only. Blocks under the playhead are hatched and say `on`.
+
 Broken requests always carry a text tag, so nothing depends on colour. A body that broke off is tagged `body cut off` in the log even when no module fired. ⌘K also turns body capture on and off, switches a Bandwidth module to another profile and exports the log as HAR. The panel works from about 400 px wide and with the keyboard alone: arrow keys move through the log, and knobs and faders take arrows, Page Up/Down, Home and End as well as dragging and the scroll wheel.
 
 The panel is built into the binary. Build it before the release binary, or the binary serves only the API:
@@ -286,6 +296,12 @@ curl -X POST localhost:8090/api/playback/start -H 'content-type: application/jso
 A rule or scenario change is checked first, then written to `vulna.toml`, and only then applied to the running proxy. If any step fails, nothing changes. Saving touches only the `[[rule]]` and `[[scenario]]` tables, and writes the scenarios after the rules. Comments and other sections stay as they are, and so do rules and scenarios you didn't change, comments included. A rule or scenario you edit is rewritten but keeps the comment above it. If the rules or scenarios in the file were changed by hand while Vulna was running, the edit is refused with a 409 rather than overwriting them; restart Vulna to load the file. Without a config file, the first edit creates `./vulna.toml`. Pass `--no-save` to keep edits in memory. The ARM switch is never saved.
 
 Rule ids may use letters, digits, `-`, `_`, `.` and `:`, up to 64 characters.
+
+Errors come back as `{"error": "..."}`. When a refused change is about one key, the body also names it in `field`, as `vulna.toml` spells it (`duration_ms`, `status`). For a scenario block it gives the block's index, counted from 0, in `block`:
+
+```json
+{"error": "scenario `ride`, block 2: status must be within 400..=599, got 302", "field": "status", "block": 1}
+```
 
 The API has no authentication. It only answers requests whose `Host` is `localhost` or an IP address, and it rejects requests with a non-local `Origin`, so a web page open in your browser can't drive it. It listens on `127.0.0.1` unless you pass `--panel-host` or set `[panel] listen`. `--host` only moves the proxy.
 

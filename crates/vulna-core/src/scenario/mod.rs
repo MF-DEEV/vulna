@@ -320,12 +320,18 @@ pub enum ScenarioError {
     DuplicateId(String),
     /// Something about the scenario as a whole, such as `length_ms`.
     #[error("scenario `{scenario}`: {reason}")]
-    Invalid { scenario: String, reason: String },
+    Invalid {
+        scenario: String,
+        field: &'static str,
+        reason: String,
+    },
     /// Blocks are numbered from 1.
     #[error("scenario `{scenario}`, block {block}: {reason}")]
     Block {
         scenario: String,
         block: usize,
+        /// The key at fault, when it is one key.
+        field: Option<&'static str>,
         reason: String,
     },
     #[error("scenario `{scenario}`, block {block}: there is no rule `{rule}`")]
@@ -341,6 +347,33 @@ pub enum ScenarioError {
         first: usize,
         second: usize,
     },
+}
+
+impl ScenarioError {
+    /// The key at fault, as written in `vulna.toml`, when it is one key.
+    #[must_use]
+    pub fn field(&self) -> Option<&'static str> {
+        match self {
+            Self::EmptyId | Self::InvalidId(_) | Self::ReservedId(_) | Self::DuplicateId(_) => {
+                Some("id")
+            }
+            Self::Invalid { field, .. } => Some(field),
+            Self::Block { field, .. } => *field,
+            Self::MissingRule { .. } => Some("rules"),
+            Self::Overlap { .. } => Some("start_ms"),
+        }
+    }
+
+    /// The position of the block at fault in the `block` list, from 0. For
+    /// an overlap, the later of the two blocks.
+    #[must_use]
+    pub fn block(&self) -> Option<usize> {
+        match self {
+            Self::Block { block, .. } | Self::MissingRule { block, .. } => Some(block - 1),
+            Self::Overlap { second, .. } => Some(second - 1),
+            _ => None,
+        }
+    }
 }
 
 impl ScenarioConfig {
@@ -409,24 +442,27 @@ impl ScenarioConfig {
             Err(RuleError::EmptyId) => return Err(ScenarioError::EmptyId),
             Err(_) => return Err(ScenarioError::InvalidId(id.clone())),
         }
-        let invalid = |reason: String| ScenarioError::Invalid {
+        let invalid = |field: &'static str, reason: String| ScenarioError::Invalid {
             scenario: id.clone(),
+            field,
             reason,
         };
         if let Some(name) = &self.name {
-            check_name(name).map_err(invalid)?;
+            check_name(name).map_err(|reason| invalid("name", reason))?;
         }
         if let Some(description) = &self.description
             && description.chars().count() > MAX_DESCRIPTION_CHARS
         {
-            return Err(invalid(format!(
-                "`description` must be at most {MAX_DESCRIPTION_CHARS} characters"
-            )));
+            return Err(invalid(
+                "description",
+                format!("`description` must be at most {MAX_DESCRIPTION_CHARS} characters"),
+            ));
         }
         if let Some(seed) = self.seed.filter(|s| *s > MAX_SEED) {
-            return Err(invalid(format!(
-                "`seed` must be at most {MAX_SEED}, got {seed}"
-            )));
+            return Err(invalid(
+                "seed",
+                format!("`seed` must be at most {MAX_SEED}, got {seed}"),
+            ));
         }
 
         for (i, block) in self.blocks.iter().enumerate() {
@@ -455,14 +491,16 @@ impl ScenarioConfig {
         if let Some(length) = self.length_ms {
             let end = self.end_ms();
             if length == 0 || length > MAX_SCENARIO_MS {
-                return Err(invalid(format!(
-                    "`length_ms` must be within 1..={MAX_SCENARIO_MS}, got {length}"
-                )));
+                return Err(invalid(
+                    "length_ms",
+                    format!("`length_ms` must be within 1..={MAX_SCENARIO_MS}, got {length}"),
+                ));
             }
             if length < end {
-                return Err(invalid(format!(
-                    "`length_ms` is {length}, but the last block ends at {end}"
-                )));
+                return Err(invalid(
+                    "length_ms",
+                    format!("`length_ms` is {length}, but the last block ends at {end}"),
+                ));
             }
         }
         Ok(())
@@ -474,40 +512,53 @@ impl ScenarioConfig {
         block: &BlockConfig,
         rules: &RuleSet,
     ) -> Result<(), ScenarioError> {
-        let fail = |reason: String| ScenarioError::Block {
+        let fail = |field: Option<&'static str>, reason: String| ScenarioError::Block {
             scenario: self.id.clone(),
             block: index + 1,
+            field,
             reason,
         };
         if let Some(name) = &block.name {
-            check_name(name).map_err(fail)?;
+            check_name(name).map_err(|reason| fail(Some("name"), reason))?;
         }
         if block.start_ms > MAX_SCENARIO_MS {
-            return Err(fail(format!(
-                "`start_ms` must be at most {MAX_SCENARIO_MS}, got {}",
-                block.start_ms
-            )));
+            return Err(fail(
+                Some("start_ms"),
+                format!(
+                    "`start_ms` must be at most {MAX_SCENARIO_MS}, got {}",
+                    block.start_ms
+                ),
+            ));
         }
         if block.duration_ms == 0 || block.duration_ms > MAX_SCENARIO_MS {
-            return Err(fail(format!(
-                "`duration_ms` must be within 1..={MAX_SCENARIO_MS}, got {}",
-                block.duration_ms
-            )));
+            return Err(fail(
+                Some("duration_ms"),
+                format!(
+                    "`duration_ms` must be within 1..={MAX_SCENARIO_MS}, got {}",
+                    block.duration_ms
+                ),
+            ));
         }
         if block.end_ms() > MAX_SCENARIO_MS {
-            return Err(fail(format!(
-                "the block ends at {}, past the {MAX_SCENARIO_MS} ms limit",
-                block.end_ms()
-            )));
+            return Err(fail(
+                Some("duration_ms"),
+                format!(
+                    "the block ends at {}, past the {MAX_SCENARIO_MS} ms limit",
+                    block.end_ms()
+                ),
+            ));
         }
         match &block.action {
             BlockAction::Rules { rules: ids } => {
                 if ids.is_empty() {
-                    return Err(fail("`rules` must list at least one rule".to_owned()));
+                    return Err(fail(
+                        Some("rules"),
+                        "`rules` must list at least one rule".to_owned(),
+                    ));
                 }
                 for (j, rule) in ids.iter().enumerate() {
                     if ids[..j].contains(rule) {
-                        return Err(fail(format!("`rules` lists `{rule}` twice")));
+                        return Err(fail(Some("rules"), format!("`rules` lists `{rule}` twice")));
                     }
                     if !rules.rules().iter().any(|r| &**r.id() == rule) {
                         return Err(ScenarioError::MissingRule {
@@ -521,7 +572,7 @@ impl ScenarioConfig {
             BlockAction::Inline(disturbance) => {
                 let id = block_rule_id(&self.id, index);
                 Rule::compile_unchecked(&disturbance.to_rule(id.clone()))
-                    .map_err(|e| fail(strip_rule_prefix(&e.to_string(), &id)))?;
+                    .map_err(|e| fail(e.field(), strip_rule_prefix(&e.to_string(), &id)))?;
             }
         }
         Ok(())

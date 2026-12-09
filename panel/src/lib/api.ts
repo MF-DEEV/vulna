@@ -2,10 +2,23 @@ import type { ApiErrorBody } from "../bindings/ApiErrorBody";
 import type { CapturedExchange } from "../bindings/CapturedExchange";
 import type { MutatePreviewRequest } from "../bindings/MutatePreviewRequest";
 import type { MutationPreview } from "../bindings/MutationPreview";
+import type { Playback } from "../bindings/Playback";
+import type { ScenarioConfig } from "../bindings/ScenarioConfig";
+import type { StartRequest } from "../bindings/StartRequest";
 import type { RuleConfig } from "../bindings/RuleConfig";
 import type { Status } from "../bindings/Status";
 
-export type Result<T> = { ok: true; value: T } | { ok: false; status: number; message: string };
+export type Result<T> =
+  | { ok: true; value: T }
+  | {
+      ok: false;
+      status: number;
+      message: string;
+      /** The key at fault (`duration_ms`, `status`), when Vulna names one. */
+      field?: string;
+      /** The scenario block at fault, by position from 0. */
+      block?: number;
+    };
 
 /** Never throws: every failure comes back as a `Result` the UI can show. */
 async function call<T>(method: string, path: string, body?: unknown): Promise<Result<T>> {
@@ -24,7 +37,7 @@ async function call<T>(method: string, path: string, body?: unknown): Promise<Re
       // Not JSON, for example an HTML error page from something in between.
     }
     if (res.ok) return { ok: true, value: parsed as T };
-    return { ok: false, status: res.status, message: errorMessage(res, parsed) };
+    return { ok: false, status: res.status, message: errorMessage(res, parsed), ...where(parsed) };
   } catch {
     return { ok: false, status: 0, message: "Vulna is not reachable." };
   }
@@ -40,6 +53,16 @@ export function errorMessage(res: { status: number; statusText: string }, parsed
   return `Vulna answered ${line}.`;
 }
 
+/** The `field` and `block` of Vulna's error, when it has them. */
+function where(parsed: unknown): { field?: string; block?: number } {
+  if (!parsed || typeof parsed !== "object") return {};
+  const { field, block } = parsed as Partial<ApiErrorBody>;
+  return {
+    ...(typeof field === "string" ? { field } : {}),
+    ...(typeof block === "number" ? { block } : {}),
+  };
+}
+
 /** axum prefixes JSON errors with a generic sentence; keep the useful part. */
 function tidy(message: string): string {
   return message
@@ -48,6 +71,7 @@ function tidy(message: string): string {
 }
 
 const ruleUrl = (id: string) => `/api/rules/${encodeURIComponent(id)}`;
+const scenarioUrl = (id: string) => `/api/scenarios/${encodeURIComponent(id)}`;
 
 export const api = {
   arm: (armed: boolean) => call<Status>("PUT", "/api/arm", { armed }),
@@ -60,6 +84,19 @@ export const api = {
   createRule: (rule: RuleConfig) => call<RuleConfig>("POST", "/api/rules", rule),
   updateRule: (id: string, rule: RuleConfig) => call<RuleConfig>("PUT", ruleUrl(id), rule),
   deleteRule: (id: string) => call<undefined>("DELETE", ruleUrl(id)),
+  presets: () => call<ScenarioConfig[]>("GET", "/api/presets"),
+  createScenario: (scenario: ScenarioConfig) =>
+    call<ScenarioConfig>("POST", "/api/scenarios", scenario),
+  /** `scenario` may carry a new id, which renames it. */
+  updateScenario: (id: string, scenario: ScenarioConfig) =>
+    call<ScenarioConfig>("PUT", scenarioUrl(id), scenario),
+  deleteScenario: (id: string) => call<undefined>("DELETE", scenarioUrl(id)),
+  start: (request: StartRequest) => call<Playback>("POST", "/api/playback/start", request),
+  pause: () => call<Playback>("POST", "/api/playback/pause"),
+  resume: () => call<Playback>("POST", "/api/playback/resume"),
+  stop: () => call<Playback>("POST", "/api/playback/stop"),
+  seek: (atMs: number) => call<Playback>("POST", "/api/playback/seek", { at_ms: atMs }),
+  setLoop: (loop: boolean) => call<Playback>("POST", "/api/playback/loop", { loop }),
 };
 
 /** Where the request log downloads as a HAR file; `broken` keeps only broken requests. */

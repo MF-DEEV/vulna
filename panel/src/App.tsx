@@ -1,9 +1,11 @@
 import { createEffect, createMemo, createSignal, on, onCleanup, onMount } from "solid-js";
 import type { RequestEvent } from "./bindings/RequestEvent";
+import type { ScenarioConfig } from "./bindings/ScenarioConfig";
 import { CommandPalette, type Command } from "./components/CommandPalette";
 import { Drawer } from "./components/Drawer";
 import { Log, type SelectedBy } from "./components/Log";
 import { RackView } from "./components/RackView";
+import { ScenariosView } from "./components/ScenariosView";
 import { Readouts } from "./components/Readouts";
 import { Scope } from "./components/Scope";
 import { TopBar, type View } from "./components/TopBar";
@@ -12,19 +14,24 @@ import { indexOfSeq } from "./lib/buffer";
 import { createLive } from "./lib/live";
 import { focusById, focusModule } from "./lib/focus";
 import { createRack } from "./lib/rack";
+import { createScenarios } from "./lib/scenarios";
 import { NETWORK_PROFILES, withProfile } from "./lib/rules";
 
 /** Only `#/…` hashes are routes; plain anchors (skip links) leave the view alone. */
 function viewFromHash(current: View): View {
   const hash = window.location.hash.toLowerCase();
   if (!hash.startsWith("#/")) return current;
-  return hash === "#/rack" ? "rack" : "monitor";
+  if (hash === "#/rack") return "rack";
+  if (hash === "#/scenarios") return "scenarios";
+  return "monitor";
 }
 
 export function App() {
   const live = createLive();
   onCleanup(live.dispose);
   const rack = createRack(live.rules);
+  const scenarios = createScenarios(live.scenarios);
+  const [presets, setPresets] = createSignal<ScenarioConfig[]>([]);
   const [view, setView] = createSignal<View>(viewFromHash("monitor"));
   const [armError, setArmError] = createSignal<string | null>(null);
   const [picked, setPicked] = createSignal<RequestEvent | null>(null);
@@ -58,14 +65,23 @@ export function App() {
   // Errors from before a disconnect may no longer hold once Vulna is back.
   createEffect(
     on(online, (now, before) => {
-      if (now && before === false) rack.clearErrors();
+      if (now && before === false) {
+        rack.clearErrors();
+        scenarios.clearErrors();
+      }
+      // Presets ship with the binary; a reconnect may be a newer one.
+      if (now && presets().length === 0) {
+        void api.presets().then((r) => {
+          if (r.ok) setPresets(r.value);
+        });
+      }
     }),
   );
   const armed = () => live.status()?.armed ?? false;
 
   const showView = (next: View) => {
     setView(next);
-    const hash = next === "rack" ? "#/rack" : "#/monitor";
+    const hash = `#/${next}`;
     if (window.location.hash !== hash) history.replaceState(null, "", hash);
   };
   onMount(() => {
@@ -139,6 +155,15 @@ export function App() {
       run: () => {
         showView("rack");
         focusById("rack-title");
+      },
+    },
+    {
+      id: "scenarios",
+      label: "Go to Scenarios",
+      hint: "view",
+      run: () => {
+        showView("scenarios");
+        focusById("scenarios-title");
       },
     },
     {
@@ -224,8 +249,17 @@ export function App() {
 
   return (
     <>
-      <a class="skip" href={view() === "rack" ? "#rack-title" : "#log"}>
-        {view() === "rack" ? "Skip to the rack" : "Skip to the request log"}
+      <a
+        class="skip"
+        href={
+          view() === "rack" ? "#rack-title" : view() === "scenarios" ? "#scenarios-title" : "#log"
+        }
+      >
+        {view() === "rack"
+          ? "Skip to the rack"
+          : view() === "scenarios"
+            ? "Skip to the scenarios"
+            : "Skip to the request log"}
       </a>
       <TopBar
         status={live.status()}
@@ -285,6 +319,25 @@ export function App() {
             armed={armed()}
             online={online()}
             savePath={live.status()?.config_path ?? null}
+          />
+        </div>
+        <div
+          id="view-scenarios"
+          role="tabpanel"
+          aria-labelledby="tab-scenarios"
+          hidden={view() !== "scenarios"}
+        >
+          <ScenariosView
+            scenarios={scenarios}
+            presets={presets()}
+            rules={rack.rules()}
+            playback={live.status()?.playback ?? null}
+            playbackAt={live.playbackAt()}
+            online={online()}
+            armed={armed()}
+            savePath={live.status()?.config_path ?? null}
+            visible={view() === "scenarios"}
+            reducedMotion={reducedMotion}
           />
         </div>
       </main>

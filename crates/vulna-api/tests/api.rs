@@ -968,6 +968,10 @@ async fn scenario_crud_is_saved_and_checked() {
         body["error"],
         "scenario `tunnel`, block 2: there is no rule `slow`"
     );
+    assert_eq!(
+        (&body["field"], &body["block"]),
+        (&json!("rules"), &json!(1))
+    );
     assert_eq!(api.saved().scenarios.len(), 0);
 
     api.call("POST", "/api/rules", Some(latency("slow", 5)))
@@ -1004,6 +1008,25 @@ async fn scenario_crud_is_saved_and_checked() {
         body["error"],
         "scenario `tunnel`: blocks 1 and 2 overlap on the network track"
     );
+    assert_eq!(
+        (&body["field"], &body["block"]),
+        (&json!("start_ms"), &json!(1))
+    );
+    let mut too_slow = tunnel();
+    too_slow["block"][0] = json!({ "track": "network", "start_ms": 0, "duration_ms": 10, "module": "latency", "delay_ms": 3_600_001 });
+    let (status, body) = api
+        .call("PUT", "/api/scenarios/tunnel", Some(too_slow))
+        .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(
+        (&body["field"], &body["block"]),
+        (&json!("delay_ms"), &json!(0))
+    );
+    let mut long = tunnel();
+    long["length_ms"] = json!(5);
+    let (_, body) = api.call("PUT", "/api/scenarios/tunnel", Some(long)).await;
+    assert_eq!(body["field"], "length_ms");
+    assert_eq!(body.get("block"), None);
     let mut typo = tunnel();
     typo["block"][0]["duration"] = json!(5);
     assert_eq!(

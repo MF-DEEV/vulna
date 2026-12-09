@@ -9,12 +9,15 @@ use vulna_core::PlayerError;
 
 use crate::types::ApiErrorBody;
 
-/// An error answered as `{"error": "..."}` with a matching status.
+/// An error answered as `{"error": "..."}` with a matching status, and the
+/// key and scenario block at fault when they are known.
 #[derive(Debug, thiserror::Error)]
 #[error("{message}")]
 pub struct ApiError {
     pub status: StatusCode,
     pub message: String,
+    pub field: Option<&'static str>,
+    pub block: Option<usize>,
 }
 
 impl ApiError {
@@ -22,7 +25,17 @@ impl ApiError {
         Self {
             status,
             message: message.into(),
+            field: None,
+            block: None,
         }
+    }
+
+    /// Names the key and the scenario block at fault.
+    #[must_use]
+    pub fn at(mut self, field: Option<&'static str>, block: Option<usize>) -> Self {
+        self.field = field;
+        self.block = block;
+        self
     }
 
     pub fn not_found(message: impl Into<String>) -> Self {
@@ -77,6 +90,8 @@ impl IntoResponse for ApiError {
             self.status,
             Json(ApiErrorBody {
                 error: self.message,
+                field: self.field.map(str::to_owned),
+                block: self.block.and_then(|b| u32::try_from(b).ok()),
             }),
         )
             .into_response()

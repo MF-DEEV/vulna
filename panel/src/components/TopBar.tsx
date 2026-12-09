@@ -11,11 +11,12 @@ function host(url: string): string {
   }
 }
 
-export type View = "monitor" | "rack";
+export type View = "monitor" | "rack" | "scenarios";
 
 const VIEWS: readonly { view: View; label: string }[] = [
   { view: "monitor", label: "MONITOR" },
   { view: "rack", label: "RACK" },
+  { view: "scenarios", label: "SCENARIOS" },
 ];
 
 interface Props {
@@ -108,9 +109,6 @@ export function TopBar(props: Props) {
             )}
           </For>
         </div>
-        <span class="tab" aria-disabled="true">
-          SCENARIOS<small>soon</small>
-        </span>
       </nav>
       <button
         type="button"
