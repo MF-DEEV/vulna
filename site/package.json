@@ -1,0 +1,28 @@
+{
+  "name": "vulna-site",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "bun scripts/build.ts --serve",
+    "build": "bun scripts/build.ts",
+    "record": "bun scripts/record.ts",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "lint": "eslint .",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "test": "bun test test"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "@fontsource/departure-mono": "^5.2.2",
+    "@fontsource/geist-mono": "^5.3.1",
+    "@fontsource/geist-sans": "^5.3.1",
+    "@types/bun": "^1.4.5",
+    "eslint": "^10.16.0",
+    "globals": "^17.15.0",
+    "playwright-core": "1.65.2",
+    "prettier": "^3.10.2",
+    "typescript": "~6.0.3",
+    "typescript-eslint": "^8.75.0"
+  }
+}

@@ -1,0 +1,75 @@
+import { mountChart } from "./chart.ts";
+import data from "./data/session.json";
+import { type StoredSession, decode } from "./session.ts";
+
+function need(selector: string): HTMLElement {
+  const el = document.querySelector<HTMLElement>(selector);
+  if (!el) throw new Error(`missing ${selector}`);
+  return el;
+}
+
+mountChart(decode(data as unknown as StoredSession), {
+  canvas: need(".chart-canvas") as HTMLCanvasElement,
+  toggle: need("[data-chart-toggle]") as HTMLButtonElement,
+  rate: need('[data-readout="rate"]'),
+  broken: need('[data-readout="broken"]'),
+  p95: need('[data-readout="p95"]'),
+  phase: need('[data-readout="phase"]'),
+  announcer: need("[data-chart-announcer]"),
+});
+
+for (const button of document.querySelectorAll<HTMLButtonElement>("[data-copy]")) {
+  const source = document.getElementById(button.dataset["copy"] ?? "");
+  const status = button.parentElement?.querySelector("[data-copy-status]");
+  const say = (text: string) => {
+    button.textContent = text;
+    if (status) status.textContent = text;
+  };
+  button.addEventListener("click", () => {
+    const text = source?.textContent ?? "";
+    navigator.clipboard.writeText(text).then(
+      () => {
+        say("Copied");
+      },
+      () => {
+        say("Couldn't copy. Select the text instead.");
+      },
+    );
+    setTimeout(() => {
+      button.textContent = "Copy";
+    }, 2000);
+  });
+}
+
+// Boxes that scroll sideways become keyboard stops with a name, but only
+// while they actually overflow.
+const scrollers = new ResizeObserver((entries) => {
+  for (const { target } of entries) {
+    const overflows = target.scrollWidth > target.clientWidth + 1;
+    if (overflows) {
+      target.setAttribute("tabindex", "0");
+      target.setAttribute("role", "region");
+      target.setAttribute("aria-label", (target as HTMLElement).dataset["scrollLabel"] ?? "");
+    } else {
+      for (const name of ["tabindex", "role", "aria-label"]) target.removeAttribute(name);
+    }
+  }
+});
+for (const el of document.querySelectorAll("[data-scroll-label]")) scrollers.observe(el);
+
+// Sections fade in as they arrive, once.
+const sections = document.querySelectorAll("main > section:not(.hero)");
+const observer = new IntersectionObserver(
+  (entries) => {
+    for (const entry of entries) {
+      if (!entry.isIntersecting) continue;
+      entry.target.classList.add("is-in");
+      observer.unobserve(entry.target);
+    }
+  },
+  { rootMargin: "0px 0px -12% 0px" },
+);
+for (const section of sections) {
+  section.classList.add("reveal");
+  observer.observe(section);
+}

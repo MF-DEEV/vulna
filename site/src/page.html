@@ -1,0 +1,363 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Vulna: break your app's API traffic on purpose</title>
+    <meta
+      name="description"
+      content="Vulna is a local proxy and web panel that slows down, fails, cuts off and corrupts your app's API traffic, so you can see how the app copes."
+    />
+    <meta name="theme-color" content="#f3f3f1" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#0d0d0e" media="(prefers-color-scheme: dark)" />
+    <link rel="icon" href="./assets/favicon.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="./styles/site.css" />
+    <script type="module" src="./main.ts"></script>
+  </head>
+  <body>
+    <a class="skip" href="#main">Skip to content</a>
+    <header class="nav">
+      <div class="wrap nav-inner">
+        <a class="mark" href="#top" aria-label="Vulna, back to the top">vulna</a>
+        <nav aria-label="Main">
+          <a class="wide-only" href="#breaks">Modules</a>
+          <a class="wide-only" href="#compare">Compare</a>
+          <a href="@DOCS@/README.md">Docs</a>
+          <a href="@REPO@">GitHub</a>
+        </nav>
+      </div>
+    </header>
+
+    <main id="main">
+      <section class="hero wrap" id="top" aria-labelledby="hero-title">
+        <div class="hero-copy">
+          <h1 id="hero-title">Break the API. Watch your&nbsp;app.</h1>
+          <p class="lede">
+            Vulna sits between your app and its API and breaks the traffic on purpose: slow,
+            failing, cut off or corrupted.
+          </p>
+          <div class="actions">
+            <a class="button primary" href="@DOCS@/getting-started.md">Get started</a>
+            <a class="button" href="@REPO@">View on GitHub</a>
+          </div>
+        </div>
+
+        <figure class="chart" aria-labelledby="chart-caption">
+          <dl class="readouts" aria-hidden="true">
+            <div>
+              <dt>req/s</dt>
+              <dd data-readout="rate">-</dd>
+            </div>
+            <div>
+              <dt>broken</dt>
+              <dd data-readout="broken">-</dd>
+            </div>
+            <div>
+              <dt>p95</dt>
+              <dd data-readout="p95">-</dd>
+            </div>
+            <div class="phase">
+              <dt>now</dt>
+              <dd data-readout="phase">-</dd>
+            </div>
+          </dl>
+          <canvas class="chart-canvas" role="img" aria-label="@CHART_SUMMARY@"></canvas>
+          <figcaption>
+            <p id="chart-caption">
+              A real session, replayed at 3× speed: six shoppers on the
+              <a href="@EXAMPLE@">Halftone demo shop</a> going through
+              <code>preset:subway-tunnel</code>, recorded with <code>vulna run</code>.
+              @CHART_TOTALS@
+            </p>
+            <ul class="legend" aria-label="Legend">
+              <li><span class="key key-ok" aria-hidden="true"></span>untouched</li>
+              <li><span class="key key-slowed" aria-hidden="true"></span>slowed by Vulna</li>
+              <li><span class="key key-broken" aria-hidden="true"></span>broken</li>
+              <li><span class="key key-reset" aria-hidden="true"></span>connection reset</li>
+            </ul>
+            <button class="button small" type="button" data-chart-toggle>Pause</button>
+          </figcaption>
+          <p class="sr-only" aria-live="polite" data-chart-announcer></p>
+        </figure>
+      </section>
+
+      <section class="breaks wrap" id="breaks" aria-labelledby="breaks-title">
+        <h2 id="breaks-title">Seven ways to break a request</h2>
+        <p class="section-lede">
+          A rule picks a module, a method and a path, and how often it fires. The tag next to each
+          module is what the request log prints for it.
+        </p>
+        <div class="tracks">
+          <div class="track track-network">
+            <h3>Network</h3>
+            <dl>
+              <div>
+                <dt>Latency</dt>
+                <dd>Holds the answer back, with jitter if you want it.</dd>
+                <dd class="tag">+1200ms</dd>
+              </div>
+              <div>
+                <dt>Bandwidth</dt>
+                <dd>Limits the speed to EDGE, 3G, 4G or Wi-Fi, or to a rate you set.</dd>
+                <dd class="tag">throttled 3G</dd>
+              </div>
+              <div>
+                <dt>Drop</dt>
+                <dd>
+                  Closes the connection before the headers, cuts the body off partway, or never
+                  answers.
+                </dd>
+                <dd class="tag">cut after 512 B</dd>
+              </div>
+              <div>
+                <dt>Offline</dt>
+                <dd>
+                  Resets every connection, new or already open, like a train going into a tunnel.
+                </dd>
+                <dd class="tag">offline</dd>
+              </div>
+            </dl>
+          </div>
+          <div class="track track-api">
+            <h3>API</h3>
+            <dl>
+              <div>
+                <dt>Error</dt>
+                <dd>Swaps the answer for a 500, a 429, a 401 or any status you pick.</dd>
+                <dd class="tag">500</dd>
+              </div>
+              <div>
+                <dt>Timeout</dt>
+                <dd>Waits, then answers 504, the way a gateway gives up on a slow backend.</dd>
+                <dd class="tag">timeout 5000ms</dd>
+              </div>
+            </dl>
+          </div>
+          <div class="track track-data">
+            <h3>Data</h3>
+            <dl>
+              <div>
+                <dt>Mutate</dt>
+                <dd>
+                  Corrupts the JSON on its way back: nulls, wrong types, missing keys, empty arrays,
+                  very long strings and odd characters.
+                </dd>
+                <dd class="tag">mutated 3</dd>
+              </div>
+            </dl>
+            <pre class="toml" data-scroll-label="A Mutate rule in vulna.toml"><code>[[rule]]
+id = "profile-junk"
+module = "mutate"
+path = "/api/user/*"
+mutations = ["null", "wrong_type"]
+rate = 20</code></pre>
+          </div>
+        </div>
+      </section>
+
+      <section class="device" id="device" aria-labelledby="device-title">
+        <div class="wrap device-inner">
+          <div class="device-copy">
+            <h2 id="device-title">See what the user saw</h2>
+            <p>
+              Your app runs next to its traffic, in a frame, a Chromium, an Android phone or the iOS
+              Simulator. All but the frame record the screen, so a broken request shows what the
+              user saw.
+            </p>
+            <a class="more" href="@DOCS@/device-view.md">How the Device view works</a>
+          </div>
+          <figure class="shot">
+            <a class="shot-link" href="./assets/device-view.jpg"
+              ><img
+                src="./assets/device-view.jpg"
+                width="1600"
+                height="960"
+                loading="lazy"
+                decoding="async"
+                alt="Vulna's panel on the Device tab. On the left, the Halftone shop on a phone screen says Something went wrong on our side, the server answered 503. In the middle, the picked request: the upstream answered 200, the app got 503 from the catalog-busy rule, with the two bodies side by side. On the right, the traffic chart and a log of three requests tagged 503 injected."
+            /></a>
+            <figcaption>
+              The Halftone shop on a 503, with the request that caused it next to the screen.
+            </figcaption>
+          </figure>
+        </div>
+      </section>
+
+      <section class="scenarios wrap" id="scenarios" aria-labelledby="scenarios-title">
+        <h2 id="scenarios-title">A bad day, on a timeline</h2>
+        <p class="section-lede">
+          Scenarios switch modules on and off over time. Five come built in, and you write your own
+          in <code>vulna.toml</code>, next to your app.
+        </p>
+        @PRESETS@
+      </section>
+
+      <section class="ci" id="ci" aria-labelledby="ci-title">
+        <div class="wrap ci-inner">
+          <div class="ci-copy">
+            <h2 id="ci-title">The same scenarios in CI</h2>
+            <p>
+              <code>vulna run</code> plays a scenario while your tests run, exits with their exit
+              code and writes a report. A check like <code>--expect 'failed&lt;=20'</code> can fail
+              the build by itself.
+            </p>
+            <a class="more" href="@DOCS@/ci.md">CI and vulna run</a>
+          </div>
+          <div class="terminal">
+            <pre
+              data-scroll-label="The vulna run command"
+            ><code><span class="prompt" aria-hidden="true">$ </span>vulna run --scenario preset:subway-tunnel \
+    --report report.md -- npx playwright test</code></pre>
+            <div class="report">
+              <p>The report that run wrote:</p>
+              @REPORT@
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="compare wrap" id="compare" aria-labelledby="compare-title">
+        <h2 id="compare-title">Where it fits</h2>
+        <p class="section-lede">
+          You may already use one of these. Here is what each one does, next to Vulna.
+        </p>
+        <div class="table-scroll" data-scroll-label="Comparison table, scrolls sideways">
+          <table>
+            <thead>
+              <tr>
+                <th scope="col"><span class="sr-only">Question</span></th>
+                <th scope="col" class="us">Vulna</th>
+                <th scope="col">Toxiproxy</th>
+                <th scope="col">Charles, Proxyman</th>
+                <th scope="col">MSW</th>
+                <th scope="col">DevTools throttling</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <th scope="row">Where it sits</th>
+                <td class="us">HTTP proxy in front of your API</td>
+                <td>TCP proxy</td>
+                <td>HTTP and HTTPS proxy for your whole machine</td>
+                <td>Mocks inside the app or the test</td>
+                <td>Inside the browser</td>
+              </tr>
+              <tr>
+                <th scope="row">Wrong status codes and bad JSON</th>
+                <td class="us">Error, Timeout and Mutate rules</td>
+                <td>No, it works below HTTP</td>
+                <td>With rewrite rules, breakpoints or scripts</td>
+                <td>In handlers you write</td>
+                <td>Blocks requests, overrides responses by hand</td>
+              </tr>
+              <tr>
+                <th scope="row">Slow and flaky network</th>
+                <td class="us">Latency, bandwidth profiles, cut bodies, offline</td>
+                <td>Latency, bandwidth, timeouts, resets, cut streams, packet loss</td>
+                <td>Throttling profiles, and packet loss in Proxyman</td>
+                <td>Delays and network errors in handlers</td>
+                <td>Throttling profiles, offline, blocking by URL</td>
+              </tr>
+              <tr>
+                <th scope="row">Changes over time</th>
+                <td class="us">Scenarios on a timeline</td>
+                <td>Toxics you add and remove through its API</td>
+                <td>Rules switched by hand, or from a CLI or web interface</td>
+                <td>Handlers swapped per test, in code</td>
+                <td>By hand</td>
+              </tr>
+              <tr>
+                <th scope="row">Your real backend</th>
+                <td class="us">Yes</td>
+                <td>Yes</td>
+                <td>Yes</td>
+                <td>Mocked, or passed through</td>
+                <td>Yes</td>
+              </tr>
+              <tr>
+                <th scope="row">Mobile apps</th>
+                <td class="us">
+                  Emulators, simulators and phones, with Android and the iOS Simulator in the Device
+                  view
+                </td>
+                <td>Anything that speaks TCP</td>
+                <td>Devices set to use the proxy, with its certificate</td>
+                <td>React Native, with its own setup</td>
+                <td>Chrome and WebViews on Android, through remote debugging</td>
+              </tr>
+              <tr>
+                <th scope="row">HTTPS without changing the app</th>
+                <td class="us">
+                  No, the app's API URL points at Vulna, which can forward to HTTPS
+                </td>
+                <td>No, the app points at it and TLS passes through</td>
+                <td>Yes, once its certificate is installed</td>
+                <td>Not needed, it mocks inside the app</td>
+                <td>Sees the browser's own traffic</td>
+              </tr>
+              <tr>
+                <th scope="row">Runs in CI</th>
+                <td class="us"><code>vulna run</code>, with a report and checks</td>
+                <td>Yes, through its API</td>
+                <td>Possible headless, but built for the desktop</td>
+                <td>Yes, in your tests</td>
+                <td>Through Playwright or the DevTools protocol</td>
+              </tr>
+              <tr>
+                <th scope="row">Licence</th>
+                <td class="us">MIT or Apache-2.0</td>
+                <td>MIT</td>
+                <td>
+                  Charles is paid, with a 30-day trial. Proxyman has a free tier with fewer tools
+                </td>
+                <td>MIT</td>
+                <td>Built into the browser</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section class="start wrap" id="start" aria-labelledby="start-title">
+        <h2 id="start-title">Run it in front of your API</h2>
+        <div class="start-grid">
+          <div class="commands">
+            <pre
+              data-scroll-label="Install commands"
+            ><code id="install-commands">git clone https://github.com/MF-DEEV/vulna
+cd vulna
+cd panel &amp;&amp; bun install &amp;&amp; bun run build &amp;&amp; cd ..
+cargo install --locked --path crates/vulna-cli
+vulna --target http://localhost:3000</code></pre>
+            <button class="button small copy" type="button" data-copy="install-commands">
+              Copy
+            </button>
+            <p class="sr-only" role="status" data-copy-status></p>
+          </div>
+          <div class="start-copy">
+            <p>
+              Point your app's API URL at <code>http://localhost:8080</code> and open the panel at
+              <code>http://localhost:8090</code>. Vulna runs on macOS and Linux, and isn't on a
+              package registry yet.
+            </p>
+            <div class="actions">
+              <a class="button primary" href="@DOCS@/getting-started.md">Get started</a>
+              <a class="button" href="@EXAMPLE@">Try the demo shop</a>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <footer class="footer">
+      <div class="wrap footer-inner">
+        <p>Vulna is open source, under MIT or Apache-2.0.</p>
+        <nav aria-label="Footer">
+          <a href="@DOCS@/README.md">Docs</a>
+          <a href="@EXAMPLE@">Demo shop</a>
+          <a href="@REPO@">GitHub</a>
+        </nav>
+      </div>
+    </footer>
+  </body>
+</html>
