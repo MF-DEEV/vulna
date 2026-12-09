@@ -2,13 +2,17 @@
 //! that break the connection itself.
 //!
 //! A layer puts a [`ConnectionFate`] in the response extensions; the server
-//! (in `vulna-proxy`) acts on it instead of writing the response. Everything
-//! else about the transport stays generic.
+//! (in `vulna-proxy`) acts on it instead of writing the response. Offline also
+//! reaches past single requests: the server resets whole connections while
+//! the network is down, and marks them with an [`OfflineReset`] so requests
+//! still on them are reported as cut off by Offline.
 
-use std::sync::{
-    Arc,
-    atomic::{AtomicBool, Ordering},
-};
+use std::sync::{Arc, OnceLock};
+
+use serde::{Deserialize, Serialize};
+use ts_rs::TS;
+
+use crate::event::AppliedModule;
 
 /// Replaces sending a response.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -22,28 +26,37 @@ pub enum ConnectionFate {
     Hang,
 }
 
-/// Where a connection was when the network went offline.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Where a connection was when an Offline rule reset it as a whole.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
 pub enum ConnectionState {
-    /// Just opened; it had not sent anything.
+    /// Just opened; no request had come through.
     New,
     /// Already open, idle or in the middle of requests.
     Open,
 }
 
-/// Set by the server, in each request's extensions, once an Offline rule has
-/// reset the request's connection, so requests still on it are not taken for
-/// the app hanging up.
+/// Shared by every request on one connection, in their extensions. Once an
+/// Offline rule resets the connection it holds that rule, so the requests
+/// still on it are reported as cut off by it rather than as the app hanging
+/// up, and the server closes the socket with a TCP reset.
 #[derive(Clone, Debug, Default)]
-pub struct OfflineReset(Arc<AtomicBool>);
+pub struct OfflineReset(Arc<OnceLock<AppliedModule>>);
 
 impl OfflineReset {
-    pub fn set(&self) {
-        self.0.store(true, Ordering::Relaxed);
+    /// Marks the connection as reset by `rule`. The first rule sticks.
+    pub fn set(&self, rule: AppliedModule) {
+        let _ = self.0.set(rule);
+    }
+
+    #[must_use]
+    pub fn rule(&self) -> Option<&AppliedModule> {
+        self.0.get()
     }
 
     #[must_use]
     pub fn is_set(&self) -> bool {
-        self.0.load(Ordering::Relaxed)
+        self.0.get().is_some()
     }
 }

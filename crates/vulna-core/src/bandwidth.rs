@@ -199,13 +199,15 @@ impl Body for Paced {
     }
 
     fn size_hint(&self) -> SizeHint {
-        let mut hint = self.inner.size_hint();
+        let inner = self.inner.size_hint();
         let held = self.pending.len() + self.waiting.as_ref().map_or(0, |(_, s)| s.len());
         let held = u64::try_from(held).unwrap_or(u64::MAX);
-        hint.set_lower(hint.lower().saturating_add(held));
-        if let Some(upper) = hint.upper() {
+        // Upper first: raising the lower bound past the old upper one panics.
+        let mut hint = SizeHint::new();
+        if let Some(upper) = inner.upper() {
             hint.set_upper(upper.saturating_add(held));
         }
+        hint.set_lower(inner.lower().saturating_add(held));
         hint
     }
 }
@@ -347,6 +349,14 @@ mod tests {
                 ideal
             );
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn size_hint_counts_bytes_held_back() {
+        let mut body = Paced::wrap(body::full(vec![0u8; 10_000]), link(8), Direction::Down);
+        assert_eq!(body.size_hint().exact(), Some(10_000));
+        let first = body.frame().await.unwrap().unwrap().into_data().unwrap();
+        assert_eq!(body.size_hint().exact(), Some(10_000 - first.len() as u64));
     }
 
     #[test]

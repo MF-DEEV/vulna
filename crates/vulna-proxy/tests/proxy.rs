@@ -1305,6 +1305,13 @@ async fn going_offline_resets_open_websockets() {
             if e.kind() == std::io::ErrorKind::ConnectionReset
     );
     assert!(reset, "{next:?}");
+    let events = h
+        .wait_for(|e| e.iter().any(|e| e.path == "(open connection)"))
+        .await;
+    assert!(
+        events.iter().any(|e| e.path == "(open connection)"),
+        "{events:?}"
+    );
 }
 
 #[tokio::test]
@@ -1374,4 +1381,127 @@ async fn bandwidth_paces_a_real_download() {
         "{took:?}"
     );
     assert_eq!(h.events()[0].applied[0].tag, "throttled 1000 kbps");
+}
+
+#[tokio::test]
+async fn bandwidth_paces_a_real_upload_and_shares_the_link() {
+    let h = Harness::with_http_upstream(
+        vec![rule(
+            "slow-net",
+            "**",
+            100.0,
+            Module::Bandwidth {
+                profile: vulna_core::NetworkProfile::Custom,
+                down_kbps: Some(8000),
+                up_kbps: Some(800),
+                latency_ms: None,
+            },
+        )],
+        0,
+    )
+    .await;
+    // 100 000 bytes up at 100 000 bytes a second; the echo comes back fast.
+    let req = Request::post(h.url("/echo"))
+        .body(Full::new(Bytes::from(vec![b'u'; 100_000])))
+        .unwrap();
+    let (res, took) = h.request(req).await;
+    let echoed = res.into_body().collect().await.unwrap().to_bytes();
+    assert!(echoed.len() > 100_000);
+    assert!(
+        took > Duration::from_millis(950) && took < Duration::from_millis(1150),
+        "{took:?}"
+    );
+
+    // Two downloads at once share the 1 000 000 bytes a second.
+    let started = Instant::now();
+    let (a, b) = tokio::join!(h.get("/big"), h.get("/big"));
+    let both = started.elapsed();
+    assert_eq!(a.1.len() + b.1.len(), 2 * 256 * 1024);
+    let alone = Duration::from_micros(256 * 1024);
+    assert!(
+        both > alone.mul_f64(1.9) && both < alone.mul_f64(2.2),
+        "{both:?}"
+    );
+}
+
+#[tokio::test]
+async fn requests_in_flight_when_offline_resets_name_the_rule() {
+    let h = Harness::with_http_upstream(vec![], 0).await;
+    // `/slow` answers after two seconds; the network goes down meanwhile.
+    let slow = tokio::spawn({
+        let url = h.url("/slow");
+        async move {
+            Client::builder(TokioExecutor::new())
+                .build_http::<Full<Bytes>>()
+                .request(Request::get(url).body(Full::default()).unwrap())
+                .await
+        }
+    });
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    h.engine
+        .replace_rules(RuleSet::new(vec![rule("net-down", "**", 100.0, Module::Offline)]).unwrap());
+    assert!(slow.await.unwrap().is_err());
+    let events = h.wait_for(|e| e.iter().any(|e| e.path == "/slow")).await;
+    let slow = events.iter().find(|e| e.path == "/slow").unwrap();
+    assert_eq!(slow.status, None);
+    assert_eq!(
+        slow.error.as_deref(),
+        Some("an Offline rule reset the connection")
+    );
+    assert_eq!(slow.applied.len(), 1, "{slow:?}");
+    assert_eq!(slow.applied[0].rule_id, "net-down");
+    assert_eq!(slow.connection, None);
+    let open = events
+        .iter()
+        .find(|e| e.path == "(open connection)")
+        .unwrap();
+    assert_eq!(open.connection, Some(vulna_core::ConnectionState::Open));
+}
+
+#[tokio::test]
+async fn an_offline_request_takes_its_http2_siblings_down_with_it() {
+    let h =
+        Harness::with_http_upstream(vec![rule("down", "/api/**", 100.0, Module::Offline)], 0).await;
+    let client = Client::builder(TokioExecutor::new())
+        .http2_only(true)
+        .build_http::<Full<Bytes>>();
+    let slow = client.request(Request::get(h.url("/slow")).body(Full::default()).unwrap());
+    let offline = async {
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        client
+            .request(Request::get(h.url("/api/x")).body(Full::default()).unwrap())
+            .await
+    };
+    let (slow, offline) = tokio::join!(slow, offline);
+    assert!(slow.is_err() && offline.is_err());
+    let events = h
+        .wait_for(|e| e.iter().filter(|e| e.status.is_none()).count() == 2)
+        .await;
+    let slow = events.iter().find(|e| e.path == "/slow").unwrap();
+    assert_eq!(slow.applied.len(), 1, "{slow:?}");
+    assert_eq!(slow.applied[0].rule_id, "down");
+}
+
+#[tokio::test]
+async fn a_connection_that_waits_out_a_short_outage_is_served() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let mut offline = rule("net-down", "**", 100.0, Module::Offline);
+    let h = Harness::with_http_upstream(vec![offline.clone()], 0).await;
+    let mut stream = tokio::net::TcpStream::connect(h.addr).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    offline.enabled = false;
+    h.engine.replace_rules(RuleSet::new(vec![offline]).unwrap());
+    stream
+        .write_all(b"GET /x HTTP/1.1\r\nhost: x\r\nconnection: close\r\n\r\n")
+        .await
+        .unwrap();
+    let mut reply = Vec::new();
+    stream.read_to_end(&mut reply).await.unwrap();
+    assert!(
+        reply.starts_with(b"HTTP/1.1 200"),
+        "{}",
+        String::from_utf8_lossy(&reply)
+    );
+    assert!(h.events().iter().all(|e| e.connection.is_none()));
 }

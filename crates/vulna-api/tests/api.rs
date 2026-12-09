@@ -125,6 +125,7 @@ fn event(id: u64) -> RequestEvent {
         started_at_ms: 1,
         method: "GET".into(),
         path: "/x".into(),
+        connection: None,
         upstream: Some("api".into()),
         upstream_status: Some(200),
         status: Some(200),

@@ -1,5 +1,6 @@
 import type { BodyOutcome } from "../bindings/BodyOutcome";
 import type { RequestEvent } from "../bindings/RequestEvent";
+import { isConnectionEvent } from "./events";
 import { SAMPLE_RETENTION_MS, sampleOf, type Sample } from "./metrics";
 
 /** A gap of events the panel missed while it was disconnected. */
@@ -55,10 +56,12 @@ export class EventBuffer {
         continue;
       }
       this.events.push(this.withEarlyBody(e));
+      this.lastSeq = e.seq;
+      // The readouts count requests; a reset connection is not one.
+      if (isConnectionEvent(e)) continue;
       const sample = sampleOf(e);
       this.recent.push(sample);
       newestEnd = Math.max(newestEnd, sample.end);
-      this.lastSeq = e.seq;
     }
     // Trim in batches so a busy stream doesn't copy the buffer for every event.
     if (this.events.length > this.capacity * 1.25) {
@@ -131,7 +134,7 @@ export class EventBuffer {
       if (seq > gap.after && seq < gap.before) this.early.delete(seq);
     }
     if (inside.length === 0) return;
-    this.recent.push(...inside.map(sampleOf));
+    this.recent.push(...inside.filter((e) => !isConnectionEvent(e)).map(sampleOf));
     const head = this.events.filter((e) => e.seq <= gap.after);
     const tail = this.events.filter((e) => e.seq >= gap.before);
     this.events = [...head, ...inside, ...tail].slice(-this.capacity);

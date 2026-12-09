@@ -15,7 +15,9 @@
 //! stream) is a [`Module`] variant, an [`Effect`] and a layer added in [`pipeline`];
 //! the transport in `vulna-proxy` does not change. A module that has to close
 //! or hold the connection instead of answering leaves a [`ConnectionFate`] in
-//! the response, and the server acts on it.
+//! the response, and the server acts on it. Offline goes further: while a rule
+//! takes the whole network down ([`Engine::watch_offline`]), the server resets
+//! connections itself and records a [`RequestEvent`] for each one.
 
 pub mod bandwidth;
 pub mod body;

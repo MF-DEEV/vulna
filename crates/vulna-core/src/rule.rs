@@ -928,6 +928,30 @@ pub struct RuleSet {
 }
 
 impl RuleSet {
+    /// Takes over the links of `old` for Bandwidth rules whose id and network
+    /// did not change, so the requests already on a link keep sharing it with
+    /// new ones after an unrelated edit.
+    pub(crate) fn keep_links(&mut self, old: &RuleSet) {
+        for rule in &mut self.rules {
+            let CompiledModule::Bandwidth { link, .. } = &mut rule.module else {
+                continue;
+            };
+            let kept = old.rules.iter().find_map(|o| match &o.module {
+                CompiledModule::Bandwidth { link: old_link, .. }
+                    if o.id == rule.id && **old_link == **link =>
+                {
+                    Some(old_link)
+                }
+                _ => None,
+            });
+            if let Some(kept) = kept {
+                *link = Arc::clone(kept);
+            }
+        }
+    }
+}
+
+impl RuleSet {
     pub fn new(configs: Vec<RuleConfig>) -> Result<Self, RuleError> {
         let mut rules = Vec::with_capacity(configs.len());
         for config in &configs {

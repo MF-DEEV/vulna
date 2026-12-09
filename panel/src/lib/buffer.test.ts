@@ -8,6 +8,7 @@ const ev = (seq: number): RequestEvent => ({
   started_at_ms: seq,
   method: "GET",
   path: "/",
+  connection: null,
   upstream: "api",
   upstream_status: 200,
   status: 200,
@@ -145,5 +146,12 @@ describe("EventBuffer", () => {
     b.hello(1, []);
     b.push([ev(1)]);
     expect(seqs(b)).toEqual([1]);
+  });
+
+  test("keeps reset connections in the log but out of the readouts", () => {
+    const b = new EventBuffer(10);
+    b.push([ev(1), { ...ev(2), method: "-", path: "(new connection)", connection: "new" }]);
+    expect(seqs(b)).toEqual([1, 2]);
+    expect(b.samples.length).toBe(1);
   });
 });

@@ -25,11 +25,12 @@ use hyper_util::{
 use tower::Service;
 use tracing::debug;
 use vulna_core::{
-    BoxError, OfflineReset, ProxyBody, UpstreamOutcome,
+    BoxError, ConnectionState, OfflineReset, ProxyBody, UpstreamOutcome,
     body::{self, describe_error},
     headers::upgrade_protocol,
 };
 
+use crate::server::{OfflineRule, OnReset};
 use crate::upstream::Upstreams;
 
 /// Address of the client connection, inserted into request extensions by the server.
@@ -165,12 +166,39 @@ impl Service<Request<ProxyBody>> for Forward {
     }
 }
 
-/// Tells a tunnel when the network goes offline, and the connection under it
-/// that it should then be reset. Put in the request extensions by the server.
-#[derive(Clone, Debug)]
+/// What a connection, and a tunnel on it, need to go down with the network:
+/// put in the request extensions by the server.
+#[derive(Clone)]
 pub(crate) struct GoingOffline {
-    pub(crate) offline: tokio::sync::watch::Receiver<bool>,
+    pub(crate) offline: OfflineRule,
     pub(crate) reset: OfflineReset,
+    pub(crate) on_reset: OnReset,
+}
+
+impl fmt::Debug for GoingOffline {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("GoingOffline")
+            .field("offline", &*self.offline.borrow())
+            .field("reset", &self.reset)
+            .finish_non_exhaustive()
+    }
+}
+
+impl GoingOffline {
+    /// Resolves once the network goes offline, after marking the connection
+    /// as reset (so requests still on it see why they stopped) and reporting
+    /// it. Never resolves if Vulna stops watching first.
+    pub(crate) async fn wait(mut self) {
+        let rule = match self.offline.wait_for(Option::is_some).await {
+            Ok(rule) => rule.clone(),
+            Err(_) => None,
+        };
+        let Some(rule) = rule else {
+            return std::future::pending().await;
+        };
+        self.reset.set(rule.clone());
+        (self.on_reset)(ConnectionState::Open, &rule);
+    }
 }
 
 async fn tunnel(
@@ -189,13 +217,10 @@ async fn tunnel(
     let mut client = TokioIo::new(client);
     let mut upstream = TokioIo::new(upstream);
     let offline = async {
-        let Some(GoingOffline { mut offline, reset }) = going_offline else {
-            return std::future::pending().await;
-        };
-        if offline.wait_for(|offline| *offline).await.is_err() {
-            return std::future::pending().await;
+        match going_offline {
+            Some(going_offline) => going_offline.wait().await,
+            None => std::future::pending().await,
         }
-        reset.set();
     };
     // Dropping the client side resets it once the flag is up.
     tokio::select! {

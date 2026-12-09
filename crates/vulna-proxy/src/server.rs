@@ -18,11 +18,13 @@ use hyper_util::{
 use tokio::{
     io::{AsyncRead, AsyncWrite, ReadBuf},
     net::{TcpListener, TcpStream},
-    sync::{Notify, watch},
+    sync::{Notify, mpsc, watch},
 };
 use tower::{Service, ServiceExt};
 use tracing::{debug, warn};
-use vulna_core::{BoxError, ConnectionFate, ConnectionState, OfflineReset, ProxyBody};
+use vulna_core::{
+    AppliedModule, BoxError, ConnectionFate, ConnectionState, OfflineReset, ProxyBody,
+};
 
 use crate::forward::{ClientAddr, GoingOffline};
 
@@ -36,12 +38,17 @@ const FIRST_BYTES_WAIT: Duration = Duration::from_secs(1);
 /// open until shutdown.
 const HANG_LIMIT: Duration = Duration::from_secs(10 * 60);
 
-/// Takes the whole network down while `offline` holds `true`: connections are
-/// reset as they open, and open ones are reset when it turns `true`.
+/// The rule that takes the whole network down, while there is one.
+pub type OfflineRule = watch::Receiver<Option<AppliedModule>>;
+
+/// Told about each connection reset because the network is down.
+pub type OnReset = Arc<dyn Fn(ConnectionState, &AppliedModule) + Send + Sync>;
+
+/// Takes the whole network down while `offline` holds a rule: connections are
+/// reset as they open, and open ones are reset when it gets one.
 pub struct Gate {
-    pub offline: watch::Receiver<bool>,
-    /// Told about each connection reset this way.
-    pub on_reset: Box<dyn Fn(ConnectionState) + Send + Sync>,
+    pub offline: OfflineRule,
+    pub on_reset: OnReset,
 }
 
 impl std::fmt::Debug for Gate {
@@ -73,7 +80,9 @@ where
     // the drain timeout.
     let (stopping, stop) = tokio::sync::watch::channel(false);
     let mut shutdown = std::pin::pin!(shutdown);
-    let on_reset: Arc<dyn Fn(ConnectionState) + Send + Sync> = Arc::from(gate.on_reset);
+    // Connections that opened while the network was down and found it back
+    // up by the time they sent something.
+    let (readmit, mut readmitted) = mpsc::unbounded_channel::<(TcpStream, SocketAddr)>();
 
     loop {
         let (stream, remote) = tokio::select! {
@@ -86,22 +95,17 @@ where
                     continue;
                 }
             },
+            Some(pair) = readmitted.recv() => pair,
             () = &mut shutdown => break,
         };
-        if *gate.offline.borrow() {
-            let on_reset = Arc::clone(&on_reset);
-            tokio::spawn(async move {
-                // A reset that lands while the client is still setting up the
-                // socket trips some clients up (Node's fetch throws EINVAL from
-                // a socket option call); once it has written, it gets the reset.
-                let _ = tokio::time::timeout(FIRST_BYTES_WAIT, stream.peek(&mut [0; 1])).await;
-                // With no linger, closing sends a reset instead of a FIN.
-                if let Err(err) = stream.set_zero_linger() {
-                    debug!(error = %err, "set_zero_linger failed");
-                }
-                drop(stream);
-                on_reset(ConnectionState::New);
-            });
+        if gate.offline.borrow().is_some() {
+            tokio::spawn(turn_away(
+                stream,
+                remote,
+                gate.offline.clone(),
+                Arc::clone(&gate.on_reset),
+                readmit.clone(),
+            ));
             continue;
         }
         if let Err(err) = stream.set_nodelay(true) {
@@ -116,21 +120,22 @@ where
             inner: stream,
             reset: reset.clone(),
         };
-        let (connection_reset, connection_kill) = (reset.clone(), Arc::clone(&kill));
-        let offline_signal = gate.offline.clone();
+        let going_offline = GoingOffline {
+            offline: gate.offline.clone(),
+            reset: reset.clone(),
+            on_reset: Arc::clone(&gate.on_reset),
+        };
+        let connection_kill = Arc::clone(&kill);
         let hyper_service = hyper::service::service_fn(move |mut req: Request<Incoming>| {
             req.extensions_mut().insert(ClientAddr(remote));
-            req.extensions_mut().insert(connection_reset.clone());
-            req.extensions_mut().insert(GoingOffline {
-                offline: offline_signal.clone(),
-                reset: connection_reset.clone(),
-            });
+            req.extensions_mut().insert(going_offline.reset.clone());
+            req.extensions_mut().insert(going_offline.clone());
             let call = service.clone().oneshot(req);
             let mut stop = stop.clone();
-            let (reset, kill) = (connection_reset.clone(), Arc::clone(&connection_kill));
+            let kill = Arc::clone(&connection_kill);
             async move {
                 let Ok(res) = call.await;
-                carry_out(res, &reset, &kill, &mut stop).await
+                carry_out(res, &kill, &mut stop).await
             }
         });
         let conn = builder
@@ -141,10 +146,10 @@ where
             conn,
             remote,
             kill,
-            Offline {
-                signal: gate.offline.clone(),
+            GoingOffline {
+                offline: gate.offline.clone(),
                 reset,
-                on_reset: Arc::clone(&on_reset),
+                on_reset: Arc::clone(&gate.on_reset),
             },
         ));
     }
@@ -158,19 +163,44 @@ where
     Ok(())
 }
 
+/// Resets a connection that opened while the network was down, once it has
+/// sent its first bytes, or hands it back to be served if the network came
+/// back meanwhile.
+async fn turn_away(
+    stream: TcpStream,
+    remote: SocketAddr,
+    offline: OfflineRule,
+    on_reset: OnReset,
+    readmit: mpsc::UnboundedSender<(TcpStream, SocketAddr)>,
+) {
+    // A reset that lands while the client is still setting up the socket
+    // trips some clients up (Node's fetch throws EINVAL from a socket option
+    // call); once it has written, it gets the reset.
+    let _ = tokio::time::timeout(FIRST_BYTES_WAIT, stream.peek(&mut [0; 1])).await;
+    let Some(rule) = offline.borrow().clone() else {
+        // The accept loop is gone only during shutdown, which drops it anyway.
+        let _ = readmit.send((stream, remote));
+        return;
+    };
+    // With no linger, closing sends a reset instead of a FIN.
+    if let Err(err) = stream.set_zero_linger() {
+        debug!(error = %err, "set_zero_linger failed");
+    }
+    drop(stream);
+    on_reset(ConnectionState::New, &rule);
+}
+
 /// Sends `res`, or does what its [`ConnectionFate`] says instead.
 async fn carry_out(
     res: Response<ProxyBody>,
-    reset: &OfflineReset,
     kill: &Notify,
     stop: &mut watch::Receiver<bool>,
 ) -> Result<Response<ProxyBody>, Dropped> {
     match res.extensions().get::<ConnectionFate>() {
         None => Ok(res),
-        // The whole connection goes, HTTP/2 streams included, with a TCP
-        // reset once the socket is dropped.
+        // The whole connection goes, HTTP/2 streams included. The Offline
+        // layer has marked it, so dropping the socket sends a TCP reset.
         Some(ConnectionFate::Reset) => {
-            reset.set();
             kill.notify_one();
             Err(Dropped)
         }
@@ -186,32 +216,12 @@ async fn carry_out(
     }
 }
 
-/// What a connection needs to go down with the network.
-struct Offline {
-    signal: watch::Receiver<bool>,
-    reset: OfflineReset,
-    on_reset: Arc<dyn Fn(ConnectionState) + Send + Sync>,
-}
-
 /// Runs `conn` until it ends, a request on it resets it (`kill`), or the
 /// network goes offline. Dropping it drops the socket, which then resets.
-async fn watch_connection<C>(conn: C, remote: SocketAddr, kill: Arc<Notify>, offline: Offline)
+async fn watch_connection<C>(conn: C, remote: SocketAddr, kill: Arc<Notify>, offline: GoingOffline)
 where
     C: Future<Output = Result<(), BoxError>>,
 {
-    let Offline {
-        mut signal,
-        reset,
-        on_reset,
-    } = offline;
-    // The flag goes up before the connection is dropped, so the requests
-    // still on it see why they stopped.
-    let going_offline = async {
-        if signal.wait_for(|offline| *offline).await.is_err() {
-            return std::future::pending().await;
-        }
-        reset.set();
-    };
     tokio::select! {
         result = conn => {
             if let Err(err) = result {
@@ -219,10 +229,7 @@ where
             }
         }
         () = kill.notified() => debug!(client = %remote, "connection reset"),
-        () = going_offline => {
-            on_reset(ConnectionState::Open);
-            debug!(client = %remote, "connection reset, the network is offline");
-        }
+        () = offline.wait() => debug!(client = %remote, "connection reset, the network is offline"),
     }
 }
 

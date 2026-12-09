@@ -51,12 +51,17 @@ function Note(props: { event: RequestEvent }) {
     const timeout = e.applied.find((a) => a.module === "timeout");
     const upstream =
       e.upstream_status === null ? "" : ` The upstream had answered ${String(e.upstream_status)}.`;
-    if (e.applied.some((a) => a.module === "offline")) {
-      if (e.path === "(open connection)")
-        return "The network went offline while this connection was open, so Vulna reset it. Any request still on it broke off.";
-      return isConnectionEvent(e)
-        ? "An Offline rule that covers every request took the network down, so this connection was reset as soon as it opened, before a request got through. The app saw a connection reset."
-        : "An Offline rule reset the connection, so the app saw a connection reset. The request never reached the upstream.";
+    if (e.connection === "open")
+      return "The network went offline while this connection was open, so Vulna reset it. Any request still on it broke off.";
+    if (e.connection === "new")
+      return "An Offline rule that covers every request took the network down, so this connection was reset as soon as it opened, before a request got through. The app saw a connection reset.";
+    const offline = e.applied.some((a) => a.module === "offline");
+    if (offline && e.status === null) {
+      const upstream =
+        e.upstream_status === null
+          ? ""
+          : ` The upstream had answered ${String(e.upstream_status)}.`;
+      return `An Offline rule reset the connection before a response reached the app, so the app saw a connection reset.${upstream}`;
     }
     const throttle = e.applied.find((a) => a.module === "bandwidth");
     if (e.status === null) {

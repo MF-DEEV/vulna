@@ -315,6 +315,7 @@ mod tests {
             started_at_ms: 1_765_000_000_123,
             method: "GET".into(),
             path: "/api/orders?page=2".into(),
+            connection: None,
             upstream: Some("api".into()),
             upstream_status: Some(200),
             status: Some(200),

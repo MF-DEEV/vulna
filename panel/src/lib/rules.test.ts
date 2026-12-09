@@ -127,7 +127,9 @@ describe("rules", () => {
 
   test("only a sure catch-all Offline rule takes the network down", () => {
     const off = defaultRule("offline", "OFF-01");
-    expect(takesNetworkDown(off)).toBe(off.probability >= 100);
+    // A new Offline module starts as the whole network going down, switched off.
+    expect(off.probability).toBe(100);
+    expect(takesNetworkDown(off)).toBe(true);
     expect(takesNetworkDown({ ...off, probability: 100 })).toBe(true);
     expect(takesNetworkDown({ ...off, probability: 50 })).toBe(false);
     expect(takesNetworkDown({ ...off, probability: 100, path: "/api/**" })).toBe(false);

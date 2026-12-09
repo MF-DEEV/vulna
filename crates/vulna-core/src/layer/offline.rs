@@ -10,9 +10,10 @@ use tower::{Layer, Service};
 use super::BoxFuture;
 use crate::{
     body::{self, ProxyBody},
-    connection::ConnectionFate,
-    engine::Decision,
+    connection::{ConnectionFate, OfflineReset},
+    engine::{Applied, Decision},
     event::UpstreamOutcome,
+    rule::ModuleKind,
 };
 
 /// Resets the connection of a request an Offline rule caught, without calling
@@ -48,12 +49,17 @@ where
     }
 
     fn call(&mut self, req: Request<B>) -> Self::Future {
-        let offline = req
+        let rule = req
             .extensions()
             .get::<Arc<Decision>>()
-            .is_some_and(|d| d.offline());
-        if !offline {
+            .and_then(|d| d.get(ModuleKind::Offline))
+            .map(Applied::to_event);
+        let Some(rule) = rule else {
             return Box::pin(self.inner.call(req));
+        };
+        // The other requests on the connection go down with it.
+        if let Some(reset) = req.extensions().get::<OfflineReset>() {
+            reset.set(rule);
         }
         Box::pin(async move {
             let mut res = Response::new(body::empty());

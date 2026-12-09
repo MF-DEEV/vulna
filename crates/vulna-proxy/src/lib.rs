@@ -8,10 +8,10 @@ mod upstream;
 use std::{future::Future, io, sync::Arc};
 
 use tokio::net::TcpListener;
-use vulna_core::{Engine, EventSink, RequestEvent, pipeline};
+use vulna_core::{AppliedModule, Engine, EventSink, RequestEvent, pipeline};
 
 pub use forward::{ClientAddr, Forward};
-pub use server::{Gate, serve};
+pub use server::{Gate, OfflineRule, OnReset, serve};
 pub use upstream::{Upstream, UpstreamError, Upstreams};
 
 /// A configured proxy, ready to serve.
@@ -44,13 +44,10 @@ impl Proxy {
     ) -> io::Result<()> {
         let forward = Forward::new(Arc::clone(&self.upstreams))?;
         let service = pipeline(Arc::clone(&self.engine), Arc::clone(&sink)).service(forward);
-        let engine = Arc::clone(&self.engine);
         let gate = Gate {
             offline: self.engine.watch_offline(),
-            on_reset: Box::new(move |state| {
-                if let Some(applied) = engine.offline_everywhere() {
-                    sink.record(RequestEvent::reset_connection(&applied, state));
-                }
+            on_reset: Arc::new(move |state, rule: &AppliedModule| {
+                sink.record(RequestEvent::reset_connection(rule.clone(), state));
             }),
         };
         serve(listener, service, gate, shutdown).await

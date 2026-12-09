@@ -20,7 +20,7 @@ use crate::{
     body::{self, BoxError, End, ProxyBody, Tap, TapBody},
     capture::{Exchange, Side},
     connection::{ConnectionFate, OfflineReset},
-    engine::Decision,
+    engine::{Applied, Decision},
     event::{AppliedModule, BodyOutcome, BodyState, EventSink, RequestEvent, UpstreamOutcome},
     headers::upgrade_protocol,
     mutate::MutationReport,
@@ -213,14 +213,13 @@ fn note_response(event: &mut RequestEvent, res: &Response<ProxyBody>) -> bool {
             event.injected_ms = 0.0;
             return true;
         }
-        let (error, tag) = match fate {
-            ConnectionFate::Close | ConnectionFate::Reset => {
-                ("Vulna closed the connection without a response", "dropped")
-            }
-            ConnectionFate::Hang => (
+        let (error, tag) = if *fate == ConnectionFate::Hang {
+            (
                 "Vulna is holding the connection open and will not answer",
                 "hung",
-            ),
+            )
+        } else {
+            ("Vulna closed the connection without a response", "dropped")
         };
         event.error = Some(error.to_owned());
         // Only the waits and the drop itself reached the app.
@@ -265,24 +264,14 @@ fn new_event<B>(id: u64, req: &Request<B>, decision: &Decision) -> RequestEvent 
             .uri()
             .path_and_query()
             .map_or_else(|| req.uri().path().to_owned(), ToString::to_string),
+        connection: None,
         upstream: None,
         upstream_status: None,
         status: None,
         upstream_ms: 0.0,
         injected_ms: millis(decision.added_latency()),
         total_ms: 0.0,
-        applied: decision
-            .applied()
-            .iter()
-            .map(|a| AppliedModule {
-                rule_id: a.rule_id.to_string(),
-                module: a.kind,
-                tag: a.tag(),
-                path: a.path.to_string(),
-                method: a.method.as_deref().map(str::to_owned),
-                probability: a.probability.get(),
-            })
-            .collect(),
+        applied: decision.applied().iter().map(Applied::to_event).collect(),
         error: None,
         upgrade: upgrade_protocol(req.headers()).is_some(),
         body: None,
@@ -345,10 +334,17 @@ impl Tap for Delivered {
     }
 
     fn end(mut self, end: End) {
+        let reset_by = match end {
+            End::Dropped => self.reset.as_ref().and_then(OfflineReset::rule).cloned(),
+            _ => None,
+        };
+        if let Some(rule) = &reset_by {
+            blame(&mut self.event, rule);
+        }
         let (state, error) = match end {
             End::Complete => (BodyState::Complete, None),
             End::Failed(error) => (BodyState::Failed, Some(error)),
-            End::Dropped if self.reset.as_ref().is_some_and(OfflineReset::is_set) => {
+            End::Dropped if reset_by.is_some() => {
                 (BodyState::Failed, Some(OFFLINE_RESET.to_owned()))
             }
             End::Dropped if self.ends_when_dropped => (BodyState::Complete, None),
@@ -384,6 +380,18 @@ struct Pending {
 /// Why a request or body stopped when an Offline rule reset its connection.
 const OFFLINE_RESET: &str = "an Offline rule reset the connection";
 
+/// Lists the Offline rule that reset the connection under a request: it may
+/// have fired on another request, or for the whole network.
+fn blame(event: &mut RequestEvent, rule: &AppliedModule) {
+    if !event
+        .applied
+        .iter()
+        .any(|a| a.module == ModuleKind::Offline)
+    {
+        event.applied.push(rule.clone());
+    }
+}
+
 impl Drop for Pending {
     fn drop(&mut self) {
         if let Some(mut event) = self.event.take() {
@@ -396,7 +404,8 @@ impl Drop for Pending {
                 .retain(|a| matches!(a.module, ModuleKind::Latency | ModuleKind::Bandwidth));
             event.error = Some(if std::thread::panicking() {
                 "the proxy failed while handling the request".to_owned()
-            } else if self.reset.as_ref().is_some_and(OfflineReset::is_set) {
+            } else if let Some(rule) = self.reset.as_ref().and_then(OfflineReset::rule) {
+                blame(&mut event, rule);
                 OFFLINE_RESET.to_owned()
             } else {
                 "client closed the connection before the response".to_owned()

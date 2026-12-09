@@ -233,6 +233,7 @@ mod tests {
             started_at_ms: 0,
             method: "GET".into(),
             path: "/".into(),
+            connection: None,
             upstream: None,
             upstream_status: None,
             status: Some(200),

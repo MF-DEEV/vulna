@@ -11,7 +11,7 @@ export const isBroken = (e: RequestEvent): boolean => e.applied.length > 0;
 export const isFaulty = (e: RequestEvent): boolean => isBroken(e) || e.body?.state === "failed";
 
 /** A connection an Offline rule reset as a whole, logged without a request. */
-export const isConnectionEvent = (e: RequestEvent): boolean => e.method === "-";
+export const isConnectionEvent = (e: RequestEvent): boolean => e.connection !== null;
 
 /** Text label for one fired module, e.g. `+1200ms` or `500 injected`. */
 export function moduleTag(a: AppliedModule): string {
