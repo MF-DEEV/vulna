@@ -1,4 +1,5 @@
 import { createEffect, createMemo, createSignal, on, onCleanup, onMount, Show } from "solid-js";
+import type { DeviceSource } from "../bindings/DeviceSource";
 import type { DeviceStatus } from "../bindings/DeviceStatus";
 import type { FrontendInfo } from "../bindings/FrontendInfo";
 import type { ScreenshotInfo } from "../bindings/ScreenshotInfo";
@@ -149,12 +150,13 @@ export function DeviceStage(props: {
             { value: "frame", label: "Frame" },
             { value: "chromium", label: "Chromium" },
             { value: "android", label: "Android" },
+            { value: "ios", label: "iOS" },
           ]}
           value={source()}
           disabled={false}
           onPick={setSource}
         />
-        <Show when={source() !== "android"}>
+        <Show when={source() === "frame" || source() === "chromium"}>
           <Choice
             label="Screen size"
             options={PRESETS.map((p) => ({ value: p.id, label: p.label }))}
@@ -191,7 +193,7 @@ export function DeviceStage(props: {
           <Show when={props.device}>
             {(device) => (
               <DeviceScreen
-                source={source() === "android" ? "android" : "chromium"}
+                source={source() === "frame" ? "chromium" : (source() as DeviceSource)}
                 device={device()}
                 online={props.online}
                 frontendUrl={props.frontend?.url ?? null}

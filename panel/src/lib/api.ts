@@ -10,6 +10,8 @@ import type { MutationPreview } from "../bindings/MutationPreview";
 import type { Playback } from "../bindings/Playback";
 import type { ScenarioConfig } from "../bindings/ScenarioConfig";
 import type { StartAndroidRequest } from "../bindings/StartAndroidRequest";
+import type { StartIosRequest } from "../bindings/StartIosRequest";
+import type { IosDevice } from "../bindings/IosDevice";
 import type { StartBrowserRequest } from "../bindings/StartBrowserRequest";
 import type { StartRequest } from "../bindings/StartRequest";
 import type { RuleConfig } from "../bindings/RuleConfig";
@@ -112,6 +114,8 @@ export const api = {
   startAndroid: (request: StartAndroidRequest) =>
     call<DeviceStatus>("POST", "/api/device/android", request),
   androidDevices: () => call<AndroidDevice[]>("GET", "/api/device/android/devices"),
+  startIos: (request: StartIosRequest) => call<DeviceStatus>("POST", "/api/device/ios", request),
+  iosDevices: () => call<IosDevice[]>("GET", "/api/device/ios/devices"),
   deviceCommand: (command: DeviceCommand) =>
     call<undefined>("POST", "/api/device/command", command),
   setScreenshots: (enabled: boolean) =>

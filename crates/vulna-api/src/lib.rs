@@ -22,6 +22,8 @@
 //! | POST, DELETE | `/api/device/browser` | start Chromium, stop whichever device runs |
 //! | POST, DELETE | `/api/device/android` | mirror an Android device, stop whichever runs |
 //! | GET | `/api/device/android/devices` | the Android devices adb sees |
+//! | POST, DELETE | `/api/device/ios` | mirror an iOS Simulator, stop whichever runs |
+//! | GET | `/api/device/ios/devices` | the iOS Simulators `simctl` knows |
 //! | POST | `/api/device/command` | input and navigation for the device |
 //! | GET | `/api/device/frame?at=MS&pick=at` | the recorded frame at a moment, a JPEG or a clip |
 //! | GET, PUT | `/api/device/screenshots` | list them, switch them on or off |
@@ -197,7 +199,7 @@ async fn connect_device(
             },
             update = updates.recv() => match update {
                 Ok(DeviceUpdate::Status(device)) => {
-                    let _ = hub.send(ServerMessage::Device { device });
+                    let _ = hub.send(ServerMessage::Device { device: *device });
                 }
                 Ok(DeviceUpdate::Screenshot(screenshot)) => {
                     let _ = hub.send(ServerMessage::Screenshot { screenshot });
@@ -259,6 +261,8 @@ pub fn router(state: AppState) -> Router {
             post(device::start_android).delete(device::stop),
         )
         .route("/device/android/devices", get(device::android_devices))
+        .route("/device/ios", post(device::start_ios).delete(device::stop))
+        .route("/device/ios/devices", get(device::ios_devices))
         .route("/device/command", post(device::command))
         .route("/device/frame", get(device::frame))
         .route(

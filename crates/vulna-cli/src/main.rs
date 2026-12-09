@@ -177,20 +177,31 @@ fn engine(config: &vulna_core::Config) -> anyhow::Result<Arc<Engine>> {
     Ok(engine)
 }
 
-/// The Device view's browser, Android tools and screenshots: what the config
-/// names, else what Playwright, the Android SDK and scrcpy installed. An
-/// Android device reaches the proxy and the frontend as its own localhost,
-/// through adb.
+/// The Device view's browser, Android and iOS tools and screenshots: what
+/// the config names, else what Playwright, the Android SDK, scrcpy and idb
+/// installed. An Android device reaches the proxy and the frontend as its
+/// own localhost, through adb; an iOS Simulator shares the Mac's network.
 fn device(config: &vulna_core::Config, proxy: u16, frontend: Option<u16>) -> Arc<Device> {
     let reverse = std::iter::once(proxy).chain(frontend).collect();
     let chromium = vulna_device::chromium::find(config.device.chromium.as_deref());
     let android = vulna_device::android::find_adb(config.device.adb.as_deref()).zip(
         vulna_device::android::find_server(config.device.scrcpy_server.as_deref()),
     );
+    let ios = vulna_device::ios::find_xcrun()
+        .zip(vulna_device::ios::find_idb(config.device.idb.as_deref()))
+        .zip(vulna_device::ios::find_companion(
+            config.device.idb_companion.as_deref(),
+        ))
+        .map(|((xcrun, idb), companion)| vulna_device::ios::Tools {
+            xcrun,
+            idb,
+            companion,
+        });
     Device::new(DeviceOptions {
         chromium,
         android: android.map(|(adb, server)| vulna_device::android::Tools { adb, server }),
         reverse,
+        ios,
         screenshots: config.device.screenshots,
     })
 }

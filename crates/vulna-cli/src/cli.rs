@@ -82,6 +82,16 @@ pub(crate) struct Cli {
     #[arg(long, value_name = "PATH", env = "VULNA_SCRCPY_SERVER")]
     pub(crate) scrcpy_server: Option<PathBuf>,
 
+    /// The idb client, for the Device view's iOS Simulators [default:
+    /// `[device] idb` in vulna.toml, else the one on PATH or in ~/.local/bin].
+    #[arg(long, value_name = "PATH", env = "VULNA_IDB")]
+    pub(crate) idb: Option<PathBuf>,
+
+    /// The idb companion, for iOS Simulators [default: `[device] idb_companion`
+    /// in vulna.toml, else the one on PATH or Homebrew's].
+    #[arg(long, value_name = "PATH", env = "VULNA_IDB_COMPANION")]
+    pub(crate) idb_companion: Option<PathBuf>,
+
     /// Keep the Device view's screen whenever a module fires on a request.
     #[arg(long)]
     pub(crate) screenshots: bool,
@@ -216,6 +226,12 @@ impl Cli {
         if let Some(path) = &self.scrcpy_server {
             config.device.scrcpy_server = Some(path.clone());
         }
+        if let Some(path) = &self.idb {
+            config.device.idb = Some(path.clone());
+        }
+        if let Some(path) = &self.idb_companion {
+            config.device.idb_companion = Some(path.clone());
+        }
     }
 }
 
@@ -225,6 +241,8 @@ fn check_device_paths(config: &vulna_core::Config) -> anyhow::Result<()> {
         ("Chromium", config.device.chromium.as_deref()),
         ("adb", config.device.adb.as_deref()),
         ("scrcpy server", config.device.scrcpy_server.as_deref()),
+        ("idb", config.device.idb.as_deref()),
+        ("idb_companion", config.device.idb_companion.as_deref()),
     ];
     for (what, path) in named {
         if let Some(path) = path
@@ -388,9 +406,18 @@ mod tests {
             "/opt/adb",
             "--scrcpy-server",
             "/opt/scrcpy-server",
+            "--idb",
+            "/opt/idb",
+            "--idb-companion",
+            "/opt/idb_companion",
         ])
         .apply(&mut config);
         assert_eq!(config.device.adb, Some(PathBuf::from("/opt/adb")));
+        assert_eq!(config.device.idb, Some(PathBuf::from("/opt/idb")));
+        assert_eq!(
+            config.device.idb_companion,
+            Some(PathBuf::from("/opt/idb_companion"))
+        );
         assert_eq!(
             config.device.scrcpy_server,
             Some(PathBuf::from("/opt/scrcpy-server"))

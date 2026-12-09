@@ -2,6 +2,7 @@
 import type { AndroidTools } from "./AndroidTools";
 import type { BrowserState } from "./BrowserState";
 import type { DeviceSource } from "./DeviceSource";
+import type { IosTools } from "./IosTools";
 import type { RecordingInfo } from "./RecordingInfo";
 import type { ScreenshotSettings } from "./ScreenshotSettings";
 import type { Viewport } from "./Viewport";
@@ -34,4 +35,4 @@ url: string | null, viewport: Viewport | null,
  * Whose recording `recording` is: the source's, or, when it recorded
  * nothing (it failed to start, say), the other one's.
  */
-recorded: DeviceSource | null, recording: RecordingInfo, screenshots: ScreenshotSettings, android: AndroidTools, };
+recorded: DeviceSource | null, recording: RecordingInfo, screenshots: ScreenshotSettings, android: AndroidTools, ios: IosTools, };

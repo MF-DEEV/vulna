@@ -3,4 +3,4 @@
 /**
  * What shows the app.
  */
-export type DeviceSource = "chromium" | "android";
+export type DeviceSource = "chromium" | "android" | "ios";

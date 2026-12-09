@@ -64,6 +64,16 @@ pub enum DeviceSource {
     Chromium,
     /// An Android phone or emulator, mirrored with scrcpy.
     Android,
+    /// An iOS Simulator, mirrored with idb.
+    Ios,
+}
+
+impl DeviceSource {
+    /// Whether its screen comes as H.264, which the panel decodes.
+    #[must_use]
+    pub fn is_video(self) -> bool {
+        matches!(self, Self::Android | Self::Ios)
+    }
 }
 
 /// What Android mirroring needs, as found on this machine.
@@ -75,6 +85,17 @@ pub struct AndroidTools {
     pub scrcpy_server: Option<String>,
     /// The device being mirrored, by serial, and its name.
     pub serial: Option<String>,
+    pub name: Option<String>,
+}
+
+/// What iOS Simulator mirroring needs, as found on this machine.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct IosTools {
+    pub idb: Option<String>,
+    pub idb_companion: Option<String>,
+    /// The simulator being mirrored, by UDID, and its name.
+    pub udid: Option<String>,
     pub name: Option<String>,
 }
 
@@ -120,6 +141,7 @@ pub struct DeviceStatus {
     pub recording: RecordingInfo,
     pub screenshots: ScreenshotSettings,
     pub android: AndroidTools,
+    pub ios: IosTools,
 }
 
 /// Mirrors an Android device.
@@ -132,6 +154,21 @@ pub struct StartAndroidRequest {
     #[ts(optional)]
     pub serial: Option<String>,
     /// An `http` or `https` address to open in the device's browser.
+    #[serde(default)]
+    #[ts(optional)]
+    pub url: Option<String>,
+}
+
+/// Mirrors an iOS Simulator.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+#[ts(export)]
+pub struct StartIosRequest {
+    /// The simulator's UDID; the booted one, or the only one, when absent.
+    #[serde(default)]
+    #[ts(optional)]
+    pub udid: Option<String>,
+    /// An `http` or `https` address to open in the simulator's Safari.
     #[serde(default)]
     #[ts(optional)]
     pub url: Option<String>,

@@ -18,8 +18,8 @@ use tokio::sync::{broadcast::error::RecvError, mpsc::error::TrySendError};
 use tracing::debug;
 use vulna_device::{
     CLIP_TYPE, DeviceCommand, DeviceError, DeviceStatus, Pick, ScreenshotInfo, ScreenshotsRequest,
-    StartAndroidRequest, StartBrowserRequest, StreamItem, android::AndroidDevice,
-    video::CLIP_MAGIC,
+    StartAndroidRequest, StartBrowserRequest, StartIosRequest, StreamItem, android::AndroidDevice,
+    ios::IosDevice, video::CLIP_MAGIC,
 };
 
 use crate::{
@@ -41,11 +41,13 @@ impl From<DeviceError> for ApiError {
             | DeviceError::NotRunning
             | DeviceError::Stopped
             | DeviceError::NoChromium
-            | DeviceError::NoAndroid => StatusCode::CONFLICT,
+            | DeviceError::NoAndroid
+            | DeviceError::NoIos => StatusCode::CONFLICT,
             DeviceError::Invalid(_) => StatusCode::UNPROCESSABLE_ENTITY,
-            DeviceError::Launch(_) | DeviceError::Android(_) | DeviceError::Browser(_) => {
-                StatusCode::BAD_GATEWAY
-            }
+            DeviceError::Launch(_)
+            | DeviceError::Android(_)
+            | DeviceError::Ios(_)
+            | DeviceError::Browser(_) => StatusCode::BAD_GATEWAY,
         };
         ApiError::new(status, err.to_string())
     }
@@ -73,6 +75,19 @@ pub(crate) async fn android_devices(
     State(state): State<AppState>,
 ) -> Result<Json<Vec<AndroidDevice>>, ApiError> {
     Ok(Json(state.device.android_devices().await?))
+}
+
+pub(crate) async fn start_ios(
+    State(state): State<AppState>,
+    ApiJson(request): ApiJson<StartIosRequest>,
+) -> Result<Json<DeviceStatus>, ApiError> {
+    Ok(Json(state.device.start_ios(request).await?))
+}
+
+pub(crate) async fn ios_devices(
+    State(state): State<AppState>,
+) -> Result<Json<Vec<IosDevice>>, ApiError> {
+    Ok(Json(state.device.ios_devices().await?))
 }
 
 pub(crate) async fn stop(State(state): State<AppState>) -> Json<DeviceStatus> {

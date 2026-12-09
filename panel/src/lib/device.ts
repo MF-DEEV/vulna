@@ -143,8 +143,8 @@ export function frameMessage(data: unknown, origin: string): string | null {
 
 const STORAGE_KEY = "vulna.device";
 
-/** What shows the app: a frame in the panel, Vulna's own Chromium, or Android. */
-export type Source = "frame" | "chromium" | "android";
+/** What shows the app: a frame in the panel, Vulna's own Chromium, Android or iOS. */
+export type Source = "frame" | "chromium" | "android" | "ios";
 
 export interface DevicePrefs {
   preset: Preset;
@@ -161,7 +161,9 @@ export function loadPrefs(): DevicePrefs {
     const parsed = JSON.parse(raw) as Partial<DevicePrefs>;
     const preset = PRESETS.find((p) => p.id === parsed.preset)?.id ?? fallback.preset;
     const source =
-      parsed.source === "chromium" || parsed.source === "android" ? parsed.source : "frame";
+      parsed.source === "chromium" || parsed.source === "android" || parsed.source === "ios"
+        ? parsed.source
+        : "frame";
     return { preset, rotated: parsed.rotated === true, source };
   } catch {
     return fallback;

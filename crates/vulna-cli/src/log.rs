@@ -24,7 +24,7 @@ pub(crate) struct Banner<'a> {
     pub(crate) upstreams: &'a Upstreams,
     /// The frontend for the Device view and where it is served.
     pub(crate) frontend: Option<(&'a Frontend, &'a SocketAddr)>,
-    /// What the Device view can run: Chromium, adb and scrcpy's server.
+    /// What the Device view can run: Chromium, adb and scrcpy's server, idb.
     pub(crate) device: &'a vulna_device::DeviceStatus,
     pub(crate) engine: &'a Engine,
     pub(crate) scenarios: usize,
@@ -81,6 +81,9 @@ pub(crate) fn banner(b: &Banner<'_>) {
     }
     if let (Some(adb), Some(server)) = (&b.device.android.adb, &b.device.android.scrcpy_server) {
         let _ = writeln!(out, "  android   {adb}, {server}");
+    }
+    if let (Some(idb), Some(companion)) = (&b.device.ios.idb, &b.device.ios.idb_companion) {
+        let _ = writeln!(out, "  ios       {idb}, {companion}");
     }
     if let Some(path) = b.config {
         let _ = writeln!(out, "  config    {}", path.display());

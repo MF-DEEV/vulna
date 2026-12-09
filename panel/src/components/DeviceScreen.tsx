@@ -9,7 +9,6 @@ import {
   Show,
   untrack,
 } from "solid-js";
-import type { AndroidDevice } from "../bindings/AndroidDevice";
 import type { DeviceSource } from "../bindings/DeviceSource";
 import type { DeviceStatus } from "../bindings/DeviceStatus";
 import type { Viewport } from "../bindings/Viewport";
@@ -49,11 +48,22 @@ const BUTTONS = ["left", "middle", "right"] as const;
 const NO_DECODER =
   "This browser can't decode the device's screen. It needs WebCodecs, which recent Chrome, Edge, Safari and Firefox have on a secure page: open the panel on localhost rather than on a network address.";
 
-const NAMES: Record<DeviceSource, string> = { chromium: "Chromium", android: "the Android device" };
+const NAMES: Record<DeviceSource, string> = {
+  chromium: "Chromium",
+  android: "the Android device",
+  ios: "the iOS Simulator",
+};
+
+/** A device the picker offers. */
+interface Pickable {
+  id: string;
+  label: string;
+  usable: boolean;
+}
 
 /**
- * The app on a device: Vulna's own headless Chromium, or an Android phone or
- * emulator. The live screen takes pointer and keyboard input, and the
+ * The app on a device: Vulna's own headless Chromium, an Android phone or
+ * emulator, or an iOS Simulator. The live screen takes pointer and keyboard input, and the
  * recording behind it is what a picked request seeks to.
  */
 export function DeviceScreen(props: {
@@ -96,6 +106,16 @@ export function DeviceScreen(props: {
   const busyElsewhere = () =>
     !mine() && (props.device.browser === "running" || props.device.browser === "starting");
   const android = () => props.source === "android";
+  const ios = () => props.source === "ios";
+  /** A phone streams H.264 and keeps its own screen size. */
+  const phone = () => android() || ios();
+  /** What starting this source needs was found. */
+  const ready = () =>
+    android()
+      ? !!props.device.android.adb && !!props.device.android.scrcpy_server
+      : ios()
+        ? !!props.device.ios.idb && !!props.device.ios.idb_companion
+        : !!props.device.chromium;
   const viewport = () => viewportFor(props.preset, props.rotated, box());
   const [error, setError] = createSignal<string | null>(null);
   const [busy, setBusy] = createSignal(false);
@@ -159,8 +179,8 @@ export function DeviceScreen(props: {
     setReplayAt(null);
     setShownAt(null);
     drawing++;
-    // This screen shows Chromium and Android in turn; each keeps its own.
-    if (android()) {
+    // This screen shows Chromium and a phone in turn; each keeps its own.
+    if (phone()) {
       if (lastVideo) paint(lastVideo, lastVideo.displayWidth, lastVideo.displayHeight);
     } else if (lastLive) void draw(lastLive);
   };
@@ -226,7 +246,7 @@ export function DeviceScreen(props: {
     // Each device's screen starts without the last one's decoding trouble.
     setDecodeError(null);
     if (!running() || !props.online) return;
-    if (android() && !canDecodeVideo()) {
+    if (phone() && !canDecodeVideo()) {
       setDecodeError(NO_DECODER);
       return;
     }
@@ -281,8 +301,8 @@ export function DeviceScreen(props: {
   let resize: ReturnType<typeof setTimeout> | undefined;
   const resizeTo = (wanted: Viewport, force: boolean) => {
     clearTimeout(resize);
-    // An Android device keeps its own screen size.
-    if (android()) return;
+    // A phone keeps its own screen size.
+    if (phone()) return;
     resize = setTimeout(() => {
       if (!running() || (!force && sameViewport(props.device.viewport, wanted))) return;
       void api.deviceCommand({ type: "viewport", viewport: wanted }).then((r) => {
@@ -315,24 +335,54 @@ export function DeviceScreen(props: {
     clearTimeout(resize);
   });
 
-  /** Android devices adb sees, and the one picked. */
-  const [devices, setDevices] = createSignal<AndroidDevice[]>([]);
-  const [serial, setSerial] = createSignal<string | null>(null);
+  /** The devices adb or simctl lists, and the one picked. */
+  const [devices, setDevices] = createSignal<Pickable[]>([]);
+  const [picked, setPicked] = createSignal<string | null>(null);
   const listDevices = async () => {
-    const r = await api.androidDevices();
+    const r = android()
+      ? await api.androidDevices().then((r) =>
+          r.ok
+            ? {
+                ok: true as const,
+                value: r.value.map((d) => ({
+                  id: d.serial,
+                  label: `${d.model ?? d.serial} (${d.serial}${d.state === "device" ? "" : `, ${d.state}`})`,
+                  usable: d.state === "device",
+                })),
+              }
+            : r,
+        )
+      : await api.iosDevices().then((r) =>
+          r.ok
+            ? {
+                ok: true as const,
+                value: r.value.map((d) => ({
+                  id: d.udid,
+                  label: `${d.name}, ${d.runtime}${d.state === "Booted" ? "" : ` (${d.state.toLowerCase()})`}`,
+                  usable: true,
+                })),
+              }
+            : r,
+        );
     if (!r.ok) {
       setError(r.message);
       return;
     }
     setDevices(r.value);
-    const ready = r.value.filter((d) => d.state === "device");
-    if (!ready.some((d) => d.serial === serial())) setSerial(ready[0]?.serial ?? null);
+    const usable = r.value.filter((d) => d.usable);
+    if (!usable.some((d) => d.id === picked())) setPicked(usable[0]?.id ?? null);
   };
   // Listed when the picker shows, not on every status update.
   const wantDevices = createMemo(
-    () => android() && props.online && !!props.device.android.adb && !running(),
+    () =>
+      phone() &&
+      props.online &&
+      !running() &&
+      (android() ? !!props.device.android.adb : !!props.device.ios.idb),
   );
   createEffect(() => {
+    // Each source lists its own devices.
+    setDevices([]);
     if (wantDevices()) void listDevices();
   });
 
@@ -340,12 +390,11 @@ export function DeviceScreen(props: {
     setBusy(true);
     const url = startUrl(props.frontendUrl);
     let r;
+    const pick = picked();
     if (android()) {
-      const picked = serial();
-      r = await api.startAndroid({
-        ...(picked ? { serial: picked } : {}),
-        ...(url ? { url } : {}),
-      });
+      r = await api.startAndroid({ ...(pick ? { serial: pick } : {}), ...(url ? { url } : {}) });
+    } else if (ios()) {
+      r = await api.startIos({ ...(pick ? { udid: pick } : {}), ...(url ? { url } : {}) });
     } else {
       // A stage not laid out yet has no size to fill.
       const start = visible() ? viewport() : viewportFor("laptop", false, box());
@@ -435,8 +484,8 @@ export function DeviceScreen(props: {
 
   /** The screen in CSS pixels, fitted into the stage inside the bezel. */
   const fitted = createMemo(() => {
-    const b = presetInfo(android() ? "phone" : props.preset).bezel;
-    const v = android() ? (props.device.viewport ?? viewport()) : viewport();
+    const b = presetInfo(phone() ? "phone" : props.preset).bezel;
+    const v = phone() ? (props.device.viewport ?? viewport()) : viewport();
     const frame = drawn();
     // An older frame may have another shape than the current size.
     const natural =
@@ -482,7 +531,7 @@ export function DeviceScreen(props: {
           Reload
         </button>
         <label class="sr-only" for="dv-browser-address">
-          {android() ? "Address to open on the device" : "Address in Vulna's browser"}
+          {phone() ? "Address to open on the device" : "Address in Vulna's browser"}
         </label>
         <input
           id="dv-browser-address"
@@ -504,16 +553,11 @@ export function DeviceScreen(props: {
               type="button"
               class="btn"
               disabled={
-                busy() ||
-                !props.online ||
-                busyElsewhere() ||
-                (android()
-                  ? !props.device.android.adb || !props.device.android.scrcpy_server || !serial()
-                  : !props.device.chromium)
+                busy() || !props.online || busyElsewhere() || !ready() || (phone() && !picked())
               }
               onClick={() => void start()}
             >
-              {android() ? "Mirror" : "Start Chromium"}
+              {phone() ? "Mirror" : "Start Chromium"}
             </button>
           }
         >
@@ -527,25 +571,24 @@ export function DeviceScreen(props: {
           </button>
         </Show>
       </form>
-      <Show when={android() && props.device.android.adb && !running()}>
+      <Show when={wantDevices()}>
         <div class="dv-devices">
           <label for="dv-device-pick">Device</label>
           <select
             id="dv-device-pick"
             class="mono"
-            value={serial() ?? ""}
-            onChange={(ev) => setSerial(ev.currentTarget.value || null)}
+            value={picked() ?? ""}
+            onChange={(ev) => setPicked(ev.currentTarget.value || null)}
           >
             <For each={devices()}>
               {(d) => (
-                <option value={d.serial} disabled={d.state !== "device"}>
-                  {d.model ?? d.serial} ({d.serial}
-                  {d.state === "device" ? "" : `, ${d.state}`})
+                <option value={d.id} disabled={!d.usable}>
+                  {d.label}
                 </option>
               )}
             </For>
             <Show when={devices().length === 0}>
-              <option value="">No device connected</option>
+              <option value="">{android() ? "No device connected" : "No simulator found"}</option>
             </Show>
           </select>
           <button type="button" class="btn ghost" onClick={() => void listDevices()}>
@@ -570,7 +613,7 @@ export function DeviceScreen(props: {
           </p>
         )}
       </Show>
-      <Show when={android() && decodeError()}>
+      <Show when={phone() && decodeError()}>
         {(message) => (
           <p class="field-error dv-error" role="alert">
             {message()}
@@ -606,20 +649,21 @@ export function DeviceScreen(props: {
             fallback={
               <div class="dv-empty">
                 <div class="glyph" aria-hidden="true" />
-                <Show
-                  when={android()}
-                  fallback={<ChromiumIntro chromium={props.device.chromium} />}
-                >
-                  <AndroidIntro
-                    ready={!!props.device.android.adb && !!props.device.android.scrcpy_server}
-                  />
+                <Show when={android()}>
+                  <AndroidIntro ready={ready()} />
+                </Show>
+                <Show when={ios()}>
+                  <IosIntro ready={ready()} />
+                </Show>
+                <Show when={!phone()}>
+                  <ChromiumIntro chromium={props.device.chromium} />
                 </Show>
               </div>
             }
           >
             <div
               class="dv-device"
-              classList={{ [`dv-${android() ? "phone" : props.preset}`]: true }}
+              classList={{ [`dv-${phone() ? "phone" : props.preset}`]: true }}
               style={{
                 width: `${String(fitted().width + fitted().bezel * 2)}px`,
                 height: `${String(fitted().height + fitted().bezel * 2)}px`,
@@ -866,5 +910,32 @@ function Gallery(props: {
         </ul>
       </Show>
     </div>
+  );
+}
+
+function IosIntro(props: { ready: boolean }) {
+  return (
+    <Show
+      when={props.ready}
+      fallback={
+        <>
+          <p>iOS Simulator mirroring needs a Mac with Xcode, and idb.</p>
+          <p>
+            Install idb with <code>pipx install fb-idb</code> and{" "}
+            <code>brew install facebook/fb/idb-companion</code>, or start Vulna with{" "}
+            <code>--idb</code> and <code>--idb-companion</code>.
+          </p>
+        </>
+      }
+    >
+      <p>Vulna can mirror an iOS Simulator, and boots it if it isn't running.</p>
+      <p>
+        It records the screen as you use the app and opens your frontend in the simulator's Safari.
+        The simulator shares this Mac's network, so it reaches Vulna as localhost.
+      </p>
+      <Show when={!canDecodeVideo()}>
+        <p>{NO_DECODER}</p>
+      </Show>
+    </Show>
   );
 }

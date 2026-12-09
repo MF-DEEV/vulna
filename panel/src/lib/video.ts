@@ -1,5 +1,5 @@
 /**
- * Android's screen arrives as H.264, which the browser decodes with
+ * A phone's screen (Android, or an iOS Simulator) arrives as H.264, which the browser decodes with
  * WebCodecs: live from the device stream, and as clips (a key frame and the
  * frames up to a moment) from the recording.
  */
@@ -25,7 +25,7 @@ export interface Clip {
   packets: VideoPacket[];
 }
 
-/** Whether this browser can decode Android's screen. */
+/** Whether this browser can decode a phone's screen. */
 export const canDecodeVideo = (): boolean => typeof VideoDecoder === "function";
 
 /** Reads a clip; see `encode_clip` in vulna-device for the layout. */
