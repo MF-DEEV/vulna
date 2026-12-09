@@ -197,7 +197,8 @@ describe("timeline", () => {
     const s = scenario({ ...block("network", 0, 1), name: "tunnel" }, block("api", 0, 1));
     expect(activeLabel(s, [0, 1])).toBe("tunnel, Offline");
     expect(activeLabel(s, [5])).toBe("");
-    expect(activeLabel(undefined, [0])).toBe("");
+    expect(activeLabel(undefined, [0, 1])).toBe("2 blocks on");
+    expect(activeLabel(undefined, [])).toBe("");
   });
 
   test("new ids skip the taken ones", () => {

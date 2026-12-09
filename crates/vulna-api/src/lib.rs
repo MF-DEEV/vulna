@@ -9,10 +9,11 @@
 //! | GET | `/api/events?limit=N&after=SEQ` | newest requests, or the page after `SEQ` |
 //! | GET | `/api/events/{seq}/body?run=RUN_ID` | captured headers and bodies of one request |
 //! | PUT | `/api/capture` | `{"enabled": bool}` |
+//! | GET | `/api/har?broken=true` | the request log as a HAR file |
 //! | GET, POST | `/api/scenarios` | list, create |
 //! | GET, PUT, DELETE | `/api/scenarios/{id}` | read (presets too), replace (may rename), delete |
 //! | GET | `/api/scenarios/{id}/export?format=toml` | the scenario and the rules it uses, as a file |
-//! | POST | `/api/import` | a scenario file, with the rules it uses, in one step |
+//! | POST | `/api/import` | a scenario file, with the rules it uses, in one step (`rename` takes free ids) |
 //! | GET | `/api/presets` | the built-in scenarios |
 //! | GET | `/api/playback` | where the player is |
 //! | POST | `/api/playback/{start,pause,resume,stop,seek,loop}` | drive the player |

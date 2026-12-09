@@ -229,11 +229,13 @@ Vulna ships read-only presets. To change one, save a copy under your own id. The
 
 ### Sharing a scenario
 
-"Export TOML" (or "JSON") in the Scenarios view downloads a scenario together with the Rack rules its blocks use, as `[[rule]]` and `[[scenario]]` tables you could paste into a `vulna.toml`. Presets export the same way. "Import a file" takes such a file in either format, or a file of your own with one `[[scenario]]` table, and adds the scenario and the rules it uses in one step. Either all of it goes in, or nothing does:
+"Export TOML" (or "JSON") in the Scenarios view downloads a scenario together with the Rack rules its blocks use, as `[[rule]]` and `[[scenario]]` tables you could paste into a `vulna.toml`. Presets export the same way. "Import a file" takes such a file in either format, or a whole `vulna.toml` with one `[[scenario]]` (its other settings stay out), and adds the scenario and the rules it uses in one step. Either all of it goes in, or nothing does:
 
 - A rule the Rack already has with the same settings is used as it is. A new one is added switched off; it fires inside its blocks either way, and turning it on in the Rack stays your choice.
 - Rules in the file that the scenario doesn't use are left out.
-- When the scenario's id, or a rule's id, is taken by something different, the import is refused. "Import under new ids" then takes the next free ones (`ride-2`, `orders-500-2`), and the scenario's references follow. A preset comes in under its name without `preset:`.
+- A preset comes in as a scenario of your own, under its id without `preset:`.
+- Importing a scenario you already have, unchanged, changes nothing.
+- When the scenario's id, or a rule's id, is taken by something different, the import is refused with a 409. "Import under new ids" then takes the next free ones (`ride-2`, `orders-500-2`), and the scenario's references follow. A file that isn't a scenario, or a block that uses a rule neither the file nor the Rack has, gets a 422.
 
 ```
 curl -o ride.toml localhost:8090/api/scenarios/ride/export

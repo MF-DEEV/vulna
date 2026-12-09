@@ -1418,8 +1418,17 @@ async fn scenarios_export_and_import_with_their_rules() {
     assert!(!saved.rules[0].enabled);
     assert_eq!(to.engine.rules().len(), 1);
 
-    // Again, as JSON: the id is taken.
-    let text = json_export.to_string();
+    // The same file again changes nothing.
+    let (status, _) = to
+        .call("POST", "/api/import", Some(json!({ "text": toml_text })))
+        .await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert_eq!(to.saved().scenarios.len(), 1);
+
+    // A changed copy, as JSON: the id is taken.
+    let mut changed = json_export.clone();
+    changed["scenario"][0]["name"] = json!("Tunnel, longer");
+    let text = changed.to_string();
     let (status, body) = to
         .call("POST", "/api/import", Some(json!({ "text": text })))
         .await;

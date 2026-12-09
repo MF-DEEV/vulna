@@ -1,11 +1,27 @@
-import type { Playback } from "../bindings/Playback";
+import type { PlaybackState } from "../bindings/PlaybackState";
 
-/** A moment the playing scenario's active blocks changed, for the chart. */
-export interface ScenarioMark {
+/**
+ * What the player is doing, read off a `playback` message with the scenario
+ * as the panel knew it then: block indices shift when a scenario is edited,
+ * the names of the blocks that are on don't.
+ */
+export interface Snapshot {
+  scenario: string | null;
+  /** The scenario's display name. */
+  name: string;
+  state: PlaybackState;
+  /** The blocks that are on, as names or descriptions; empty when none. */
+  on: string;
   /** Vulna's clock, like `RequestEvent.started_at_ms`. */
   at_ms: number;
+}
+
+/** A moment the playing scenario's blocks changed, for the chart. */
+export interface ScenarioMark {
+  at_ms: number;
   scenario: string;
-  active: number[];
+  name: string;
+  on: string;
   /** The scenario started (or another one took over) here. */
   started: boolean;
   stopped: boolean;
@@ -17,39 +33,50 @@ const MARK_WINDOW_MS = 70_000;
 const MAX_MARKS = 100;
 
 /**
- * `marks` with one more when `now` changes the scenario, starts or stops it,
- * or changes the blocks under the playhead. Pausing, resuming and seeking
- * within the same blocks are not boundaries.
+ * `marks` with one more when `now` starts or stops a scenario, or changes
+ * which blocks are on. Pausing, resuming, seeking within the same blocks and
+ * edits that only renumber blocks are not boundaries. A rename while playing
+ * carries the earlier marks over to the new id.
  */
 export function addMark(
   marks: readonly ScenarioMark[],
-  before: Playback | undefined,
-  now: Playback,
+  before: Snapshot | undefined,
+  now: Snapshot,
 ): readonly ScenarioMark[] {
-  const scenario = now.scenario ?? before?.scenario;
-  if (!scenario) return marks;
-  // A rename while it plays: same run, new id. Earlier marks follow it.
+  const playing = (s: Snapshot | undefined) => s !== undefined && s.state !== "stopped";
   if (
+    playing(before) &&
+    playing(now) &&
     before?.scenario &&
     now.scenario &&
-    now.scenario !== before.scenario &&
-    before.state !== "stopped" &&
-    now.state !== "stopped" &&
-    now.length_ms === before.length_ms &&
-    now.active.join() === before.active.join()
+    before.scenario !== now.scenario &&
+    before.on === now.on
   ) {
-    const renamed = now.scenario;
-    return marks.map((m) => (m.scenario === before.scenario ? { ...m, scenario: renamed } : m));
+    const renamed = { scenario: now.scenario, name: now.name };
+    return marks.map((m) => (m.scenario === before.scenario ? { ...m, ...renamed } : m));
   }
-  const stopped = now.state === "stopped";
-  const started = !stopped && (now.scenario !== before?.scenario || before.state === "stopped");
-  const changed =
-    now.scenario !== before?.scenario ||
-    stopped !== (before.state === "stopped") ||
-    now.active.join() !== before.active.join();
+  const scenario = now.scenario ?? before?.scenario;
+  if (!scenario) return marks;
+  const stopped = !playing(now);
+  const started = !stopped && (!playing(before) || now.scenario !== before?.scenario);
+  const changed = started || (stopped && playing(before)) || (!stopped && now.on !== before?.on);
   if (!changed) return marks;
   return [
     ...marks.filter((m) => m.at_ms > now.at_ms - MARK_WINDOW_MS).slice(-(MAX_MARKS - 1)),
-    { at_ms: now.at_ms, scenario, active: now.active, started, stopped },
+    {
+      at_ms: now.at_ms,
+      scenario,
+      name: stopped ? (before?.name ?? now.name) : now.name,
+      on: now.on,
+      started,
+      stopped,
+    },
   ];
+}
+
+/** The chart label: starts and stops name the scenario, changes lead with what came on. */
+export function markLabel(m: ScenarioMark): string {
+  if (m.stopped) return `${m.name} stopped`;
+  if (m.started) return `${m.name} started${m.on ? `: ${m.on}` : ""}`;
+  return m.on || "no block on";
 }

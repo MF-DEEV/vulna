@@ -212,7 +212,11 @@ export function describeBlock(block: BlockConfig): string {
 
 /** What blocks `active` of `s` are: their names, or what they do. */
 export function activeLabel(s: ScenarioConfig | undefined, active: readonly number[]): string {
-  if (!s) return "";
+  // Not known yet (presets still loading, say): say how many.
+  if (!s)
+    return active.length > 0
+      ? `${String(active.length)} block${active.length === 1 ? "" : "s"} on`
+      : "";
   return active
     .flatMap((i) => {
       const b = s.block[i];

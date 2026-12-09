@@ -14,6 +14,7 @@ import { indexOfSeq } from "./lib/buffer";
 import { createLive } from "./lib/live";
 import { focusById, focusModule } from "./lib/focus";
 import { createRack } from "./lib/rack";
+import { addMark, markLabel, type ScenarioMark, type Snapshot } from "./lib/marks";
 import { createScenarios } from "./lib/scenarios";
 import { activeLabel, isPreset, scenarioLabel, scenarioLength } from "./lib/timeline";
 import { NETWORK_PROFILES, withProfile } from "./lib/rules";
@@ -92,22 +93,32 @@ export function App() {
   const findScenario = (id: string | null | undefined) =>
     id ? allScenarios().find((s) => s.id === id) : undefined;
   const loadedScenario = () => findScenario(live.status()?.playback.scenario);
-  /** Block changes as chart labels: `Subway tunnel: tunnel`, `Subway tunnel stopped`. */
-  const chartMarks = createMemo(() =>
-    live.marks().map((m) => {
-      const s = findScenario(m.scenario);
-      const name = s ? scenarioLabel(s) : m.scenario;
-      const on = activeLabel(s, m.active);
-      // Starts and stops name the scenario; changes within a run lead with
-      // what came on, which is what a narrow chart has room for.
-      const label = m.stopped
-        ? `${name} stopped`
-        : m.started
-          ? `${name} started${on ? `: ${on}` : ""}`
-          : on || "no block on";
-      return { atMs: m.at_ms, label };
-    }),
+  /**
+   * Block changes for the chart, worked out as each playback message arrives,
+   * against the scenario as it was then.
+   */
+  const [marks, setMarks] = createSignal<readonly ScenarioMark[]>([]);
+  let lastSnapshot: Snapshot | undefined;
+  createEffect(
+    on(
+      () => live.status()?.playback,
+      (p) => {
+        if (!p) return;
+        const s = findScenario(p.scenario);
+        const now: Snapshot = {
+          scenario: p.scenario,
+          name: s ? scenarioLabel(s) : (p.scenario ?? ""),
+          state: p.state,
+          on: activeLabel(s, p.active),
+          at_ms: p.at_ms,
+        };
+        // The first snapshot after loading is where things stand, not a change.
+        if (lastSnapshot) setMarks((all) => addMark(all, lastSnapshot, now));
+        lastSnapshot = now;
+      },
+    ),
   );
+  const chartMarks = createMemo(() => marks().map((m) => ({ atMs: m.at_ms, label: markLabel(m) })));
 
   const showView = (next: View) => {
     setView(next);

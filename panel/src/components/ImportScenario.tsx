@@ -54,7 +54,8 @@ export function ImportScenario(props: {
       return;
     }
     setError(result.message);
-    setClash(result.status === 409);
+    // Only a taken id is something new ids can fix.
+    setClash(result.status === 409 && (result.field === "id" || result.field === "rules"));
   };
 
   const read = async (input: HTMLInputElement) => {

@@ -1,6 +1,8 @@
 //! Moving a scenario between projects: export it with the Rack rules it uses,
 //! and import such a file in one step.
 
+use std::collections::HashSet;
+
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 use vulna_core::{BlockAction, RuleConfig, RuleSet, ScenarioConfig, scenario::PRESET_PREFIX};
@@ -91,13 +93,38 @@ pub fn render(bundle: &Bundle, format: Format) -> Result<String, ApiError> {
     }
 }
 
-/// Reads a TOML or JSON file: JSON when it starts with `{`.
+/// The rest of a `vulna.toml`, which an import leaves alone, so a whole
+/// project file can be imported for its scenario.
+const CONFIG_KEYS: [&str; 6] = ["seed", "armed", "proxy", "panel", "capture", "upstream"];
+
+/// Reads a TOML or JSON file: JSON when it starts with `{` (after any byte
+/// order mark).
 pub fn parse(text: &str) -> Result<Bundle, ApiError> {
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let bundle = if text.trim_start().starts_with('{') {
-        serde_json::from_str::<Bundle>(text)
+        let mut value: serde_json::Map<String, serde_json::Value> = serde_json::from_str(text)
+            .map_err(|e| ApiError::invalid(format!("the file is not valid JSON: {e}")))?;
+        value.retain(|key, _| !CONFIG_KEYS.contains(&key.as_str()));
+        serde_json::from_value::<Bundle>(serde_json::Value::Object(value))
             .map_err(|e| ApiError::invalid(format!("the file is not a scenario in JSON: {e}")))?
     } else {
-        toml::from_str::<Bundle>(text).map_err(|e| {
+        let mut table: toml::Table = text.parse().map_err(|e: toml::de::Error| {
+            if serde_json::from_str::<serde_json::Value>(text).is_ok() {
+                return ApiError::invalid(
+                    "a JSON file has to be an object with `scenario` (and `rule`)",
+                );
+            }
+            let line = e
+                .span()
+                .map(|span| text[..span.start.min(text.len())].matches('\n').count() + 1);
+            ApiError::invalid(format!(
+                "the file is not valid TOML{}: {}",
+                line.map_or_else(String::new, |l| format!(" (line {l})")),
+                e.message()
+            ))
+        })?;
+        table.retain(|key, _| !CONFIG_KEYS.contains(&key));
+        table.try_into::<Bundle>().map_err(|e| {
             ApiError::invalid(format!(
                 "the file is not a scenario in TOML: {}",
                 e.message()
@@ -134,7 +161,7 @@ pub fn import(saved: &mut Saved, bundle: Bundle, rename: bool) -> Result<ImportR
         .into_iter()
         .next()
         .ok_or_else(|| ApiError::invalid("the file holds no `[[scenario]]`"))?;
-    let used: Vec<String> = referenced(&scenario).cloned().collect();
+    let used: HashSet<String> = referenced(&scenario).cloned().collect();
 
     let mut added: Vec<RuleConfig> = Vec::new();
     let mut reused: Vec<String> = Vec::new();
@@ -148,7 +175,7 @@ pub fn import(saved: &mut Saved, bundle: Bundle, rename: bool) -> Result<ImportR
             None => added.push(off),
             Some(existing) if same_settings(existing, rule) => reused.push(rule.id.clone()),
             Some(_) if rename => {
-                let taken: Vec<&str> = saved
+                let taken: HashSet<&str> = saved
                     .rules
                     .iter()
                     .chain(&added)
@@ -180,11 +207,15 @@ pub fn import(saved: &mut Saved, bundle: Bundle, rename: bool) -> Result<ImportR
 
     // A reference to a rule neither the file nor the Rack has is named here,
     // since the store would read it as a rule edit taking a rule away.
+    let known: HashSet<&str> = saved
+        .rules
+        .iter()
+        .chain(&added)
+        .map(|r| r.id.as_str())
+        .collect();
     for (index, block) in scenario.blocks.iter().enumerate() {
         if let BlockAction::Rules { rules } = &block.action
-            && let Some(missing) = rules
-                .iter()
-                .find(|id| !saved.rules.iter().chain(&added).any(|r| &r.id == *id))
+            && let Some(missing) = rules.iter().find(|id| !known.contains(id.as_str()))
         {
             return Err(ApiError::invalid(format!(
                 "scenario `{}`, block {}: there is no rule `{missing}` in the file or in the Rack",
@@ -195,27 +226,28 @@ pub fn import(saved: &mut Saved, bundle: Bundle, rename: bool) -> Result<ImportR
         }
     }
 
-    let taken =
-        |id: &str| id.starts_with(PRESET_PREFIX) || saved.scenarios.iter().any(|s| s.id == id);
-    if taken(&scenario.id) {
+    // A preset comes in as a scenario of the user's, under its name.
+    if scenario.id.starts_with(PRESET_PREFIX) {
+        scenario.id.drain(..PRESET_PREFIX.len());
+    }
+    let ids: HashSet<&str> = saved.scenarios.iter().map(|s| s.id.as_str()).collect();
+    // The same scenario again changes nothing.
+    let same = saved.scenarios.contains(&scenario);
+    if ids.contains(scenario.id.as_str()) && !same {
         if !rename {
             return Err(ApiError::conflict(format!(
-                "scenario `{}` already exists; import under a new id, or rename or delete it first",
+                "scenario `{}` already exists with other settings; import under a new id, or rename or delete it first",
                 scenario.id
             ))
             .at(Some("id"), None));
         }
-        let base = scenario.id.trim_start_matches(PRESET_PREFIX).to_owned();
-        let ids: Vec<&str> = saved.scenarios.iter().map(|s| s.id.as_str()).collect();
-        scenario.id = if taken(&base) {
-            free_id(&base, &ids)
-        } else {
-            base
-        };
+        scenario.id = free_id(&scenario.id, &ids);
     }
 
     saved.rules.extend(added.iter().cloned());
-    saved.scenarios.push(scenario.clone());
+    if !same {
+        saved.scenarios.push(scenario.clone());
+    }
     Ok(ImportResult {
         scenario,
         added_rules: added,
@@ -246,7 +278,7 @@ fn same_settings(a: &RuleConfig, b: &RuleConfig) -> bool {
 
 /// `base-2`, `base-3`... the first not in `taken`, cut to fit the 64
 /// characters an id may have.
-fn free_id(base: &str, taken: &[&str]) -> String {
+fn free_id(base: &str, taken: &HashSet<&str>) -> String {
     let mut n: u64 = 2;
     loop {
         let suffix = format!("-{n}");
@@ -371,21 +403,38 @@ rules = ["orders-500"]
         let preset = vulna_core::scenario::presets::get("preset:bad-deploy").unwrap();
         let text = render(&super::bundle(preset, &[]), Format::Toml).unwrap();
         let mut saved = Saved::default();
-        assert_eq!(
-            import(&mut saved, parse(&text).unwrap(), false)
-                .unwrap_err()
-                .field,
-            Some("id")
-        );
-        let result = import(&mut saved, parse(&text).unwrap(), true).unwrap();
+        let result = import(&mut saved, parse(&text).unwrap(), false).unwrap();
         assert_eq!(result.scenario.id, "bad-deploy");
+        // The same file again is the same scenario: nothing to add.
+        import(&mut saved, parse(&text).unwrap(), false).unwrap();
+        assert_eq!(saved.scenarios.len(), 1);
+        // A changed copy under that name needs a new id.
+        let changed = text.replace("delay_ms = 300", "delay_ms = 301");
+        let err = import(&mut saved, parse(&changed).unwrap(), false).unwrap_err();
+        assert_eq!(err.field, Some("id"));
+        let result = import(&mut saved, parse(&changed).unwrap(), true).unwrap();
+        assert_eq!(result.scenario.id, "bad-deploy-2");
+    }
+
+    #[test]
+    fn a_whole_project_file_imports_for_its_scenario() {
+        let project = format!(
+            "\u{feff}seed = 4\narmed = true\n[proxy]\nlisten = \"127.0.0.1:9\"\n[[upstream]]\nname = \"api\"\nurl = \"http://x\"\n{FILE}"
+        );
+        let bundle = parse(&project).unwrap();
+        assert_eq!(bundle.scenarios[0].id, "ride");
+        let json = format!("\u{feff}{}", render(&bundle, Format::Json).unwrap());
+        assert_eq!(parse(&json).unwrap(), bundle);
     }
 
     #[test]
     fn reports_files_that_are_not_scenarios() {
         let message = |text: &str| parse(text).unwrap_err().message;
-        assert!(message("nope = = 1").contains("not a scenario in TOML"));
+        assert!(message("seed = 1\nnope = = 1").starts_with("the file is not valid TOML (line 2)"));
         assert!(message("{\"scenario\": 3}").contains("not a scenario in JSON"));
+        assert!(message("{\"scenario\": [").contains("not valid JSON"));
+        assert!(message("[1, 2]").contains("has to be an object"));
+        assert!(message("[[rule]]\nid = 3\n").contains("not a scenario in TOML"));
         assert_eq!(message(""), "the file holds no `[[scenario]]`");
         assert!(
             message("[[scenario]]\nid = \"a\"\n[[scenario]]\nid = \"b\"\n").contains("2 scenarios")
@@ -400,10 +449,10 @@ rules = ["orders-500"]
     #[test]
     fn free_ids_fit_the_limit() {
         let long = "x".repeat(64);
-        let id = free_id(&long, &[]);
+        let id = free_id(&long, &HashSet::new());
         assert_eq!(id.len(), 64);
         assert!(id.ends_with("-2"));
-        assert_eq!(free_id("a", &["a-2"]), "a-3");
+        assert_eq!(free_id("a", &HashSet::from(["a-2"])), "a-3");
         assert_eq!(
             file_name("preset:bad deploy", Format::Json),
             "vulna-scenario-preset-bad-deploy.json"

@@ -267,8 +267,9 @@ export function ScenariosView(props: {
   const create = async () => {
     const id = await props.scenarios.create();
     if (id) {
-      select(id);
+      // Pending first, so the selection effect waits for the echo.
       if (!all().some((s) => s.id === id)) setPending({ to: id, from: null });
+      select(id);
       focusById("sc-title");
     }
   };
@@ -277,8 +278,9 @@ export function ScenariosView(props: {
     if (!s) return;
     const id = await props.scenarios.copy(s);
     if (id) {
-      select(id);
+      // Pending first, so the selection effect waits for the echo.
       if (!all().some((s) => s.id === id)) setPending({ to: id, from: null });
+      select(id);
       focusById("sc-title");
     }
   };
@@ -286,8 +288,9 @@ export function ScenariosView(props: {
   const [importNote, setImportNote] = createSignal<string | null>(null);
   const imported = (result: ImportResult) => {
     const id = result.scenario.id;
-    select(id);
+    // Pending first, so the selection effect waits for the echo.
     if (!all().some((s) => s.id === id)) setPending({ to: id, from: null });
+    select(id);
     const added = result.added_rules.length;
     const parts = [
       `Imported ${scenarioLabel(result.scenario)} as ${id}.`,
