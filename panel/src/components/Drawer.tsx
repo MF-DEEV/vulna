@@ -168,6 +168,8 @@ export function Drawer(props: {
   runId: number | null;
   /** Set where the drawer floats over the page: closes it. */
   onClose?: (() => void) | undefined;
+  /** What the app's screen showed after the request, when Vulna recorded it. */
+  screen?: { src: string; caption: string } | null | undefined;
 }) {
   return (
     <aside class="drawer" id="details" tabIndex={-1} aria-label="Request details">
@@ -255,6 +257,20 @@ export function Drawer(props: {
               <Show when={e().mutation}>{(m) => <Mutations report={m()} />}</Show>
               <Note event={e()} />
             </section>
+            <Show when={props.screen}>
+              {(screen) => (
+                <section class="d-sec">
+                  <h3 class="lbl">What the app showed</h3>
+                  <figure class="d-screen">
+                    <img
+                      src={screen().src}
+                      alt={`The app's screen after ${e().method} ${e().path}`}
+                    />
+                    <figcaption>{screen().caption}</figcaption>
+                  </figure>
+                </section>
+              )}
+            </Show>
             {/* A connection reset as a whole carried no request of its own. */}
             <Show when={!isConnectionEvent(e())}>
               <BodyDiff

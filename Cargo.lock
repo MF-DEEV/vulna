@@ -1987,6 +1987,7 @@ dependencies = [
  "tracing",
  "ts-rs",
  "vulna-core",
+ "vulna-device",
 ]
 
 [[package]]
@@ -2005,6 +2006,7 @@ dependencies = [
  "tracing-subscriber",
  "vulna-api",
  "vulna-core",
+ "vulna-device",
  "vulna-proxy",
 ]
 
@@ -2031,6 +2033,24 @@ dependencies = [
  "toml",
  "tower",
  "ts-rs",
+]
+
+[[package]]
+name = "vulna-device"
+version = "0.1.0"
+dependencies = [
+ "base64",
+ "bytes",
+ "futures-util",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tokio-tungstenite",
+ "tracing",
+ "ts-rs",
+ "vulna-core",
 ]
 
 [[package]]

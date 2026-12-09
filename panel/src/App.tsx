@@ -11,7 +11,11 @@ import { Readouts } from "./components/Readouts";
 import { Scope } from "./components/Scope";
 import { TopBar, type View } from "./components/TopBar";
 import { api, downloadHar, type Result } from "./lib/api";
+import type { ScreenshotInfo } from "./bindings/ScreenshotInfo";
+import type { Mark, Seek } from "./components/BrowserScreen";
 import { indexOfSeq } from "./lib/buffer";
+import { formatClock, isFaulty, statusText } from "./lib/events";
+import { frameUrl, momentOf, screenshotFor, screenshotUrl, SETTLE_MS } from "./lib/screen";
 import { createLive } from "./lib/live";
 import { focusById, focusModule } from "./lib/focus";
 import { createRack } from "./lib/rack";
@@ -154,9 +158,13 @@ export function App() {
   };
   const capturing = () => live.status()?.capture.enabled ?? false;
 
+  /** Where the Device view's recording goes when a request is picked. */
+  const [seek, setSeek] = createSignal<Seek | null>(null);
+  let seeks = 0;
   const select = (event: RequestEvent, by: SelectedBy) => {
     pickedRun = live.status()?.run_id ?? null;
     setPicked(event);
+    if (deviceMode()) setSeek({ atMs: momentOf(event), key: ++seeks });
     // On narrow screens the drawer sits below the log; bring it into view for a
     // tap or click. Keyboard users stay in the list and hear the row instead.
     // In device mode it floats over the page instead.
@@ -165,6 +173,45 @@ export function App() {
         .getElementById("details")
         ?.scrollIntoView({ block: "start", behavior: reducedMotion ? "auto" : "smooth" });
     }
+  };
+
+  /** Broken requests, marked on the recording's timeline. */
+  const breakMarks = createMemo((): Mark[] =>
+    deviceMode()
+      ? live
+          .events()
+          .filter(isFaulty)
+          .map((e) => ({ atMs: momentOf(e), label: `${statusText(e)} ${e.method} ${e.path}` }))
+      : [],
+  );
+  /** A screenshot picked in the gallery: its request, and the moment it shows. */
+  const pickShot = (shot: ScreenshotInfo) => {
+    const events = live.events();
+    const event = events[indexOfSeq(events, shot.seq)];
+    if (event && event.seq === shot.seq && live.status()?.run_id === shot.run_id) {
+      pickedRun = shot.run_id;
+      setPicked(event);
+    }
+    setSeek({ atMs: shot.at_ms, key: ++seeks });
+  };
+  /** What the screen showed for the picked request, when Vulna has it. */
+  const screenFor = (event: RequestEvent | null) => {
+    if (!event) return null;
+    const shot = screenshotFor(live.screenshots(), event, pickedRun);
+    const settle = `${String(SETTLE_MS / 1000)} s after the response`;
+    if (shot) {
+      return {
+        src: screenshotUrl(shot.id),
+        caption: `Screenshot taken ${settle}. The screen last changed at ${formatClock(shot.at_ms)}.`,
+      };
+    }
+    const from = live.status()?.device.recording.from_ms;
+    const moment = momentOf(event);
+    if (from == null || moment < from) return null;
+    return {
+      src: frameUrl(moment),
+      caption: `From the recording, ${settle}.`,
+    };
   };
 
   /** Closes the floating drawer and goes back to the log. */
@@ -423,7 +470,15 @@ export function App() {
           <h1 class="sr-only">{deviceMode() ? "Device" : "Monitor"}</h1>
           <Show when={deviceSeen()}>
             <section class="dv-stage" aria-label="Your app" hidden={!deviceMode()}>
-              <DeviceStage frontend={live.status()?.frontend ?? null} />
+              <DeviceStage
+                frontend={live.status()?.frontend ?? null}
+                device={live.status()?.device ?? null}
+                online={online()}
+                seek={seek()}
+                marks={breakMarks()}
+                screenshots={live.screenshots()}
+                onShot={pickShot}
+              />
             </section>
           </Show>
           <div class="mon-main">
@@ -476,6 +531,7 @@ export function App() {
                 online={online()}
                 onCapture={capture}
                 runId={selected() ? pickedRun : null}
+                screen={screenFor(selected())}
                 onClose={deviceMode() ? closeDetails : undefined}
               />
             </div>

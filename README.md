@@ -26,6 +26,10 @@ max_body_kb = 64          # how much of each body is kept, up to 8192
 url = "http://localhost:5173"  # your dev server, for the Device view; same as --frontend
 listen = "127.0.0.1:8070"      # the default; --frontend-host and --frontend-port
 
+[device]
+chromium = "/path/to/chrome"   # optional, same as --chromium; Playwright's Chromium by default
+screenshots = false            # same as --screenshots when true
+
 [[upstream]]
 name = "api"
 url = "http://localhost:3000"
@@ -283,6 +287,8 @@ For panel work, `bun run dev` in `panel/` serves it with hot reload and forwards
 
 The Device tab shows your app next to its traffic: the app's screen on the left, the chart and the request log on the right. Pick a request and its details open next to the screen (over it, on screens narrower than about 1360 px), so you can see what the app did with a 500 while the request is still in front of you. Esc or Close puts them away.
 
+The screen comes from one of two places, picked above it: Frame shows the app in a frame in the panel, and Chromium runs it in a browser of Vulna's own that records the screen, so picking a request shows what the app looked like right after it ([Chromium](#chromium) below).
+
 Vulna serves your app's frontend on a port of its own, so it needs the frontend's address, its origin without a path:
 
 ```
@@ -296,6 +302,16 @@ On the way back, Vulna lets the panel frame the page. It drops the `X-Frame-Opti
 The panel frames the app on its own host name when that reaches it: open the panel at `localhost:8090` and the app loads from `localhost:8070`, at `127.0.0.1:8090` it loads from `127.0.0.1:8070`. Ports don't count towards a site, so the panel and the app are the same site, and cookies the app sets, `SameSite=Strict` ones included, behave as they do when you open the app directly. Browsers don't keep cookies apart by port, so the app also shares them with your dev server on the same host name. Local storage is kept per port, though, so the app at `localhost:8070` doesn't see what it stored at `localhost:5173`. The frame is sandboxed without top-level navigation, so frame-busting scripts can't take over the panel. A panel opened from another device can't reach a frontend that listens on `127.0.0.1` only; the view says so.
 
 Above the screen you pick a size (Phone 390 × 844, Tablet 820 × 1180, Laptop 1280 × 800, or Fill for the whole area), rotate it, and see how far it is scaled down to fit. The page gets the size you pick as its viewport, so its media queries see a phone. It is still your browser, though, with its user agent, pixel density and mouse. The address bar takes a path on your app; a full URL keeps only its path. Reload loads the page again, and "Open in a tab" opens it outside the panel. The size choice is remembered in this browser.
+
+### Chromium
+
+Pick Chromium above the screen and Vulna runs the app in a headless Chromium of its own, driven over the DevTools protocol, and streams its screen to the panel. It uses the newest Chromium Playwright downloaded (`npx playwright install chromium` puts one in its cache), or the one you name with `--chromium` or `[device] chromium`. Each start gets a fresh profile in a temporary directory, removed when the browser stops, so your own browser profile is never touched. "Start Chromium" opens the frontend Vulna serves, or a blank page without one, and the address bar takes any `http` or `https` address.
+
+This screen is a real device for the page: Phone and Tablet give it a mobile user agent, a dense screen and touch input, so a click or a drag on the screen reaches the app as a finger. Laptop and Fill are a desktop with a mouse. Clicks, drags, the wheel and the keyboard go to the app while the screen has focus; Tab still moves on through the panel, so the app itself never sees Tab.
+
+Vulna records every frame the browser paints, with the time it was painted, and keeps the last 128 MiB of them. The bar under the screen scrubs through the recording, steps a frame at a time, and marks each broken request. Pick a request in the log or on the chart and the screen jumps to what the app showed 0.6 s after the response arrived. The request's details then show that frame too, on the Monitor as well. "Live" goes back to the live screen. The recording stays after the browser stops, until Vulna does.
+
+Switch on "Screenshot when a module fires" (or start with `--screenshots`) and Vulna keeps the screen from 0.6 s after every request a module fired on, at most one a second, up to 300 of them or 64 MiB. "Screenshots" shows them as a gallery of what the user saw at each 500, timeout or mangled response. Picking one shows its request and that moment in the recording. Like body capture, the switch is never saved to `vulna.toml`.
 
 ## Control API
 
@@ -323,8 +339,15 @@ The playback calls answer with the player's new state. An unknown scenario gets 
 | GET | `/api/events/{seq}/body?run=RUN_ID` | captured headers and bodies of one request, decoded for display; 404 when there are none. `run` is optional: pass the `run_id` from `/api/status` to get a 404 instead of another request's bodies after Vulna restarted |
 | PUT | `/api/capture` | `{"enabled": true}` or `false` |
 | GET | `/api/har?broken=true` | the requests in the log as a HAR 1.2 file to download; `broken=true` keeps only the ones a module fired on or whose body broke off |
+| GET | `/api/device` | the Device view's browser: its state, page, viewport, recording span and screenshot count |
+| POST, DELETE | `/api/device/browser` | `{"viewport": {"width": 390, "height": 844, "scale": 3, "mobile": true}, "url": "http://localhost:8070/"}` starts Chromium (`url` is optional); DELETE stops it |
+| POST | `/api/device/command` | input and navigation: `{"type": "navigate", "url": "..."}`, `reload`, `back`, `forward`, `viewport`, `mouse` and `key` |
+| GET | `/api/device/frame?at=MS&pick=at` | the recorded frame painted at or before Unix time `MS` as a JPEG (`pick=prev` or `next` steps), with its time in `x-vulna-frame-at` |
+| GET, PUT | `/api/device/screenshots` | list the screenshots; `{"enabled": true}` switches them on |
+| GET | `/api/device/screenshots/{id}` | one screenshot, as a JPEG |
+| GET | `/api/device/stream` | WebSocket: live frames as binary messages (the time as a little-endian `u64` of Unix milliseconds, then the JPEG); commands go the other way as text |
 | POST | `/api/mutate/preview` | `{"mutations": [...], "rate": 20, "seed": 7, "body": "<JSON text>"}`: the document mutated as a Mutate rule with those settings would, with the changes and the seed used (`seed` is optional) |
-| GET | `/api/ws` | WebSocket feed: a `hello` snapshot, then `event`, `body` (the body of a captured request ended, or a body broke off), `rules`, `scenarios`, `playback`, `armed` and `capture` messages; a client that falls behind gets `lagged` followed by a fresh `hello` |
+| GET | `/api/ws` | WebSocket feed: a `hello` snapshot, then `event`, `body` (the body of a captured request ended, or a body broke off), `rules`, `scenarios`, `playback`, `armed`, `capture`, `device` and `screenshot` messages; a client that falls behind gets `lagged` followed by a fresh `hello` |
 
 ```
 curl -X PUT localhost:8090/api/arm -H 'content-type: application/json' -d '{"armed":true}'

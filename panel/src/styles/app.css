@@ -929,6 +929,143 @@ a.chip {
   font-family: var(--f-mono);
   font-size: 12.5px;
 }
+.dv-canvas {
+  display: block;
+  background: var(--bg);
+  touch-action: none;
+  cursor: default;
+}
+.dv-canvas:focus-visible {
+  outline: 2px solid var(--fg);
+  outline-offset: 4px;
+}
+.dv-device {
+  position: relative;
+}
+.dv-time {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.dv-time .chip {
+  min-width: 40px;
+}
+.dv-scrub {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  min-height: 32px;
+}
+.dv-range {
+  width: 100%;
+  margin: 0;
+  accent-color: var(--fg);
+}
+.dv-marks {
+  position: absolute;
+  inset: 0 8px;
+  pointer-events: none;
+}
+.dv-marks i {
+  position: absolute;
+  top: 2px;
+  width: 2px;
+  height: 7px;
+  margin-left: -1px;
+  background: var(--fg);
+}
+.dv-clock {
+  min-width: 96px;
+  padding: 2px 6px;
+  font-size: 12px;
+  color: var(--muted);
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.dv-clock.replay {
+  color: var(--bg);
+  background: var(--fg);
+}
+.dv-shots {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 13px;
+  color: var(--muted);
+}
+.dv-shots .chip {
+  margin-left: auto;
+}
+.dv-gallery {
+  align-self: stretch;
+  justify-self: stretch;
+  overflow-y: auto;
+  padding: 16px;
+}
+.dv-gallery ul {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: 12px;
+  margin-top: 12px;
+}
+.dv-gallery-empty {
+  margin-top: 12px;
+  color: var(--muted);
+}
+.dv-shot {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  text-align: left;
+  border: 1px solid var(--line);
+  background: var(--bg);
+  transition: border-color 0.15s;
+}
+.dv-shot:hover {
+  border-color: var(--fg);
+}
+.dv-shot img {
+  display: block;
+  width: 100%;
+  aspect-ratio: 9 / 16;
+  object-fit: cover;
+  object-position: top;
+  background: var(--panel-2);
+}
+.dv-shot-meta {
+  display: grid;
+  gap: 4px;
+  padding: 8px;
+  font-size: 11px;
+}
+.dv-shot-meta .tag + .tag {
+  margin-left: 4px;
+}
+.dv-shot-path {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.dv-shot-at {
+  color: var(--muted);
+}
+.d-screen {
+  margin: 10px 0 0;
+}
+.d-screen img {
+  display: block;
+  max-width: 100%;
+  max-height: 360px;
+  border: 1px solid var(--line-2);
+  background: var(--bg);
+}
+.d-screen figcaption {
+  margin-top: 6px;
+  font-size: 12px;
+  color: var(--muted);
+}
 .drawer-close {
   align-self: flex-end;
   flex: none;

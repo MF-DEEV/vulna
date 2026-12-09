@@ -1,5 +1,7 @@
 import { createEffect, createMemo, createSignal, on, onCleanup, onMount, Show } from "solid-js";
+import type { DeviceStatus } from "../bindings/DeviceStatus";
 import type { FrontendInfo } from "../bindings/FrontendInfo";
+import type { ScreenshotInfo } from "../bindings/ScreenshotInfo";
 import {
   addressOf,
   fitScale,
@@ -14,7 +16,9 @@ import {
   screenSize,
   type Preset,
   type Size,
+  type Source,
 } from "../lib/device";
+import { BrowserScreen, type Mark, type Seek } from "./BrowserScreen";
 import { Choice } from "./Choice";
 
 function host(url: string): string {
@@ -29,13 +33,32 @@ function host(url: string): string {
  * The app's screen: the frontend Vulna serves, framed at a device's size, with
  * an address bar and a reload button.
  */
-export function DeviceStage(props: { frontend: FrontendInfo | null }) {
+export function DeviceStage(props: {
+  frontend: FrontendInfo | null;
+  device: DeviceStatus | null;
+  online: boolean;
+  seek: Seek | null;
+  marks: readonly Mark[];
+  screenshots: readonly ScreenshotInfo[];
+  onShot: (shot: ScreenshotInfo) => void;
+}) {
   const prefs = loadPrefs();
   const [preset, setPreset] = createSignal<Preset>(prefs.preset);
   const [rotated, setRotated] = createSignal(prefs.rotated);
+  const [source, setSource] = createSignal<Source>(prefs.source);
   createEffect(() => {
-    savePrefs({ preset: preset(), rotated: rotated() });
+    savePrefs({ preset: preset(), rotated: rotated(), source: source() });
   });
+  // A request picked while the frame shows the app can only be replayed in
+  // the browser; switch to it when it has a recording.
+  createEffect(
+    on(
+      () => props.seek,
+      (seek) => {
+        if (seek && props.device?.recording.from_ms != null) setSource("chromium");
+      },
+    ),
+  );
 
   const origin = createMemo(() =>
     props.frontend ? frameOrigin(props.frontend.url, window.location) : null,
@@ -88,19 +111,20 @@ export function DeviceStage(props: { frontend: FrontendInfo | null }) {
     });
   });
 
-  let stage!: HTMLDivElement;
   const [box, setBox] = createSignal<Size>({ width: 0, height: 0 });
-  onMount(() => {
-    const observer = new ResizeObserver(([entry]) => {
-      if (!entry) return;
-      const { width, height } = entry.contentRect;
-      setBox({ width, height });
-    });
-    observer.observe(stage);
-    onCleanup(() => {
-      observer.disconnect();
-    });
+  const observer = new ResizeObserver(([entry]) => {
+    if (!entry) return;
+    const { width, height } = entry.contentRect;
+    setBox({ width, height });
   });
+  onCleanup(() => {
+    observer.disconnect();
+  });
+  /** The frame's stage mounts only while the frame shows the app. */
+  const stage = (el: HTMLDivElement) => {
+    observer.disconnect();
+    observer.observe(el);
+  };
 
   const screen = () => screenSize(preset(), rotated());
   const bezel = () => presetInfo(preset()).bezel;
@@ -117,6 +141,16 @@ export function DeviceStage(props: { frontend: FrontendInfo | null }) {
     <div class="dv">
       <div class="dv-bar" role="toolbar" aria-label="Screen">
         <Choice
+          label="What shows the app"
+          options={[
+            { value: "frame", label: "Frame" },
+            { value: "chromium", label: "Chromium" },
+          ]}
+          value={source()}
+          disabled={false}
+          onPick={setSource}
+        />
+        <Choice
           label="Screen size"
           options={PRESETS.map((p) => ({ value: p.id, label: p.label }))}
           value={preset()}
@@ -132,150 +166,171 @@ export function DeviceStage(props: { frontend: FrontendInfo | null }) {
         >
           Rotate
         </button>
-        <Show when={load()}>
+        <Show when={source() === "frame" && load()}>
           <span class="dv-size mono">
             {Math.round(viewport().width)} × {Math.round(viewport().height)}
             <Show when={scale() < 1}> at {Math.round(scale() * 100)}%</Show>
           </span>
         </Show>
       </div>
-      <Show when={props.frontend && origin()}>
-        <form
-          class="dv-nav"
-          onSubmit={(ev) => {
-            ev.preventDefault();
-            const o = origin();
-            if (o) go(resolveAddress(address(), o));
-            input.blur();
-          }}
-        >
-          <button
-            type="button"
-            class="btn ghost dv-reload"
-            onClick={() => {
-              const url = at() ?? load()?.url;
-              if (url) go(url);
-            }}
-          >
-            Reload
-          </button>
-          <label class="sr-only" for="dv-address">
-            Address in your app
-          </label>
-          <input
-            ref={input}
-            id="dv-address"
-            class="dv-address mono"
-            value={address()}
-            spellcheck={false}
-            autocomplete="off"
-            autocapitalize="off"
-            enterkeyhint="go"
-            onInput={(ev) => setAddress(ev.currentTarget.value)}
-            onBlur={() => {
-              const o = origin();
-              const url = at();
-              if (o && url) setAddress(addressOf(url, o));
-            }}
-            onKeyDown={(ev) => {
-              if (ev.key !== "Escape") return;
-              ev.currentTarget.blur();
-            }}
-          />
-          <a
-            class="btn ghost dv-open"
-            href={at() ?? load()?.url ?? "#"}
-            target="_blank"
-            rel="noopener"
-          >
-            Open in a tab
-          </a>
-        </form>
-      </Show>
       <Show
-        when={props.frontend && frameOutOfReach(props.frontend.url, window.location)}
+        when={source() === "frame"}
         fallback={
-          <Show when={quietPage()}>
-            <p class="dv-note" role="status">
-              This page didn't say where it is. It may have left your app (the panel shows only
-              pages from your frontend), or its security policy blocks Vulna's script. The address
-              bar may be out of date.
-            </p>
+          <Show when={props.device}>
+            {(device) => (
+              <BrowserScreen
+                device={device()}
+                online={props.online}
+                frontendUrl={props.frontend?.url ?? null}
+                preset={preset()}
+                rotated={rotated()}
+                seek={props.seek}
+                marks={props.marks}
+                screenshots={props.screenshots}
+                onShot={props.onShot}
+              />
+            )}
           </Show>
         }
       >
-        <p class="dv-note" role="status">
-          Your app is served on {props.frontend?.url ?? ""}, which this device can't reach. Start
-          Vulna with <code>--frontend-host 0.0.0.0</code> (or <code>::</code> over IPv6) to see it
-          here.
-        </p>
-      </Show>
-      <div class="dv-body" ref={stage}>
+        <Show when={props.frontend && origin()}>
+          <form
+            class="dv-nav"
+            onSubmit={(ev) => {
+              ev.preventDefault();
+              const o = origin();
+              if (o) go(resolveAddress(address(), o));
+              input.blur();
+            }}
+          >
+            <button
+              type="button"
+              class="btn ghost dv-reload"
+              onClick={() => {
+                const url = at() ?? load()?.url;
+                if (url) go(url);
+              }}
+            >
+              Reload
+            </button>
+            <label class="sr-only" for="dv-address">
+              Address in your app
+            </label>
+            <input
+              ref={input}
+              id="dv-address"
+              class="dv-address mono"
+              value={address()}
+              spellcheck={false}
+              autocomplete="off"
+              autocapitalize="off"
+              enterkeyhint="go"
+              onInput={(ev) => setAddress(ev.currentTarget.value)}
+              onBlur={() => {
+                const o = origin();
+                const url = at();
+                if (o && url) setAddress(addressOf(url, o));
+              }}
+              onKeyDown={(ev) => {
+                if (ev.key !== "Escape") return;
+                ev.currentTarget.blur();
+              }}
+            />
+            <a
+              class="btn ghost dv-open"
+              href={at() ?? load()?.url ?? "#"}
+              target="_blank"
+              rel="noopener"
+            >
+              Open in a tab
+            </a>
+          </form>
+        </Show>
         <Show
-          when={load()}
-          keyed
+          when={props.frontend && frameOutOfReach(props.frontend.url, window.location)}
           fallback={
-            <div class="dv-empty">
-              <div class="glyph" aria-hidden="true" />
-              <p>No app to show yet.</p>
-              <p>
-                Start Vulna with <code>--frontend http://localhost:5173</code>, using your dev
-                server's address, or set <code>url</code> under <code>[frontend]</code> in
-                vulna.toml. Vulna serves the app on a port of its own and shows it here, next to the
-                API traffic it sends.
+            <Show when={quietPage()}>
+              <p class="dv-note" role="status">
+                This page didn't say where it is. It may have left your app (the panel shows only
+                pages from your frontend), or its security policy blocks Vulna's script. The address
+                bar may be out of date.
               </p>
-            </div>
+            </Show>
           }
         >
-          {(target) => (
-            <div
-              class="dv-device"
-              classList={{ [`dv-${preset()}`]: true }}
-              style={
-                screen()
-                  ? {
-                      width: `${String(viewport().width * scale() + bezel() * 2)}px`,
-                      height: `${String(viewport().height * scale() + bezel() * 2)}px`,
-                      "border-width": `${String(bezel())}px`,
-                    }
-                  : {}
-              }
-            >
-              <iframe
-                ref={frame}
-                class="dv-frame"
-                src={target.url}
-                title={`Your app at ${addressOf(at() ?? target.url, origin() ?? "")}`}
-                onLoad={() => {
-                  // The script reports on load; a page that stays quiet has left
-                  // the frontend or blocks the script.
-                  heard = false;
-                  clearTimeout(quiet);
-                  quiet = setTimeout(() => {
-                    setQuietPage(!heard);
-                  }, 1000);
-                }}
-                sandbox="allow-scripts allow-same-origin allow-forms allow-modals allow-popups allow-popups-to-escape-sandbox allow-downloads"
+          <p class="dv-note" role="status">
+            Your app is served on {props.frontend?.url ?? ""}, which this device can't reach. Start
+            Vulna with <code>--frontend-host 0.0.0.0</code> (or <code>::</code> over IPv6) to see it
+            here.
+          </p>
+        </Show>
+        <div class="dv-body" ref={stage}>
+          <Show
+            when={load()}
+            keyed
+            fallback={
+              <div class="dv-empty">
+                <div class="glyph" aria-hidden="true" />
+                <p>No app to show yet.</p>
+                <p>
+                  Start Vulna with <code>--frontend http://localhost:5173</code>, using your dev
+                  server's address, or set <code>url</code> under <code>[frontend]</code> in
+                  vulna.toml. Vulna serves the app on a port of its own and shows it here, next to
+                  the API traffic it sends.
+                </p>
+              </div>
+            }
+          >
+            {(target) => (
+              <div
+                class="dv-device"
+                classList={{ [`dv-${preset()}`]: true }}
                 style={
                   screen()
                     ? {
-                        width: `${String(viewport().width)}px`,
-                        height: `${String(viewport().height)}px`,
-                        transform: `scale(${String(scale())})`,
+                        width: `${String(viewport().width * scale() + bezel() * 2)}px`,
+                        height: `${String(viewport().height * scale() + bezel() * 2)}px`,
+                        "border-width": `${String(bezel())}px`,
                       }
                     : {}
                 }
-              />
-            </div>
+              >
+                <iframe
+                  ref={frame}
+                  class="dv-frame"
+                  src={target.url}
+                  title={`Your app at ${addressOf(at() ?? target.url, origin() ?? "")}`}
+                  onLoad={() => {
+                    // The script reports on load; a page that stays quiet has left
+                    // the frontend or blocks the script.
+                    heard = false;
+                    clearTimeout(quiet);
+                    quiet = setTimeout(() => {
+                      setQuietPage(!heard);
+                    }, 1000);
+                  }}
+                  sandbox="allow-scripts allow-same-origin allow-forms allow-modals allow-popups allow-popups-to-escape-sandbox allow-downloads"
+                  style={
+                    screen()
+                      ? {
+                          width: `${String(viewport().width)}px`,
+                          height: `${String(viewport().height)}px`,
+                          transform: `scale(${String(scale())})`,
+                        }
+                      : {}
+                  }
+                />
+              </div>
+            )}
+          </Show>
+        </div>
+        <Show when={props.frontend}>
+          {(f) => (
+            <p class="dv-src mono">
+              {host(f().upstream)} through Vulna at {origin() ? host(origin() ?? "") : f().url}
+            </p>
           )}
         </Show>
-      </div>
-      <Show when={props.frontend}>
-        {(f) => (
-          <p class="dv-src mono">
-            {host(f().upstream)} through Vulna at {origin() ? host(origin() ?? "") : f().url}
-          </p>
-        )}
       </Show>
     </div>
   );

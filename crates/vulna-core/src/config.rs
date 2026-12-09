@@ -2,7 +2,7 @@
 
 use std::{
     net::{Ipv4Addr, SocketAddr},
-    path::Path,
+    path::{Path, PathBuf},
 };
 
 use serde::{Deserialize, Serialize};
@@ -35,6 +35,8 @@ pub struct Config {
     pub capture: CaptureConfig,
     #[serde(default)]
     pub frontend: FrontendConfig,
+    #[serde(default)]
+    pub device: DeviceConfig,
     #[serde(default, rename = "upstream", skip_serializing_if = "Vec::is_empty")]
     pub upstreams: Vec<UpstreamConfig>,
     #[serde(default, rename = "rule", skip_serializing_if = "Vec::is_empty")]
@@ -105,6 +107,19 @@ impl Default for FrontendConfig {
 
 fn default_frontend_listen() -> SocketAddr {
     (Ipv4Addr::LOCALHOST, DEFAULT_FRONTEND_PORT).into()
+}
+
+/// The Device view's browser and screenshots.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DeviceConfig {
+    /// The Chromium to launch; the newest one Playwright downloaded when
+    /// absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chromium: Option<PathBuf>,
+    /// Start with screenshots on: the screen is kept whenever a module fires.
+    #[serde(default)]
+    pub screenshots: bool,
 }
 
 /// Capture of headers and bodies, for the panel's body diff and HAR export.
@@ -239,6 +254,10 @@ max_body_kb = 16
 url = "http://localhost:5173"
 listen = "127.0.0.1:9002"
 
+[device]
+chromium = "/opt/chromium/chrome"
+screenshots = true
+
 [[upstream]]
 name = "api"
 url = "http://localhost:3000"
@@ -280,6 +299,11 @@ header = { name = "x-beta", value = "1" }
             Some("http://localhost:5173")
         );
         assert_eq!(config.frontend.listen, "127.0.0.1:9002".parse().unwrap());
+        assert_eq!(
+            config.device.chromium.as_deref(),
+            Some(Path::new("/opt/chromium/chrome"))
+        );
+        assert!(config.device.screenshots);
         assert_eq!(config.upstreams.len(), 2);
         assert_eq!(config.upstreams[0].prefix, "/");
         assert!(!config.upstreams[0].strip_prefix);
