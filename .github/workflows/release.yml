@@ -1,0 +1,154 @@
+name: Release
+
+# A `v*` tag builds the binaries and attaches them to a draft GitHub release.
+# Running the workflow by hand builds the same archives as a dry run: they are
+# kept as workflow artifacts and nothing is released.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check:
+    name: Version and notices
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: The tag matches the crates' version
+        if: github.event_name == 'push'
+        shell: bash
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
+          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::tag $GITHUB_REF_NAME doesn't match version $version in Cargo.toml"
+            exit 1
+          fi
+          grep -q "^## \[$version\]" CHANGELOG.md || {
+            echo "::error::CHANGELOG.md has no section for $version"
+            exit 1
+          }
+          if grep -q "^## \[$version\] - Unreleased" CHANGELOG.md; then
+            echo "::error::CHANGELOG.md still says $version is unreleased; put the date in"
+            exit 1
+          fi
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.3.14
+      - name: Install toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-about@0.9.3
+      - name: THIRD_PARTY_NOTICES.md is up to date
+        shell: bash
+        run: |
+          (cd panel && bun install --frozen-lockfile)
+          cargo fetch --locked
+          scripts/notices/generate.sh
+          git diff --exit-code -- THIRD_PARTY_NOTICES.md
+
+  build:
+    name: Build (${{ matrix.target }})
+    needs: check
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: aarch64-apple-darwin
+            os: macos-15
+          - target: x86_64-apple-darwin
+            os: macos-15
+          # 22.04 rather than the newest, so the binaries need an older glibc.
+          - target: x86_64-unknown-linux-gnu
+            os: ubuntu-22.04
+          - target: aarch64-unknown-linux-gnu
+            os: ubuntu-22.04-arm
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install toolchain
+        shell: bash
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          rustup target add ${{ matrix.target }}
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.3.14
+      - name: Build the panel
+        working-directory: panel
+        run: |
+          bun install --frozen-lockfile
+          bun run build
+      # The binary builds without the panel too, so make sure it's there.
+      - name: Build vulna
+        run: |
+          test -f panel/dist/index.html
+          cargo build --release --locked -p vulna-cli --target ${{ matrix.target }}
+      - name: Package
+        id: package
+        shell: bash
+        run: |
+          name="vulna-${GITHUB_REF_NAME#v}-${{ matrix.target }}"
+          if [ "$GITHUB_EVENT_NAME" != push ]; then
+            name="vulna-dry-run-${GITHUB_SHA::7}-${{ matrix.target }}"
+          fi
+          mkdir -p "dist/$name"
+          cp "target/${{ matrix.target }}/release/vulna" "dist/$name/"
+          cp README.md CHANGELOG.md LICENSE-MIT LICENSE-APACHE THIRD_PARTY_NOTICES.md "dist/$name/"
+          # An x86_64 build on an arm64 runner can't run without Rosetta.
+          if [ "${{ matrix.target }}" != x86_64-apple-darwin ]; then
+            "dist/$name/vulna" --version
+          fi
+          tar -C dist -czf "dist/$name.tar.gz" "$name"
+          (cd dist && shasum -a 256 "$name.tar.gz" > "$name.tar.gz.sha256")
+          echo "name=$name" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ steps.package.outputs.name }}
+          path: |
+            dist/*.tar.gz
+            dist/*.sha256
+          if-no-files-found: error
+          retention-days: 7
+
+  release:
+    name: Draft the GitHub release
+    needs: build
+    # Only a pushed tag releases: a manual run on a tag is still a dry run.
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v7
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Release notes from CHANGELOG.md
+        shell: bash
+        run: |
+          version=${GITHUB_REF_NAME#v}
+          awk -v v="$version" '
+            $0 ~ "^## \\[" v "\\]" { on = 1; next }
+            on && /^## \[/ { exit }
+            on { print }
+          ' CHANGELOG.md > notes.md
+          test -s notes.md
+      - name: Create the draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/*.tar.gz dist/*.sha256 \
+            --draft --verify-tag --title "Vulna ${GITHUB_REF_NAME#v}" --notes-file notes.md

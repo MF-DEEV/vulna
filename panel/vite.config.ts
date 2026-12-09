@@ -16,5 +16,8 @@ export default defineConfig({
     target: "es2022",
     // Keep every asset a real file: the panel's CSP allows fonts from 'self' only.
     assetsInlineLimit: 0,
+    // The panel has no dynamic imports, so Vite's preload polyfill would be
+    // dead code (and third-party code to list in the notices).
+    modulePreload: { polyfill: false },
   },
 });
