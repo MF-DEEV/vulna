@@ -17,7 +17,6 @@ use http::{
     header::{self, CONNECTION, HOST, UPGRADE},
 };
 use http_body_util::BodyExt;
-use hyper::body::Incoming;
 use hyper_rustls::HttpsConnector;
 use hyper_util::{
     client::legacy::{Client, connect::HttpConnector},
@@ -25,7 +24,11 @@ use hyper_util::{
 };
 use tower::Service;
 use tracing::debug;
-use vulna_core::{BoxError, ProxyBody, UpstreamOutcome, body, headers::upgrade_protocol};
+use vulna_core::{
+    BoxError, ProxyBody, UpstreamOutcome,
+    body::{self, describe_error},
+    headers::upgrade_protocol,
+};
 
 use crate::upstream::Upstreams;
 
@@ -33,7 +36,7 @@ use crate::upstream::Upstreams;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ClientAddr(pub SocketAddr);
 
-type HttpClient = Client<HttpsConnector<HttpConnector>, Incoming>;
+type HttpClient = Client<HttpsConnector<HttpConnector>, ProxyBody>;
 
 #[derive(Clone)]
 pub struct Forward {
@@ -62,7 +65,7 @@ impl Forward {
         Ok(Self { client, upstreams })
     }
 
-    async fn forward(self, mut req: Request<Incoming>) -> Response<ProxyBody> {
+    async fn forward(self, mut req: Request<ProxyBody>) -> Response<ProxyBody> {
         let Some(upstream) = self.upstreams.route(req.uri().path()) else {
             let message = format!("vulna: no upstream matches {}", req.uri().path());
             return bad_gateway(message.clone(), None, message);
@@ -101,7 +104,7 @@ impl Forward {
         let mut res = match self.client.request(req).await {
             Ok(res) => res,
             Err(err) => {
-                let reason = error_chain(&err);
+                let reason = describe_error(&err);
                 debug!(upstream = %name, error = %reason, "upstream request failed");
                 return bad_gateway(
                     format!("vulna: upstream `{name}` failed: {reason}"),
@@ -141,7 +144,7 @@ impl Forward {
     }
 }
 
-impl Service<Request<Incoming>> for Forward {
+impl Service<Request<ProxyBody>> for Forward {
     type Response = Response<ProxyBody>;
     type Error = Infallible;
     type Future = Pin<Box<dyn Future<Output = Result<Response<ProxyBody>, Infallible>> + Send>>;
@@ -150,7 +153,7 @@ impl Service<Request<Incoming>> for Forward {
         Poll::Ready(Ok(()))
     }
 
-    fn call(&mut self, req: Request<Incoming>) -> Self::Future {
+    fn call(&mut self, req: Request<ProxyBody>) -> Self::Future {
         let this = self.clone();
         Box::pin(async move { Ok(this.forward(req).await) })
     }
@@ -259,21 +262,6 @@ fn bad_gateway(message: String, upstream: Option<Arc<str>>, error: String) -> Re
         error: Some(error),
     });
     res
-}
-
-/// `client error (Connect): tcp connect error: Connection refused (os error 61)`.
-fn error_chain(err: &(dyn std::error::Error + 'static)) -> String {
-    let mut out = err.to_string();
-    let mut source = err.source();
-    while let Some(cause) = source {
-        let text = cause.to_string();
-        if !out.contains(&text) {
-            out.push_str(": ");
-            out.push_str(&text);
-        }
-        source = cause.source();
-    }
-    out
 }
 
 #[cfg(test)]

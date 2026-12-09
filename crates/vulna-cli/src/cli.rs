@@ -12,6 +12,10 @@ const DEFAULT_CONFIG: &str = "vulna.toml";
 /// Break your app's API traffic on purpose and watch how it copes.
 #[derive(Debug, Parser)]
 #[command(name = "vulna", version)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "each flag is an independent switch"
+)]
 pub(crate) struct Cli {
     #[arg(
         short,
@@ -57,6 +61,11 @@ pub(crate) struct Cli {
     /// Start armed, so rules apply right away.
     #[arg(long)]
     pub(crate) arm: bool,
+
+    /// Capture request and response headers and bodies for the panel's body
+    /// diff (the first 64 KiB of each body, or `[capture] max_body_kb`).
+    #[arg(long)]
+    pub(crate) capture: bool,
 
     /// Don't print the request log.
     #[arg(short, long)]
@@ -143,6 +152,9 @@ impl Cli {
         if self.arm {
             config.armed = true;
         }
+        if self.capture {
+            config.capture.enabled = true;
+        }
     }
 }
 
@@ -226,6 +238,7 @@ mod tests {
             "--arm",
             "--seed",
             "7",
+            "--capture",
         ])
         .apply(&mut config);
         assert_eq!(config.upstreams.len(), 1);
@@ -233,6 +246,7 @@ mod tests {
         assert_eq!(config.upstreams[0].prefix, "/");
         assert_eq!(config.proxy.listen, "127.0.0.1:9000".parse().unwrap());
         assert!(config.armed);
+        assert!(config.capture.enabled);
         assert_eq!(config.seed, Some(7));
     }
 

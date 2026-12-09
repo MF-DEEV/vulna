@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
-use vulna_core::{RequestEvent, RuleConfig};
+use vulna_core::{BodyOutcome, CaptureSettings, RequestEvent, RuleConfig};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export)]
@@ -25,6 +25,7 @@ pub struct Status {
     pub upstreams: Vec<UpstreamInfo>,
     /// File that rule changes are written to; `null` when saving is off.
     pub config_path: Option<String>,
+    pub capture: CaptureSettings,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -32,6 +33,13 @@ pub struct Status {
 #[ts(export)]
 pub struct ArmRequest {
     pub armed: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+#[ts(export)]
+pub struct CaptureRequest {
+    pub enabled: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -56,8 +64,16 @@ pub enum ServerMessage {
     Event {
         event: RequestEvent,
     },
+    /// The response body of request `seq` ended.
+    Body {
+        seq: u64,
+        body: BodyOutcome,
+    },
     Armed {
         armed: bool,
+    },
+    Capture {
+        capture: CaptureSettings,
     },
     Rules {
         rules: Vec<RuleConfig>,

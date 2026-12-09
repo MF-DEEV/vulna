@@ -1,5 +1,8 @@
 import { For, Show } from "solid-js";
+import type { CaptureSettings } from "../bindings/CaptureSettings";
 import type { RequestEvent } from "../bindings/RequestEvent";
+import { formatBytes } from "../lib/diff";
+import { BodyDiff } from "./BodyDiff";
 import {
   describeRule,
   formatClock,
@@ -57,6 +60,12 @@ function Note(props: { event: RequestEvent }) {
     if (e.injected_ms > 0) {
       parts.push(`Vulna held the response for ${formatMs(e.injected_ms)} before passing it on.`);
     }
+    if (e.body?.state === "failed") {
+      const why = e.body.error ? `: ${e.body.error.replace(/\.$/, "")}` : "";
+      parts.push(`The body broke off after ${formatBytes(e.body.bytes)}${why}.`);
+    } else if (e.body?.state === "abandoned") {
+      parts.push(`The app closed the connection after ${formatBytes(e.body.bytes)} of the body.`);
+    }
     // A request nothing touched is already described by the module section.
     return parts.join(" ");
   };
@@ -67,7 +76,15 @@ function Note(props: { event: RequestEvent }) {
   );
 }
 
-export function Drawer(props: { event: RequestEvent | null }) {
+export function Drawer(props: {
+  event: RequestEvent | null;
+  capture: CaptureSettings | null;
+  online: boolean;
+  /** Switches body capture; resolves to an error message, or `null`. */
+  onCapture: (enabled: boolean) => Promise<string | null>;
+  /** The server run the event belongs to. */
+  runId: number | null;
+}) {
   return (
     <aside class="drawer" id="details" tabIndex={-1} aria-label="Request details">
       <Show
@@ -117,7 +134,13 @@ export function Drawer(props: { event: RequestEvent | null }) {
               <h3 class="lbl">Module</h3>
               <Show
                 when={e().applied.length > 0}
-                fallback={<p class="applied none">None. This request went straight through.</p>}
+                fallback={
+                  <p class="applied none">
+                    {e().body?.state === "failed"
+                      ? "None. No module fired on this request."
+                      : "None. This request went straight through."}
+                  </p>
+                }
               >
                 <ul class="applied-list">
                   <For each={e().applied}>
@@ -135,23 +158,13 @@ export function Drawer(props: { event: RequestEvent | null }) {
               </Show>
               <Note event={e()} />
             </section>
-            <section class="d-sec">
-              <h3 class="lbl">Body</h3>
-              <div class="diff" aria-label="Body comparison">
-                <div>
-                  <div class="h lbl">Upstream sent</div>
-                  <p class="diff-off">Not captured</p>
-                </div>
-                <div>
-                  <div class="h lbl">App received</div>
-                  <p class="diff-off">Not captured</p>
-                </div>
-              </div>
-              <p class="note">
-                Body capture comes with the Mutate module. Until then Vulna records status and
-                timing only.
-              </p>
-            </section>
+            <BodyDiff
+              event={e()}
+              capture={props.capture}
+              online={props.online}
+              onCapture={props.onCapture}
+              runId={props.runId}
+            />
           </>
         )}
       </Show>

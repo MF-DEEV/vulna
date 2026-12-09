@@ -1,3 +1,4 @@
+import type { BodyOutcome } from "../bindings/BodyOutcome";
 import type { RequestEvent } from "../bindings/RequestEvent";
 import { SAMPLE_RETENTION_MS, sampleOf, type Sample } from "./metrics";
 
@@ -19,6 +20,10 @@ export interface Gap {
  */
 export class EventBuffer {
   private events: RequestEvent[] = [];
+  /** Gaps waiting for a backfill. */
+  private gaps: Gap[] = [];
+  /** Body updates for events inside a gap, applied when the backfill lands. */
+  private early = new Map<number, BodyOutcome>();
   private recent: Sample[] = [];
   private lastSeq = 0;
   private runId: number | null = null;
@@ -44,8 +49,12 @@ export class EventBuffer {
   push(incoming: readonly RequestEvent[]): void {
     let newestEnd = 0;
     for (const e of incoming) {
-      if (e.seq <= this.lastSeq) continue;
-      this.events.push(e);
+      if (e.seq <= this.lastSeq) {
+        // A snapshot may carry a body that ended after we got the event.
+        if (e.body && e.body.state !== "streaming") this.body(e.seq, e.body);
+        continue;
+      }
+      this.events.push(this.withEarlyBody(e));
       const sample = sampleOf(e);
       this.recent.push(sample);
       newestEnd = Math.max(newestEnd, sample.end);
@@ -73,25 +82,72 @@ export class EventBuffer {
     if (restarted || newest < this.lastSeq) {
       this.events = [];
       this.recent = [];
+      this.early.clear();
+      this.gaps = [];
       this.lastSeq = 0;
       this.generation += 1;
     }
     const previous = this.lastSeq;
     const first = snapshot[0]?.seq;
     this.push(snapshot);
-    return previous > 0 && first !== undefined && first > previous + 1
-      ? { generation: this.generation, after: previous, before: first }
-      : null;
+    if (previous > 0 && first !== undefined && first > previous + 1) {
+      const gap = { generation: this.generation, after: previous, before: first };
+      this.gaps.push(gap);
+      return gap;
+    }
+    return null;
+  }
+
+  /**
+   * Records how the response body of event `seq` ended. The event is replaced,
+   * not changed in place, so views keyed by identity pick it up.
+   */
+  body(seq: number, body: BodyOutcome): void {
+    const index = indexOfSeq(this.events, seq);
+    const event = this.events[index];
+    if (index === -1 || !event) {
+      if (this.gaps.some((g) => seq > g.after && seq < g.before)) this.early.set(seq, body);
+      return;
+    }
+    if (event.body?.state === body.state && event.body.bytes === body.bytes) return;
+    this.events[index] = { ...event, body };
+  }
+
+  private withEarlyBody(e: RequestEvent): RequestEvent {
+    const body = this.early.get(e.seq);
+    if (!body) return e;
+    this.early.delete(e.seq);
+    return e.body?.state === "streaming" ? { ...e, body } : e;
   }
 
   /** Inserts backfilled events for `gap` in order. */
   fill(gap: Gap, missed: readonly RequestEvent[]): void {
     if (gap.generation !== this.generation) return;
-    const inside = missed.filter((e) => e.seq > gap.after && e.seq < gap.before);
+    this.gaps = this.gaps.filter((g) => g !== gap);
+    const inside = missed
+      .filter((e) => e.seq > gap.after && e.seq < gap.before)
+      .map((e) => this.withEarlyBody(e));
+    for (const seq of this.early.keys()) {
+      if (seq > gap.after && seq < gap.before) this.early.delete(seq);
+    }
     if (inside.length === 0) return;
     this.recent.push(...inside.map(sampleOf));
     const head = this.events.filter((e) => e.seq <= gap.after);
     const tail = this.events.filter((e) => e.seq >= gap.before);
     this.events = [...head, ...inside, ...tail].slice(-this.capacity);
   }
+}
+
+/** Binary search in a list sorted by `seq`; -1 when absent. */
+export function indexOfSeq(events: readonly RequestEvent[], seq: number): number {
+  let lo = 0;
+  let hi = events.length - 1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    const at = events[mid]?.seq ?? 0;
+    if (at === seq) return mid;
+    if (at < seq) lo = mid + 1;
+    else hi = mid - 1;
+  }
+  return -1;
 }

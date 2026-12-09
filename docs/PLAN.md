@@ -161,7 +161,7 @@ Risk: scope can easily balloon, especially on iOS. That is why it is a separate 
 |---|---|
 | **1. Core** | Rust workspace, HTTP proxy with WS/SSE, Latency and Error, per-endpoint rules, terminal log, config file |
 | **2. Panel** | control API, Monitor (readouts, chart, log, drawer), Rack with rule editing, saving to config |
-| **3. Data and network** | Mutate with a before/after preview, Drop, Timeout, Bandwidth, Offline, HAR export |
+| **3. Data and network** | opt-in body capture for the drawer's before/after diff, bodies that break off reported as such, Mutate with a before/after preview, Drop, Timeout, Bandwidth, Offline, HAR export |
 | **4. Scenarios** | presets, timeline, import and export |
 | **5. Device** | iframe for web, Android via scrcpy, sync with the log, auto-screenshots; then the iOS simulator |
 | **6. CI** | `vulna run --scenario metro`, helpers for Playwright and Detox, session report |

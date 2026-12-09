@@ -5,6 +5,12 @@
 //! extensions and applies its own effect, and the observer turns the outcome into a
 //! [`RequestEvent`].
 //!
+//! While body capture is on, the decision also carries the capture limit: the
+//! observer creates an [`Exchange`] for the request and fills in what the app sent
+//! and received, and a layer right above the transport records what the upstream
+//! sent. Every response body is followed to its end, so a body that breaks off is
+//! reported through [`EventSink::finish`].
+//!
 //! A module that acts on the response (delay, status, body, throttling, cutting the
 //! stream) is a [`Module`] variant, an [`Effect`] and a layer added in [`pipeline`];
 //! the transport in `vulna-proxy` does not change. Modules that act on the
@@ -12,6 +18,8 @@
 //! before any response, will need a hook in the transport.
 
 pub mod body;
+pub mod capture;
+pub mod codec;
 pub mod config;
 pub mod engine;
 pub mod event;
@@ -20,8 +28,14 @@ pub mod layer;
 pub mod rule;
 
 pub use body::{BoxError, ProxyBody};
-pub use config::{Config, ConfigError, PanelConfig, ProxyConfig, UpstreamConfig};
+pub use capture::{
+    CaptureSettings, CaptureUsage, CapturedBody, CapturedExchange, CapturedHeader, CapturedMessage,
+    Exchange,
+};
+pub use config::{CaptureConfig, Config, ConfigError, PanelConfig, ProxyConfig, UpstreamConfig};
 pub use engine::{Applied, Decision, Effect, Engine};
-pub use event::{AppliedModule, EventSink, NoopSink, RequestEvent, Tee, UpstreamOutcome};
+pub use event::{
+    AppliedModule, BodyOutcome, BodyState, EventSink, NoopSink, RequestEvent, Tee, UpstreamOutcome,
+};
 pub use layer::{Pipeline, pipeline};
 pub use rule::{HeaderMatch, Module, ModuleKind, Percent, Rule, RuleConfig, RuleError, RuleSet};

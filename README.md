@@ -18,6 +18,10 @@ listen = "127.0.0.1:8080" # the default
 [panel]
 listen = "127.0.0.1:8090" # panel and control API, the default
 
+[capture]
+enabled = false           # same as --capture when true
+max_body_kb = 64          # how much of each body is kept, up to 8192
+
 [[upstream]]
 name = "api"
 url = "http://localhost:3000"
@@ -49,7 +53,11 @@ enabled = true            # the default
 
 Vulna starts in SAFE mode and passes traffic through untouched. Start it with `--arm` (or set `armed = true`) to apply the rules. Each rule rolls its own probability, and at most one rule per module fires on a request, so a request can be both slow and failing. The injected error still goes to the upstream first, so the log shows what the upstream answered next to what your app got. CORS headers from the upstream are kept on injected errors, and rules without a `method` leave CORS preflights alone, so a browser app sees the real status instead of a network error. Unknown or misspelled keys in `vulna.toml` are an error.
 
-WebSockets and server-sent events are passed through. Run `vulna --help` for the rest of the flags.
+WebSockets and server-sent events are passed through. A request is logged when its response headers go out. If the body then breaks off (the upstream closes the connection halfway, or the app stops reading), a second line says so, with how many bytes got through. An app closing a server-sent event stream is the normal way that stream ends, so it gets no second line. Run `vulna --help` for the rest of the flags.
+
+## Body capture
+
+Pass `--capture` (or set `[capture] enabled = true`, or flip it in the panel) and Vulna keeps the headers and bodies of each request: what the app sent, what the upstream answered, and what the app received. It keeps the first 64 KiB of each body (`max_body_kb`) and counts the rest. When an Error rule replaces a response, Vulna still reads the upstream's body in the background, so the drawer can show both. Bodies compressed with gzip, deflate or br are decoded for display; other encodings, such as zstd, are shown as base64. Captures for all requests share a 64 MiB budget, and the oldest finished ones are dropped first when it fills up. Capture applies to requests that start after it is turned on, and like ARM it is never saved to `vulna.toml`. Captured headers include `Authorization` and cookies, and the API that serves them has no login, so keep the panel on `127.0.0.1` while capture is on.
 
 ## Panel
 
@@ -57,11 +65,11 @@ Open `http://localhost:8090` while Vulna runs. The Monitor view shows:
 - request rate, how many requests a module hit, p95 and recent 5xx
 - a 60-second chart where every request is a stick, with the ones a module touched hatched
 - a log you can filter and freeze
-- a detail drawer with the original and delivered status, upstream time next to the delay Vulna added, and the rule that fired
+- a detail drawer with the original and delivered status, upstream time next to the delay Vulna added, the rule that fired, and, with body capture on, the body the upstream sent next to the body the app received, with changed lines marked `-` and `+`
 
 The Rack view edits the rules live: every rule is a module with a fader, knobs, a status picker, a method and path, an on/off switch and a remove button. "Add module" adds a Latency or Error module. Changes apply to the running proxy right away and are saved to the config file (unless you pass `--no-save`). If a change is refused (an invalid path, or a file edited by hand), the reason shows next to the control and the module goes back to what Vulna actually runs. The ARM switch in the top bar turns rule application on and off, and ⌘K (Ctrl K) opens a command palette for the common actions.
 
-Broken requests always carry a text tag, so nothing depends on colour. The panel works from about 400 px wide and with the keyboard alone: arrow keys move through the log, and knobs and faders take arrows, Page Up/Down, Home and End as well as dragging and the scroll wheel.
+Broken requests always carry a text tag, so nothing depends on colour. A body that broke off is tagged `body cut off` in the log even when no module fired. ⌘K also turns body capture on and off. The panel works from about 400 px wide and with the keyboard alone: arrow keys move through the log, and knobs and faders take arrows, Page Up/Down, Home and End as well as dragging and the scroll wheel.
 
 The panel is built into the binary. Build it before the release binary, or the binary serves only the API:
 
@@ -78,12 +86,14 @@ The control API runs next to the proxy, on `http://localhost:8090/api` by defaul
 
 | Method | Path | |
 |---|---|---|
-| GET | `/api/status` | version, ARM state, proxy and upstream addresses |
+| GET | `/api/status` | version, ARM and capture state, proxy and upstream addresses, where edits are saved |
 | PUT | `/api/arm` | `{"armed": true}` or `false` |
 | GET, POST, PUT | `/api/rules` | list rules, add one (same fields as `[[rule]]`, as JSON), replace the whole list to reorder |
 | GET, PUT, DELETE | `/api/rules/{id}` | read, replace (the body may rename it), delete |
 | GET | `/api/events?limit=N&after=SEQ` | the newest requests, oldest first; with `after`, the next page after that `seq` (every event carries one) |
-| GET | `/api/ws` | WebSocket feed: a `hello` snapshot, then `event`, `rules` and `armed` messages; a client that falls behind gets `lagged` followed by a fresh `hello` |
+| GET | `/api/events/{seq}/body?run=RUN_ID` | captured headers and bodies of one request, decoded for display; 404 when there are none. `run` is optional: pass the `run_id` from `/api/status` to get a 404 instead of another request's bodies after Vulna restarted |
+| PUT | `/api/capture` | `{"enabled": true}` or `false` |
+| GET | `/api/ws` | WebSocket feed: a `hello` snapshot, then `event`, `body` (the body of a captured request ended, or a body broke off), `rules`, `armed` and `capture` messages; a client that falls behind gets `lagged` followed by a fresh `hello` |
 
 ```
 curl -X PUT localhost:8090/api/arm -H 'content-type: application/json' -d '{"armed":true}'

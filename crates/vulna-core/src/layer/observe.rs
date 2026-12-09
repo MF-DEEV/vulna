@@ -1,4 +1,5 @@
 use std::{
+    future::Future,
     sync::{
         Arc,
         atomic::{AtomicU64, Ordering},
@@ -7,18 +8,28 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-use http::{Request, Response};
+use bytes::Bytes;
+use http::{Method, Request, Response, header::CONTENT_TYPE};
+use http_body::Body;
+use http_body_util::BodyExt;
 use tokio::time::Instant;
 use tower::{Layer, Service};
 
-use super::BoxFuture;
+use super::{BoxFuture, capture::PartTap};
 use crate::{
+    body::{self, BoxError, End, ProxyBody, Tap, TapBody},
+    capture::{Exchange, Side},
     engine::Decision,
-    event::{AppliedModule, EventSink, RequestEvent, UpstreamOutcome},
+    event::{AppliedModule, BodyOutcome, BodyState, EventSink, RequestEvent, UpstreamOutcome},
     headers::upgrade_protocol,
 };
 
-/// Records a [`RequestEvent`] for every response that leaves the pipeline.
+/// Records a [`RequestEvent`] for every response that leaves the pipeline, and
+/// follows the response body to its end.
+///
+/// When capture is on, it also creates the request's [`Exchange`], puts it in
+/// the request extensions for the layers below, and fills in the request as the
+/// app sent it and the response as the app received it.
 #[derive(Clone)]
 pub struct ObserveLayer {
     sink: Arc<dyn EventSink>,
@@ -68,12 +79,15 @@ fn millis(d: Duration) -> f64 {
     d.as_secs_f64() * 1000.0
 }
 
-impl<S, B, ResBody> Service<Request<B>> for Observe<S>
+// The future is a separate parameter: spelled as `S::Future`, its `Send` bound
+// does not survive the trait-object lifetime inside `ProxyBody`.
+impl<S, B, F> Service<Request<B>> for Observe<S>
 where
-    S: Service<Request<B>, Response = Response<ResBody>>,
-    S::Future: Send + 'static,
+    S: Service<Request<ProxyBody>, Response = Response<ProxyBody>, Future = F>,
+    F: Future<Output = Result<Response<ProxyBody>, S::Error>> + Send + 'static,
     S::Error: Send + 'static,
-    ResBody: Send + 'static,
+    B: Body<Data = Bytes> + Send + Unpin + 'static,
+    B::Error: Into<BoxError>,
 {
     type Response = S::Response;
     type Error = S::Error;
@@ -89,64 +103,169 @@ where
             .get::<Arc<Decision>>()
             .cloned()
             .unwrap_or_default();
-        let event = RequestEvent {
-            id: self.layer.next_id.fetch_add(1, Ordering::Relaxed),
-            seq: 0,
-            started_at_ms: SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX)),
-            method: req.method().to_string(),
-            path: req
-                .uri()
-                .path_and_query()
-                .map_or_else(|| req.uri().path().to_owned(), ToString::to_string),
-            upstream: None,
-            upstream_status: None,
-            status: None,
-            upstream_ms: 0.0,
-            injected_ms: decision.delay().map_or(0.0, millis),
-            total_ms: 0.0,
-            applied: decision
-                .applied()
-                .iter()
-                .map(|a| AppliedModule {
-                    rule_id: a.rule_id.to_string(),
-                    module: a.kind,
-                    tag: a.tag(),
-                    path: a.path.to_string(),
-                    method: a.method.as_deref().map(str::to_owned),
-                    probability: a.probability.get(),
-                })
-                .collect(),
-            error: None,
-            upgrade: upgrade_protocol(req.headers()).is_some(),
+        let id = self.layer.next_id.fetch_add(1, Ordering::Relaxed);
+        let event = new_event(id, &req, &decision);
+        let head = req.method() == Method::HEAD;
+        let exchange = decision
+            .capture()
+            .map(|(limit, usage)| Arc::new(Exchange::new(*limit, usage.clone(), req.headers())));
+        let req = match &exchange {
+            Some(exchange) => {
+                let tap = PartTap::new(Arc::clone(exchange), Side::Request);
+                let mut req = req.map(|b| TapBody::new(b, tap).boxed_unsync());
+                req.extensions_mut().insert(Arc::clone(exchange));
+                req
+            }
+            None => req.map(body::boxed),
         };
         let mut pending = Pending {
             sink: Arc::clone(&self.layer.sink),
             started: Instant::now(),
-            event: Some(event),
+            event: Some(RequestEvent {
+                captured: exchange.is_some(),
+                ..event
+            }),
+            exchange: exchange.clone(),
         };
         let fut = self.inner.call(req);
 
         Box::pin(async move {
             let result = fut.await;
             let mut event = pending.event.take().expect("event is taken only once");
+            let exchange = pending.exchange.take();
+            let sink = Arc::clone(&pending.sink);
             event.total_ms = millis(pending.started.elapsed());
-            match &result {
-                Ok(res) => {
-                    event.status = Some(res.status().as_u16());
-                    if let Some(outcome) = res.extensions().get::<UpstreamOutcome>() {
-                        event.upstream = outcome.upstream.as_deref().map(str::to_owned);
-                        event.upstream_status = outcome.status;
-                        event.upstream_ms = millis(outcome.elapsed);
-                        event.error.clone_from(&outcome.error);
-                    }
+            let res = match result {
+                Ok(res) => res,
+                Err(err) => {
+                    event.error = Some("request failed inside the proxy".to_owned());
+                    record(&*sink, event, exchange);
+                    return Err(err);
                 }
-                Err(_) => event.error = Some("request failed inside the proxy".to_owned()),
+            };
+            event.status = Some(res.status().as_u16());
+            if let Some(outcome) = res.extensions().get::<UpstreamOutcome>() {
+                event.upstream = outcome.upstream.as_deref().map(str::to_owned);
+                event.upstream_status = outcome.status;
+                event.upstream_ms = millis(outcome.elapsed);
+                event.error.clone_from(&outcome.error);
             }
-            pending.sink.record(event);
-            result
+            if let Some(exchange) = &exchange {
+                exchange.respond(Side::Delivered, res.status().as_u16(), res.headers());
+            }
+            event.body = Some(BodyOutcome::default());
+            record(&*sink, event.clone(), exchange.clone());
+            // hyper never sends a body for HEAD and drops it unread. An event
+            // stream has no natural end: the app closing it is how it ends.
+            let ends_when_dropped = head || is_event_stream(res.headers());
+            let tap = Delivered {
+                sink,
+                event,
+                exchange,
+                ends_when_dropped,
+                bytes: 0,
+                since: Instant::now(),
+            };
+            Ok(res.map(|b| TapBody::new(b, tap).boxed_unsync()))
         })
+    }
+}
+
+/// The event as known when the request starts.
+fn new_event<B>(id: u64, req: &Request<B>, decision: &Decision) -> RequestEvent {
+    RequestEvent {
+        id,
+        seq: 0,
+        started_at_ms: SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX)),
+        method: req.method().to_string(),
+        path: req
+            .uri()
+            .path_and_query()
+            .map_or_else(|| req.uri().path().to_owned(), ToString::to_string),
+        upstream: None,
+        upstream_status: None,
+        status: None,
+        upstream_ms: 0.0,
+        injected_ms: decision.delay().map_or(0.0, millis),
+        total_ms: 0.0,
+        applied: decision
+            .applied()
+            .iter()
+            .map(|a| AppliedModule {
+                rule_id: a.rule_id.to_string(),
+                module: a.kind,
+                tag: a.tag(),
+                path: a.path.to_string(),
+                method: a.method.as_deref().map(str::to_owned),
+                probability: a.probability.get(),
+            })
+            .collect(),
+        error: None,
+        upgrade: upgrade_protocol(req.headers()).is_some(),
+        body: None,
+        captured: false,
+    }
+}
+
+fn is_event_stream(headers: &http::HeaderMap) -> bool {
+    headers
+        .get(CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| {
+            v.trim_start()
+                .to_ascii_lowercase()
+                .starts_with("text/event-stream")
+        })
+}
+
+fn record(sink: &dyn EventSink, event: RequestEvent, exchange: Option<Arc<Exchange>>) {
+    match exchange {
+        Some(exchange) => sink.record_captured(event, exchange),
+        None => sink.record(event),
+    }
+}
+
+/// Follows the response body the app receives and reports how it ended.
+struct Delivered {
+    sink: Arc<dyn EventSink>,
+    event: RequestEvent,
+    exchange: Option<Arc<Exchange>>,
+    /// Dropping the body before its end is still a complete response.
+    ends_when_dropped: bool,
+    bytes: u64,
+    since: Instant,
+}
+
+impl Tap for Delivered {
+    fn data(&mut self, chunk: &Bytes) {
+        self.bytes += chunk.len() as u64;
+        if let Some(exchange) = &self.exchange {
+            exchange.append(Side::Delivered, chunk);
+        }
+    }
+
+    fn end(mut self, end: End) {
+        let (state, error) = match end {
+            End::Complete => (BodyState::Complete, None),
+            End::Failed(error) => (BodyState::Failed, Some(error)),
+            End::Dropped if self.ends_when_dropped => (BodyState::Complete, None),
+            End::Dropped => (
+                BodyState::Abandoned,
+                Some("client closed the connection before the body ended".to_owned()),
+            ),
+        };
+        if let Some(exchange) = &self.exchange {
+            exchange.end(Side::Delivered, state, error.clone());
+        }
+        self.event.body = Some(BodyOutcome {
+            state,
+            bytes: self.bytes,
+            ms: millis(self.since.elapsed()),
+            error,
+        });
+        self.sink.finish(self.event);
     }
 }
 
@@ -157,6 +276,7 @@ struct Pending {
     sink: Arc<dyn EventSink>,
     started: Instant,
     event: Option<RequestEvent>,
+    exchange: Option<Arc<Exchange>>,
 }
 
 impl Drop for Pending {
@@ -170,7 +290,7 @@ impl Drop for Pending {
             } else {
                 "client closed the connection before the response".to_owned()
             });
-            self.sink.record(event);
+            record(&*self.sink, event, self.exchange.take());
         }
     }
 }

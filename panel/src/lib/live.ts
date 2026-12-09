@@ -76,11 +76,18 @@ export function createLive(base: URL = new URL(window.location.href)): Live {
         buffer.push([message.event]);
         scheduleFlush();
         break;
+      case "body":
+        buffer.body(message.seq, message.body);
+        scheduleFlush();
+        break;
       case "rules":
         setRules(message.rules);
         break;
       case "armed":
         setStatus((s) => (s ? { ...s, armed: message.armed } : s));
+        break;
+      case "capture":
+        setStatus((s) => (s ? { ...s, capture: message.capture } : s));
         break;
       case "lagged":
         // A fresh `hello` follows.

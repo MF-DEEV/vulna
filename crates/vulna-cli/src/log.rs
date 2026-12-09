@@ -10,7 +10,7 @@ use std::{
 
 use jiff::{Timestamp, tz::TimeZone};
 use tokio::sync::mpsc;
-use vulna_core::{Engine, EventSink, RequestEvent};
+use vulna_core::{BodyState, Engine, EventSink, RequestEvent};
 use vulna_proxy::Upstreams;
 
 /// Events waiting to be printed before new ones are dropped.
@@ -68,6 +68,14 @@ pub(crate) fn banner(b: &Banner<'_>) {
             let _ = writeln!(out, "  saving    off, rule edits stay in memory");
         }
     }
+    let capture = b.engine.capture();
+    if capture.enabled {
+        let _ = writeln!(
+            out,
+            "  capture   on, first {} of every body",
+            format_bytes(capture.max_body_bytes)
+        );
+    }
     let state = if b.engine.is_armed() {
         "ARMED, rules apply"
     } else {
@@ -90,24 +98,37 @@ pub(crate) fn display_addr(addr: &SocketAddr) -> String {
     }
 }
 
+/// What the terminal log prints a line for.
+#[derive(Debug)]
+enum Line {
+    /// Response headers went out (or the client left first).
+    Request(RequestEvent),
+    /// The body broke off after the request line was printed.
+    Body(RequestEvent),
+}
+
 /// Prints one line per request from a background task, so request handling never
-/// waits on stdout.
+/// waits on stdout. A response body that does not arrive in full gets a second
+/// line when it breaks off.
 #[derive(Debug)]
 pub(crate) struct TerminalLog {
-    tx: mpsc::Sender<RequestEvent>,
+    tx: mpsc::Sender<Line>,
     dropped: AtomicU64,
 }
 
 impl TerminalLog {
     pub(crate) fn spawn() -> Self {
-        let (tx, mut rx) = mpsc::channel::<RequestEvent>(BACKLOG);
+        let (tx, mut rx) = mpsc::channel::<Line>(BACKLOG);
         let style = Style::detect();
         let tz = TimeZone::system();
         tokio::spawn(async move {
             let mut line = String::new();
-            while let Some(event) = rx.recv().await {
+            while let Some(next) = rx.recv().await {
                 line.clear();
-                format_event(&mut line, &event, &tz, style);
+                match next {
+                    Line::Request(event) => format_event(&mut line, &event, &tz, style),
+                    Line::Body(event) => format_body(&mut line, &event, &tz, style),
+                }
                 let mut stdout = std::io::stdout().lock();
                 if writeln!(stdout, "{line}").is_err() {
                     break;
@@ -121,15 +142,31 @@ impl TerminalLog {
     }
 }
 
-impl EventSink for TerminalLog {
-    fn record(&self, event: RequestEvent) {
+impl TerminalLog {
+    fn send(&self, line: Line) {
         // A closed channel means stdout went away (e.g. piped into `head`); there
         // is nobody left to warn.
-        if let Err(mpsc::error::TrySendError::Full(_)) = self.tx.try_send(event) {
+        if let Err(mpsc::error::TrySendError::Full(_)) = self.tx.try_send(line) {
             let dropped = self.dropped.fetch_add(1, Ordering::Relaxed) + 1;
             if dropped.is_power_of_two() {
                 tracing::warn!(dropped, "terminal log is falling behind, skipping lines");
             }
+        }
+    }
+}
+
+impl EventSink for TerminalLog {
+    fn record(&self, event: RequestEvent) {
+        self.send(Line::Request(event));
+    }
+
+    fn finish(&self, event: RequestEvent) {
+        let broken = event
+            .body
+            .as_ref()
+            .is_some_and(|b| matches!(b.state, BodyState::Failed | BodyState::Abandoned));
+        if broken {
+            self.send(Line::Body(event));
         }
     }
 }
@@ -156,17 +193,7 @@ impl Style {
 /// Disturbed requests are marked with `<<` and a text tag per module, never by
 /// colour alone.
 pub(crate) fn format_event(out: &mut String, event: &RequestEvent, tz: &TimeZone, style: Style) {
-    let time = i64::try_from(event.started_at_ms)
-        .ok()
-        .and_then(|ms| Timestamp::from_millisecond(ms).ok())
-        .map_or_else(
-            || "--:--:--.---".to_owned(),
-            |ts| {
-                ts.to_zoned_datetime(tz.clone())
-                    .strftime("%H:%M:%S%.3f")
-                    .to_string()
-            },
-        );
+    let time = clock(event.started_at_ms, tz);
     let status = event
         .status
         .map_or_else(|| "---".to_owned(), |s| s.to_string());
@@ -208,6 +235,63 @@ pub(crate) fn format_event(out: &mut String, event: &RequestEvent, tz: &TimeZone
     }
 }
 
+/// `14:02:11.381  GET     200    1.31s  /api/orders  body cut off after 1.2 KiB: unexpected end of file`
+pub(crate) fn format_body(out: &mut String, event: &RequestEvent, tz: &TimeZone, style: Style) {
+    let Some(body) = &event.body else { return };
+    let (dim, reset) = match style {
+        Style::Ansi => ("\x1b[2m", "\x1b[0m"),
+        Style::Plain => ("", ""),
+    };
+    let what = match body.state {
+        BodyState::Failed => "body cut off",
+        BodyState::Abandoned => "client left during the body",
+        BodyState::Streaming | BodyState::Complete => return,
+    };
+    let _ = write!(
+        out,
+        "{dim}{time}{reset}  {method:<7} {status:>3}  {took:>7}  {path}  << {what} after {bytes}",
+        time = clock(event.started_at_ms, tz),
+        method = event.method,
+        status = event
+            .status
+            .map_or_else(|| "---".to_owned(), |s| s.to_string()),
+        took = format_duration(event.total_ms + body.ms),
+        path = event.path,
+        bytes = format_bytes(body.bytes),
+    );
+    if let (BodyState::Failed, Some(error)) = (body.state, &body.error) {
+        let _ = write!(out, ": {dim}{error}{reset}");
+    }
+}
+
+fn clock(started_at_ms: u64, tz: &TimeZone) -> String {
+    i64::try_from(started_at_ms)
+        .ok()
+        .and_then(|ms| Timestamp::from_millisecond(ms).ok())
+        .map_or_else(
+            || "--:--:--.---".to_owned(),
+            |ts| {
+                ts.to_zoned_datetime(tz.clone())
+                    .strftime("%H:%M:%S%.3f")
+                    .to_string()
+            },
+        )
+}
+
+/// `512 B`, `1.2 KiB`, `64 KiB`, `3.4 MiB`.
+#[allow(clippy::cast_precision_loss)]
+fn format_bytes(bytes: u64) -> String {
+    if bytes < 1024 {
+        format!("{bytes} B")
+    } else if bytes < 1024 * 1024 && bytes % 1024 == 0 {
+        format!("{} KiB", bytes / 1024)
+    } else if bytes < 1024 * 1024 {
+        format!("{:.1} KiB", bytes as f64 / 1024.0)
+    } else {
+        format!("{:.1} MiB", bytes as f64 / (1024.0 * 1024.0))
+    }
+}
+
 fn format_duration(ms: f64) -> String {
     if ms >= 999.5 {
         format!("{:.2}s", ms / 1000.0)
@@ -220,7 +304,7 @@ fn format_duration(ms: f64) -> String {
 
 #[cfg(test)]
 mod tests {
-    use vulna_core::{AppliedModule, ModuleKind};
+    use vulna_core::{AppliedModule, BodyOutcome, ModuleKind};
 
     use super::*;
 
@@ -240,6 +324,8 @@ mod tests {
             applied: vec![],
             error: None,
             upgrade: false,
+            body: None,
+            captured: false,
         }
     }
 
@@ -284,6 +370,53 @@ mod tests {
             line(&e),
             "05:46:40.123  GET     500    1.31s  /api/orders?page=2  << +1300ms latency:slow, 500 error:orders-500 (upstream 200)"
         );
+    }
+
+    #[test]
+    fn a_body_that_breaks_off_gets_its_own_line() {
+        let mut e = event();
+        e.body = Some(BodyOutcome {
+            state: BodyState::Failed,
+            bytes: 1229,
+            ms: 3.6,
+            error: Some("error reading a body from connection".into()),
+        });
+        let mut out = String::new();
+        format_body(&mut out, &e, &TimeZone::UTC, Style::Plain);
+        assert_eq!(
+            out,
+            "05:46:40.123  GET     200     16ms  /api/orders?page=2  << body cut off after 1.2 KiB: error reading a body from connection"
+        );
+
+        e.body = Some(BodyOutcome {
+            state: BodyState::Abandoned,
+            bytes: 10,
+            ms: 0.0,
+            error: Some("client closed the connection before the body ended".into()),
+        });
+        out.clear();
+        format_body(&mut out, &e, &TimeZone::UTC, Style::Plain);
+        assert!(
+            out.ends_with("<< client left during the body after 10 B"),
+            "{out}"
+        );
+
+        e.body = Some(BodyOutcome {
+            state: BodyState::Complete,
+            ..BodyOutcome::default()
+        });
+        out.clear();
+        format_body(&mut out, &e, &TimeZone::UTC, Style::Plain);
+        assert_eq!(out, "");
+    }
+
+    #[test]
+    fn byte_counts_are_compact() {
+        assert_eq!(format_bytes(0), "0 B");
+        assert_eq!(format_bytes(1023), "1023 B");
+        assert_eq!(format_bytes(1024), "1 KiB");
+        assert_eq!(format_bytes(64 * 1024), "64 KiB");
+        assert_eq!(format_bytes(3 * 1024 * 1024 + 400_000), "3.4 MiB");
     }
 
     #[test]
