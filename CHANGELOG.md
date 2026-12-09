@@ -53,6 +53,7 @@ The first release: a local reverse proxy and web panel for breaking an app's API
 ### Elsewhere in the repository
 
 - Halftone, a demo shop to break, in `examples/shop`, with its own `vulna.toml` and five bugs to find.
+- A README that shows every feature with a recording of it working, and the scripts in `scripts/demos` that record them again.
 - Guides under `docs/`, a landing page proposal in `site/`, third-party notices in `THIRD_PARTY_NOTICES.md`, and a release workflow for `v*` tags.
 
 [0.1.0]: https://github.com/MF-DEEV/vulna/releases/tag/v0.1.0
