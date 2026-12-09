@@ -9,7 +9,8 @@ use axum::{
 };
 use serde::Deserialize;
 use vulna_core::{
-    CapturedExchange, Module, MutationPreview, RequestEvent, RuleConfig, RuleSet, mutate,
+    CapturedExchange, Module, MutationPreview, Playback, RequestEvent, RuleConfig, RuleSet,
+    ScenarioConfig, mutate, scenario::presets,
 };
 
 use crate::{
@@ -17,7 +18,10 @@ use crate::{
     error::ApiError,
     events::MissingExchange,
     har,
-    types::{ArmRequest, CaptureRequest, MutatePreviewRequest, ServerMessage, Status},
+    types::{
+        ArmRequest, CaptureRequest, LoopRequest, MutatePreviewRequest, SeekRequest, ServerMessage,
+        StartRequest, Status,
+    },
 };
 
 /// `Json` with errors in the API's own `{"error": ...}` shape.
@@ -47,6 +51,11 @@ pub(crate) async fn arm(
         let _ = state.hub.send(ServerMessage::Armed {
             armed: request.armed,
         });
+        // SAFE holds a playing scenario where it is, so arming again doesn't
+        // skip ahead.
+        if !request.armed {
+            let _ = state.player.pause();
+        }
     }
     Json(state.status())
 }
@@ -76,8 +85,8 @@ pub(crate) async fn replace_rules(
 ) -> Result<Json<Vec<RuleConfig>>, ApiError> {
     let saved = state
         .store
-        .update(move |rules| {
-            rules.clone_from(&new_rules);
+        .update(move |saved| {
+            saved.rules.clone_from(&new_rules);
             Ok(new_rules)
         })
         .await?;
@@ -103,14 +112,14 @@ pub(crate) async fn create_rule(
 ) -> Result<impl IntoResponse, ApiError> {
     let created = state
         .store
-        .update(move |rules| {
-            if rules.iter().any(|r| r.id == rule.id) {
+        .update(move |saved| {
+            if saved.rules.iter().any(|r| r.id == rule.id) {
                 return Err(ApiError::conflict(format!(
                     "rule `{}` already exists",
                     rule.id
                 )));
             }
-            rules.push(rule.clone());
+            saved.rules.push(rule.clone());
             Ok(rule)
         })
         .await?;
@@ -125,18 +134,19 @@ pub(crate) async fn update_rule(
 ) -> Result<Json<RuleConfig>, ApiError> {
     let updated = state
         .store
-        .update(move |rules| {
-            let index = rules
+        .update(move |saved| {
+            let index = saved
+                .rules
                 .iter()
                 .position(|r| r.id == id)
                 .ok_or_else(|| missing(&id))?;
-            if rule.id != id && rules.iter().any(|r| r.id == rule.id) {
+            if rule.id != id && saved.rules.iter().any(|r| r.id == rule.id) {
                 return Err(ApiError::conflict(format!(
                     "rule `{}` already exists",
                     rule.id
                 )));
             }
-            rules[index] = rule.clone();
+            saved.rules[index] = rule.clone();
             Ok(rule)
         })
         .await?;
@@ -149,16 +159,191 @@ pub(crate) async fn delete_rule(
 ) -> Result<StatusCode, ApiError> {
     state
         .store
-        .update(move |rules| {
-            let index = rules
+        .update(move |saved| {
+            let index = saved
+                .rules
                 .iter()
                 .position(|r| r.id == id)
                 .ok_or_else(|| missing(&id))?;
-            rules.remove(index);
+            saved.rules.remove(index);
             Ok(())
         })
         .await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+pub(crate) async fn list_scenarios(State(state): State<AppState>) -> Json<Vec<ScenarioConfig>> {
+    Json(state.store.scenarios().to_vec())
+}
+
+pub(crate) async fn list_presets() -> Json<&'static [ScenarioConfig]> {
+    Json(presets::all())
+}
+
+/// A user scenario or a preset.
+fn find_scenario(state: &AppState, id: &str) -> Result<ScenarioConfig, ApiError> {
+    presets::get(id)
+        .cloned()
+        .or_else(|| state.store.scenarios().iter().find(|s| s.id == id).cloned())
+        .ok_or_else(|| ApiError::not_found(format!("no scenario with id `{id}`")))
+}
+
+pub(crate) async fn get_scenario(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<ScenarioConfig>, ApiError> {
+    find_scenario(&state, &id).map(Json)
+}
+
+pub(crate) async fn create_scenario(
+    State(state): State<AppState>,
+    ApiJson(scenario): ApiJson<ScenarioConfig>,
+) -> Result<impl IntoResponse, ApiError> {
+    let created = state
+        .store
+        .update(move |saved| {
+            if saved.scenarios.iter().any(|s| s.id == scenario.id) {
+                return Err(ApiError::conflict(format!(
+                    "scenario `{}` already exists",
+                    scenario.id
+                )));
+            }
+            saved.scenarios.push(scenario.clone());
+            Ok(scenario)
+        })
+        .await?;
+    Ok((StatusCode::CREATED, Json(created)))
+}
+
+/// Replaces a scenario in place. The body may carry a new `id` to rename it.
+pub(crate) async fn update_scenario(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    ApiJson(scenario): ApiJson<ScenarioConfig>,
+) -> Result<Json<ScenarioConfig>, ApiError> {
+    read_only(&id)?;
+    let updated = state
+        .store
+        .update(move |saved| {
+            let index = saved
+                .scenarios
+                .iter()
+                .position(|s| s.id == id)
+                .ok_or_else(|| missing_scenario(&id))?;
+            if scenario.id != id && saved.scenarios.iter().any(|s| s.id == scenario.id) {
+                return Err(ApiError::conflict(format!(
+                    "scenario `{}` already exists",
+                    scenario.id
+                )));
+            }
+            saved.scenarios[index] = scenario.clone();
+            Ok(scenario)
+        })
+        .await?;
+    Ok(Json(updated))
+}
+
+pub(crate) async fn delete_scenario(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<StatusCode, ApiError> {
+    read_only(&id)?;
+    state
+        .store
+        .update(move |saved| {
+            let index = saved
+                .scenarios
+                .iter()
+                .position(|s| s.id == id)
+                .ok_or_else(|| missing_scenario(&id))?;
+            saved.scenarios.remove(index);
+            Ok(())
+        })
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+fn read_only(id: &str) -> Result<(), ApiError> {
+    if presets::get(id).is_some() {
+        return Err(ApiError::conflict(format!(
+            "`{id}` is a preset and can't be changed; save a copy under another id"
+        )));
+    }
+    Ok(())
+}
+
+fn missing_scenario(id: &str) -> ApiError {
+    ApiError::not_found(format!("no scenario with id `{id}`"))
+}
+
+pub(crate) async fn playback(State(state): State<AppState>) -> Json<Playback> {
+    Json(state.player.playback())
+}
+
+/// Plays a scenario. Pressing play is asking for the disturbances, so a SAFE
+/// Vulna is armed.
+pub(crate) async fn start(
+    State(state): State<AppState>,
+    ApiJson(request): ApiJson<StartRequest>,
+) -> Result<Json<Playback>, ApiError> {
+    let scenario = find_scenario(&state, &request.scenario)?;
+    let _guard = state.switch_lock.lock().await;
+    let playback = state
+        .player
+        .start(scenario, request.at_ms, request.looping)
+        .map_err(ApiError::from)?;
+    arm_if_safe(&state);
+    Ok(Json(playback))
+}
+
+pub(crate) async fn pause(State(state): State<AppState>) -> Result<Json<Playback>, ApiError> {
+    let _guard = state.switch_lock.lock().await;
+    state.player.pause().map(Json).map_err(ApiError::from)
+}
+
+/// Plays on from where the playhead is, arming a SAFE Vulna like `start`.
+pub(crate) async fn resume(State(state): State<AppState>) -> Result<Json<Playback>, ApiError> {
+    let _guard = state.switch_lock.lock().await;
+    let playback = state.player.resume().map_err(ApiError::from)?;
+    arm_if_safe(&state);
+    Ok(Json(playback))
+}
+
+pub(crate) async fn stop(State(state): State<AppState>) -> Json<Playback> {
+    let _guard = state.switch_lock.lock().await;
+    Json(state.player.stop())
+}
+
+pub(crate) async fn seek(
+    State(state): State<AppState>,
+    ApiJson(request): ApiJson<SeekRequest>,
+) -> Result<Json<Playback>, ApiError> {
+    let _guard = state.switch_lock.lock().await;
+    state
+        .player
+        .seek(request.at_ms)
+        .map(Json)
+        .map_err(ApiError::from)
+}
+
+pub(crate) async fn set_loop(
+    State(state): State<AppState>,
+    ApiJson(request): ApiJson<LoopRequest>,
+) -> Result<Json<Playback>, ApiError> {
+    let _guard = state.switch_lock.lock().await;
+    state
+        .player
+        .set_loop(request.looping)
+        .map(Json)
+        .map_err(ApiError::from)
+}
+
+/// Arms Vulna if it is SAFE. The caller holds the switch lock.
+fn arm_if_safe(state: &AppState) {
+    if !state.engine.is_armed() {
+        state.engine.set_armed(true);
+        let _ = state.hub.send(ServerMessage::Armed { armed: true });
+    }
 }
 
 #[derive(Debug, Deserialize)]

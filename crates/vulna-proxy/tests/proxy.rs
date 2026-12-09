@@ -1505,3 +1505,57 @@ async fn a_connection_that_waits_out_a_short_outage_is_served() {
     );
     assert!(h.events().iter().all(|e| e.connection.is_none()));
 }
+
+/// A real proxy and upstream, a scenario on the wall clock: 0-400 ms slow,
+/// 400-800 ms 503s, then nothing until the pass ends at 1000 ms.
+#[tokio::test]
+async fn a_scenario_changes_traffic_at_its_block_times() {
+    let h = Harness::with_http_upstream(vec![], 5).await;
+    let scenario: vulna_core::ScenarioConfig = serde_json::from_value(serde_json::json!({
+        "id": "steps",
+        "length_ms": 1000,
+        "block": [
+            { "track": "network", "start_ms": 0, "duration_ms": 400, "module": "latency", "delay_ms": 150 },
+            { "track": "api", "start_ms": 400, "duration_ms": 400, "module": "error", "status": 503 },
+        ]
+    }))
+    .unwrap();
+    let player = vulna_core::Player::new(Arc::clone(&h.engine), |_| {});
+    tokio::spawn(Arc::clone(&player).run(std::future::pending()));
+    let started = Instant::now();
+    player.start(scenario, None, None).unwrap();
+
+    let at = |ms: u64| tokio::time::sleep_until((started + Duration::from_millis(ms)).into());
+    let (status, _, took) = h.get("/a").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(took >= Duration::from_millis(150), "{took:?}");
+
+    at(500).await;
+    let (status, _, took) = h.get("/b").await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert!(took < Duration::from_millis(150), "{took:?}");
+
+    at(850).await;
+    let (status, _, took) = h.get("/c").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(took < Duration::from_millis(150), "{took:?}");
+
+    let events = h.wait_for(|e| e.len() == 3).await;
+    let sources: Vec<Option<(String, u32)>> = events
+        .iter()
+        .map(|e| {
+            e.applied
+                .first()
+                .and_then(|a| a.scenario.as_ref())
+                .map(|s| (s.scenario.clone(), s.block))
+        })
+        .collect();
+    assert_eq!(
+        sources,
+        [Some(("steps".into(), 0)), Some(("steps".into(), 1)), None]
+    );
+    assert_eq!(events[1].applied[0].rule_id, "steps/2");
+
+    at(1050).await;
+    assert_eq!(player.playback().state, vulna_core::PlaybackState::Stopped);
+}

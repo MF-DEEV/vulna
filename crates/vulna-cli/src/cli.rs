@@ -49,8 +49,8 @@ pub(crate) struct Cli {
     #[arg(long, value_name = "PORT", env = "VULNA_PANEL_PORT")]
     pub(crate) panel_port: Option<u16>,
 
-    /// Keep rule edits made in the panel in memory instead of saving them to the
-    /// config file.
+    /// Keep rule and scenario edits made in the panel in memory instead of
+    /// saving them to the config file.
     #[arg(long)]
     pub(crate) no_save: bool,
 
@@ -84,7 +84,7 @@ impl Cli {
         }
     }
 
-    /// Where rule edits are saved: the loaded config file, or `./vulna.toml`, which
+    /// Where rule and scenario edits are saved: the loaded config file, or `./vulna.toml`, which
     /// is created on the first edit. `None` with `--no-save`.
     pub(crate) fn save_path(&self) -> Option<PathBuf> {
         if self.no_save {

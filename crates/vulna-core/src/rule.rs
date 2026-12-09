@@ -232,7 +232,7 @@ impl NetworkProfile {
 /// The Bandwidth part of a flat rule: custom numbers only go with `custom`,
 /// which needs at least the download rate.
 fn bandwidth_module(
-    id: &str,
+    subject: &str,
     profile: Option<NetworkProfile>,
     [down_kbps, up_kbps, latency_ms]: [Option<u64>; 3],
 ) -> Result<Module, String> {
@@ -245,12 +245,12 @@ fn bandwidth_module(
         ];
         if let Some((field, _)) = numbers.iter().find(|(_, n)| n.is_some()) {
             return Err(format!(
-                "rule `{id}`: `{field}` only applies to `profile = \"custom\"`"
+                "{subject}: `{field}` only applies to `profile = \"custom\"`"
             ));
         }
     } else if down_kbps.is_none() {
         return Err(format!(
-            "rule `{id}`: `down_kbps` is required for `profile = \"custom\"`"
+            "{subject}: `down_kbps` is required for `profile = \"custom\"`"
         ));
     }
     Ok(Module::Bandwidth {
@@ -392,28 +392,90 @@ impl TryFrom<RawRule> for RuleConfig {
     type Error = String;
 
     fn try_from(raw: RawRule) -> Result<Self, Self::Error> {
-        let id = raw.id;
-        let kind = raw.module;
-        let unexpected =
-            |field: &str| format!("rule `{id}`: `{field}` does not apply to {kind} rules");
-        let missing = |field: &str| format!("rule `{id}`: `{field}` is required for {kind} rules");
+        let module = ModuleFields {
+            delay_ms: raw.delay_ms,
+            jitter_ms: raw.jitter_ms,
+            status: raw.status,
+            body: raw.body,
+            mutations: raw.mutations,
+            rate: raw.rate,
+            seed: raw.seed,
+            mode: raw.mode,
+            after_bytes: raw.after_bytes,
+            after_ms: raw.after_ms,
+            profile: raw.profile,
+            down_kbps: raw.down_kbps,
+            up_kbps: raw.up_kbps,
+            latency_ms: raw.latency_ms,
+        }
+        .build(raw.module, &format!("rule `{}`", raw.id), "rules")?;
+        Ok(Self {
+            id: raw.id,
+            enabled: raw.enabled,
+            method: raw.method,
+            path: raw.path,
+            header: raw.header,
+            probability: raw.probability,
+            module,
+        })
+    }
+}
 
-        let set: [(&str, bool); 14] = [
-            ("delay_ms", raw.delay_ms.is_some()),
-            ("jitter_ms", raw.jitter_ms.is_some()),
-            ("status", raw.status.is_some()),
-            ("body", raw.body.is_some()),
-            ("mutations", raw.mutations.is_some()),
-            ("rate", raw.rate.is_some()),
-            ("seed", raw.seed.is_some()),
-            ("mode", raw.mode.is_some()),
-            ("after_bytes", raw.after_bytes.is_some()),
-            ("after_ms", raw.after_ms.is_some()),
-            ("profile", raw.profile.is_some()),
-            ("down_kbps", raw.down_kbps.is_some()),
-            ("up_kbps", raw.up_kbps.is_some()),
-            ("latency_ms", raw.latency_ms.is_some()),
-        ];
+/// Every module parameter of a flat rule or scenario block, before it is
+/// checked against the module kind.
+#[derive(Debug, Default)]
+pub(crate) struct ModuleFields {
+    pub(crate) delay_ms: Option<u64>,
+    pub(crate) jitter_ms: Option<u64>,
+    pub(crate) status: Option<u16>,
+    pub(crate) body: Option<String>,
+    pub(crate) mutations: Option<Vec<Mutation>>,
+    pub(crate) rate: Option<f64>,
+    pub(crate) seed: Option<u64>,
+    pub(crate) mode: Option<DropMode>,
+    pub(crate) after_bytes: Option<u64>,
+    pub(crate) after_ms: Option<u64>,
+    pub(crate) profile: Option<NetworkProfile>,
+    pub(crate) down_kbps: Option<u64>,
+    pub(crate) up_kbps: Option<u64>,
+    pub(crate) latency_ms: Option<u64>,
+}
+
+impl ModuleFields {
+    /// The names of the parameters that are set.
+    pub(crate) fn present(&self) -> impl Iterator<Item = &'static str> {
+        [
+            ("delay_ms", self.delay_ms.is_some()),
+            ("jitter_ms", self.jitter_ms.is_some()),
+            ("status", self.status.is_some()),
+            ("body", self.body.is_some()),
+            ("mutations", self.mutations.is_some()),
+            ("rate", self.rate.is_some()),
+            ("seed", self.seed.is_some()),
+            ("mode", self.mode.is_some()),
+            ("after_bytes", self.after_bytes.is_some()),
+            ("after_ms", self.after_ms.is_some()),
+            ("profile", self.profile.is_some()),
+            ("down_kbps", self.down_kbps.is_some()),
+            ("up_kbps", self.up_kbps.is_some()),
+            ("latency_ms", self.latency_ms.is_some()),
+        ]
+        .into_iter()
+        .filter_map(|(field, present)| present.then_some(field))
+    }
+
+    /// Checks that only `kind`'s parameters are set and builds the module.
+    /// Errors read `{subject}: ...`, and name the kind as `{kind} {noun}`.
+    pub(crate) fn build(
+        self,
+        kind: ModuleKind,
+        subject: &str,
+        noun: &str,
+    ) -> Result<Module, String> {
+        let unexpected =
+            |field: &str| format!("{subject}: `{field}` does not apply to {kind} {noun}");
+        let missing = |field: &str| format!("{subject}: `{field}` is required for {kind} {noun}");
+
         let allowed: &[&str] = match kind {
             ModuleKind::Latency => &["delay_ms", "jitter_ms"],
             ModuleKind::Error => &["status", "body"],
@@ -423,63 +485,50 @@ impl TryFrom<RawRule> for RuleConfig {
             ModuleKind::Offline => &[],
             ModuleKind::Mutate => &["mutations", "rate", "seed"],
         };
-        if let Some((field, _)) = set
-            .iter()
-            .find(|(field, present)| *present && !allowed.contains(field))
-        {
+        if let Some(field) = self.present().find(|field| !allowed.contains(field)) {
             return Err(unexpected(field));
         }
 
-        let module = match kind {
+        Ok(match kind {
             ModuleKind::Latency => Module::Latency {
-                delay_ms: raw.delay_ms.ok_or_else(|| missing("delay_ms"))?,
-                jitter_ms: raw.jitter_ms.unwrap_or(0),
+                delay_ms: self.delay_ms.ok_or_else(|| missing("delay_ms"))?,
+                jitter_ms: self.jitter_ms.unwrap_or(0),
             },
             ModuleKind::Error => Module::Error {
-                status: raw.status.ok_or_else(|| missing("status"))?,
-                body: raw.body,
+                status: self.status.ok_or_else(|| missing("status"))?,
+                body: self.body,
             },
             ModuleKind::Drop => {
-                if raw.after_bytes.is_some() && raw.mode != Some(DropMode::MidBody) {
+                if self.after_bytes.is_some() && self.mode != Some(DropMode::MidBody) {
                     return Err(format!(
-                        "rule `{id}`: `after_bytes` only applies to `mode = \"mid_body\"`"
+                        "{subject}: `after_bytes` only applies to `mode = \"mid_body\"`"
                     ));
                 }
                 Module::Drop {
-                    mode: raw.mode.unwrap_or_default(),
-                    after_bytes: raw.after_bytes,
+                    mode: self.mode.unwrap_or_default(),
+                    after_bytes: self.after_bytes,
                 }
             }
             ModuleKind::Timeout => Module::Timeout {
-                after_ms: raw.after_ms.ok_or_else(|| missing("after_ms"))?,
-                status: raw.status.unwrap_or_else(gateway_timeout),
+                after_ms: self.after_ms.ok_or_else(|| missing("after_ms"))?,
+                status: self.status.unwrap_or_else(gateway_timeout),
             },
             ModuleKind::Bandwidth => bandwidth_module(
-                &id,
-                raw.profile,
-                [raw.down_kbps, raw.up_kbps, raw.latency_ms],
+                subject,
+                self.profile,
+                [self.down_kbps, self.up_kbps, self.latency_ms],
             )?,
             ModuleKind::Offline => Module::Offline,
             ModuleKind::Mutate => Module::Mutate {
-                mutations: raw.mutations.unwrap_or_else(all_mutations),
-                rate: raw
+                mutations: self.mutations.unwrap_or_else(all_mutations),
+                rate: self
                     .rate
                     .map(Percent::new)
                     .transpose()
-                    .map_err(|_| format!("rule `{id}`: `rate` must be within 0..=100"))?
+                    .map_err(|_| format!("{subject}: `rate` must be within 0..=100"))?
                     .unwrap_or_else(default_rate),
-                seed: raw.seed,
+                seed: self.seed,
             },
-        };
-
-        Ok(Self {
-            id,
-            enabled: raw.enabled,
-            method: raw.method,
-            path: raw.path,
-            header: raw.header,
-            probability: raw.probability,
-            module,
         })
     }
 }
@@ -625,9 +674,14 @@ pub(crate) enum CompiledModule {
 
 impl Rule {
     pub fn compile(config: &RuleConfig) -> Result<Self, RuleError> {
-        let id = config.id.as_str();
-        validate_id(id)?;
+        validate_id(&config.id)?;
+        Self::compile_unchecked(config)
+    }
 
+    /// Compiles a rule whose id is not one a user wrote, such as the id of a
+    /// scenario block, which carries the scenario's id and the block's number.
+    pub(crate) fn compile_unchecked(config: &RuleConfig) -> Result<Self, RuleError> {
+        let id = config.id.as_str();
         let method = config
             .method
             .as_deref()
@@ -751,7 +805,7 @@ impl Rule {
     }
 }
 
-fn validate_id(id: &str) -> Result<(), RuleError> {
+pub(crate) fn validate_id(id: &str) -> Result<(), RuleError> {
     if id.is_empty() {
         return Err(RuleError::EmptyId);
     }
@@ -932,21 +986,26 @@ impl RuleSet {
     /// did not change, so the requests already on a link keep sharing it with
     /// new ones after an unrelated edit.
     pub(crate) fn keep_links(&mut self, old: &RuleSet) {
-        for rule in &mut self.rules {
-            let CompiledModule::Bandwidth { link, .. } = &mut rule.module else {
-                continue;
-            };
-            let kept = old.rules.iter().find_map(|o| match &o.module {
-                CompiledModule::Bandwidth { link: old_link, .. }
-                    if o.id == rule.id && **old_link == **link =>
-                {
-                    Some(old_link)
-                }
-                _ => None,
-            });
-            if let Some(kept) = kept {
-                *link = Arc::clone(kept);
+        keep_links(&mut self.rules, &old.rules);
+    }
+}
+
+/// [`RuleSet::keep_links`] over plain slices of rules.
+pub(crate) fn keep_links(rules: &mut [Rule], old: &[Rule]) {
+    for rule in rules {
+        let CompiledModule::Bandwidth { link, .. } = &mut rule.module else {
+            continue;
+        };
+        let kept = old.iter().find_map(|o| match &o.module {
+            CompiledModule::Bandwidth { link: old_link, .. }
+                if o.id == rule.id && **old_link == **link =>
+            {
+                Some(old_link)
             }
+            _ => None,
+        });
+        if let Some(kept) = kept {
+            *link = Arc::clone(kept);
         }
     }
 }

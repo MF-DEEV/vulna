@@ -18,6 +18,10 @@
 //! the response, and the server acts on it. Offline goes further: while a rule
 //! takes the whole network down ([`Engine::watch_offline`]), the server resets
 //! connections itself and records a [`RequestEvent`] for each one.
+//!
+//! A [`Player`] plays a [`ScenarioConfig`]: it follows the playhead and gives
+//! the engine the rules of the blocks under it, which the engine evaluates
+//! ahead of the Rack's rules.
 
 pub mod bandwidth;
 pub mod body;
@@ -32,6 +36,7 @@ pub mod json;
 pub mod layer;
 pub mod mutate;
 pub mod rule;
+pub mod scenario;
 
 pub use body::{BoxError, ProxyBody};
 pub use capture::{
@@ -49,4 +54,8 @@ pub use mutate::{Mutation, MutationChange, MutationPreview, MutationReport};
 pub use rule::{
     DropMode, HeaderMatch, Module, ModuleKind, Network, NetworkProfile, Percent, Rule, RuleConfig,
     RuleError, RuleSet,
+};
+pub use scenario::{
+    BlockAction, BlockConfig, Disturbance, Playback, PlaybackState, Player, PlayerError,
+    ScenarioConfig, ScenarioError, ScenarioSource, Track,
 };

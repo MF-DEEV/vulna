@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     capture::{DEFAULT_MAX_BODY_BYTES, MAX_BODY_BYTES},
     rule::{RuleConfig, RuleError, RuleSet},
+    scenario::{self, ScenarioConfig, ScenarioError},
 };
 
 pub const DEFAULT_PROXY_PORT: u16 = 8080;
@@ -34,6 +35,8 @@ pub struct Config {
     pub upstreams: Vec<UpstreamConfig>,
     #[serde(default, rename = "rule", skip_serializing_if = "Vec::is_empty")]
     pub rules: Vec<RuleConfig>,
+    #[serde(default, rename = "scenario", skip_serializing_if = "Vec::is_empty")]
+    pub scenarios: Vec<ScenarioConfig>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -139,6 +142,8 @@ pub enum ConfigError {
     Parse(#[from] toml::de::Error),
     #[error(transparent)]
     Rule(#[from] RuleError),
+    #[error(transparent)]
+    Scenario(#[from] ScenarioError),
     #[error("duplicate upstream name `{0}`")]
     DuplicateUpstream(String),
     #[error("capture.max_body_kb must be within 1..={max}, got {0}", max = MAX_BODY_BYTES / 1024)]
@@ -172,7 +177,8 @@ impl Config {
         if limit == 0 || self.capture.max_body_bytes() > MAX_BODY_BYTES {
             return Err(ConfigError::CaptureLimit(limit));
         }
-        self.rule_set()?;
+        let rules = self.rule_set()?;
+        scenario::validate_all(&self.scenarios, &rules)?;
         Ok(())
     }
 

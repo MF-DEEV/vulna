@@ -5,6 +5,8 @@ use axum::{
     response::{IntoResponse, Response},
 };
 
+use vulna_core::PlayerError;
+
 use crate::types::ApiErrorBody;
 
 /// An error answered as `{"error": "..."}` with a matching status.
@@ -55,6 +57,17 @@ impl From<QueryRejection> for ApiError {
 impl From<PathRejection> for ApiError {
     fn from(rejection: PathRejection) -> Self {
         Self::new(rejection.status(), rejection.body_text())
+    }
+}
+
+impl From<PlayerError> for ApiError {
+    fn from(err: PlayerError) -> Self {
+        match err {
+            PlayerError::NotLoaded => Self::conflict(err.to_string()),
+            PlayerError::Empty(_) | PlayerError::OutOfRange { .. } => {
+                Self::invalid(err.to_string())
+            }
+        }
     }
 }
 

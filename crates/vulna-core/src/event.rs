@@ -9,7 +9,9 @@ use std::{
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-use crate::{capture::Exchange, mutate::MutationReport, rule::ModuleKind};
+use crate::{
+    capture::Exchange, mutate::MutationReport, rule::ModuleKind, scenario::ScenarioSource,
+};
 
 /// What the upstream did, attached to the response extensions by the transport.
 #[derive(Clone, Debug)]
@@ -38,6 +40,10 @@ pub struct AppliedModule {
     pub method: Option<String>,
     /// The rule's probability in percent when it fired.
     pub probability: f64,
+    /// The scenario block that turned the rule on; absent for the Rack's rules.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub scenario: Option<ScenarioSource>,
 }
 
 /// One proxied request, recorded once response headers are sent to the client,

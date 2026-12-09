@@ -68,6 +68,7 @@ impl Api {
                 }],
             },
             config.clone(),
+            Vec::new(),
             100,
             shutdown.clone(),
         );
@@ -486,6 +487,7 @@ async fn websocket_streams_snapshot_events_and_changes() {
             status,
             rules,
             events,
+            ..
         } => {
             assert!(!status.armed);
             assert_eq!(rules.len(), 1);
@@ -877,6 +879,7 @@ async fn exports_the_log_as_har() {
             path: "**".into(),
             method: None,
             probability: 100.0,
+            scenario: None,
         },
         vulna_core::ConnectionState::New,
     ));
@@ -940,4 +943,353 @@ async fn exports_the_log_as_har() {
     assert_eq!(entries[0]["response"]["status"], 503);
     let (status, _) = api.call("GET", "/api/har?broken=maybe", None).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
+fn tunnel() -> Value {
+    json!({
+        "id": "tunnel",
+        "name": "Tunnel",
+        "loop": false,
+        "block": [
+            { "name": "dark", "track": "network", "start_ms": 0, "duration_ms": 60000, "module": "offline" },
+            { "track": "api", "start_ms": 0, "duration_ms": 30000, "rules": ["slow"] },
+        ]
+    })
+}
+
+#[tokio::test]
+async fn scenario_crud_is_saved_and_checked() {
+    let api = Api::new("scenarios");
+    // A reference needs the rule to exist.
+    let (status, body) = api.call("POST", "/api/scenarios", Some(tunnel())).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(
+        body["error"],
+        "scenario `tunnel`, block 2: there is no rule `slow`"
+    );
+    assert_eq!(api.saved().scenarios.len(), 0);
+
+    api.call("POST", "/api/rules", Some(latency("slow", 5)))
+        .await;
+    let (status, body) = api.call("POST", "/api/scenarios", Some(tunnel())).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    assert_eq!(body["block"][0]["path"], "**");
+    let saved = api.saved();
+    assert_eq!(saved.scenarios.len(), 1);
+    assert_eq!(saved.rules.len(), 1);
+    assert_eq!(saved.upstreams.len(), 1);
+    let text = std::fs::read_to_string(api.config.as_ref().unwrap()).unwrap();
+    assert!(text.starts_with("# my rules"), "{text}");
+    assert!(text.contains("[[scenario.block]]"), "{text}");
+
+    assert_eq!(
+        api.call("POST", "/api/scenarios", Some(tunnel())).await.0,
+        StatusCode::CONFLICT
+    );
+    let (status, body) = api.call("GET", "/api/scenarios/tunnel", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["name"], "Tunnel");
+    let (_, list) = api.call("GET", "/api/scenarios", None).await;
+    assert_eq!(list.as_array().unwrap().len(), 1);
+
+    // Field-named validation.
+    let mut overlapping = tunnel();
+    overlapping["block"][1]["track"] = json!("network");
+    let (status, body) = api
+        .call("PUT", "/api/scenarios/tunnel", Some(overlapping))
+        .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(
+        body["error"],
+        "scenario `tunnel`: blocks 1 and 2 overlap on the network track"
+    );
+    let mut typo = tunnel();
+    typo["block"][0]["duration"] = json!(5);
+    assert_eq!(
+        api.call("PUT", "/api/scenarios/tunnel", Some(typo)).await.0,
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+
+    // A rule a scenario uses can't go away under it.
+    let (status, body) = api.call("DELETE", "/api/rules/slow", None).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(
+        body["error"],
+        "rule `slow` is used by scenario `tunnel` (block 2); take it out of the scenario first"
+    );
+    let mut renamed = latency("slower", 5);
+    renamed["path"] = json!("/api/**");
+    assert_eq!(
+        api.call("PUT", "/api/rules/slow", Some(renamed)).await.0,
+        StatusCode::CONFLICT
+    );
+    assert_eq!(api.engine.rules().len(), 1);
+
+    // Rename the scenario, then delete it.
+    let mut moved = tunnel();
+    moved["id"] = json!("subway");
+    let (status, _) = api.call("PUT", "/api/scenarios/tunnel", Some(moved)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(api.saved().scenarios[0].id, "subway");
+    assert_eq!(
+        api.call("DELETE", "/api/scenarios/tunnel", None).await.0,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        api.call("DELETE", "/api/scenarios/subway", None).await.0,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(api.saved().scenarios.len(), 0);
+    assert_eq!(
+        api.call("DELETE", "/api/rules/slow", None).await.0,
+        StatusCode::NO_CONTENT
+    );
+}
+
+#[tokio::test]
+async fn presets_are_listed_and_read_only() {
+    let api = Api::new("presets");
+    let (status, presets) = api.call("GET", "/api/presets", None).await;
+    assert_eq!(status, StatusCode::OK);
+    let ids: Vec<&str> = presets
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["id"].as_str().unwrap())
+        .collect();
+    assert!(ids.contains(&"preset:subway-tunnel"), "{ids:?}");
+    let (status, subway) = api
+        .call("GET", "/api/scenarios/preset:subway-tunnel", None)
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(subway["name"], "Subway tunnel");
+
+    let (status, body) = api
+        .call(
+            "PUT",
+            "/api/scenarios/preset:subway-tunnel",
+            Some(subway.clone()),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert!(body["error"].as_str().unwrap().contains("is a preset"));
+    assert_eq!(
+        api.call("DELETE", "/api/scenarios/preset:subway-tunnel", None)
+            .await
+            .0,
+        StatusCode::CONFLICT
+    );
+    // A copy under the preset's id is refused; under another id it is a
+    // scenario like any other.
+    let (status, body) = api
+        .call("POST", "/api/scenarios", Some(subway.clone()))
+        .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(
+        body["error"]
+            .as_str()
+            .unwrap()
+            .contains("kept for the presets")
+    );
+    let mut copy = subway;
+    copy["id"] = json!("my-subway");
+    assert_eq!(
+        api.call("POST", "/api/scenarios", Some(copy)).await.0,
+        StatusCode::CREATED
+    );
+    assert_eq!(api.saved().scenarios[0].blocks.len(), 2);
+}
+
+#[tokio::test]
+async fn playback_arms_moves_and_stops() {
+    let api = Api::new("playback");
+    api.call("POST", "/api/rules", Some(latency("slow", 5)))
+        .await;
+    api.call("POST", "/api/scenarios", Some(tunnel())).await;
+    let (_, status) = api.call("GET", "/api/status", None).await;
+    assert_eq!(status["playback"]["state"], "stopped");
+
+    let (status, body) = api
+        .call(
+            "POST",
+            "/api/playback/start",
+            Some(json!({ "scenario": "nope" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    let (status, _) = api
+        .call(
+            "POST",
+            "/api/playback/start",
+            Some(json!({ "scenario": "tunnel", "at_ms": 60000 })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(!api.engine.is_armed(), "a refused start leaves SAFE alone");
+    assert_eq!(
+        api.call("POST", "/api/playback/pause", None).await.0,
+        StatusCode::CONFLICT
+    );
+
+    let (status, playback) = api
+        .call(
+            "POST",
+            "/api/playback/start",
+            Some(json!({ "scenario": "tunnel", "at_ms": 1000, "loop": true })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{playback}");
+    assert_eq!(playback["state"], "playing");
+    assert_eq!(playback["scenario"], "tunnel");
+    assert_eq!(playback["loop"], true);
+    assert_eq!(playback["active"], json!([0, 1]));
+    assert!(playback["position_ms"].as_u64().unwrap() >= 1000);
+    assert!(api.engine.is_armed(), "play arms");
+    assert_eq!(
+        api.engine
+            .offline_everywhere()
+            .unwrap()
+            .scenario
+            .unwrap()
+            .scenario,
+        "tunnel"
+    );
+
+    let (_, playback) = api
+        .call(
+            "POST",
+            "/api/playback/seek",
+            Some(json!({ "at_ms": 45000 })),
+        )
+        .await;
+    assert_eq!(playback["active"], json!([0]));
+    assert!(playback["position_ms"].as_u64().unwrap() >= 45000);
+    let (_, playback) = api
+        .call("POST", "/api/playback/loop", Some(json!({ "loop": false })))
+        .await;
+    assert_eq!(playback["loop"], false);
+
+    // SAFE holds the scenario; resume arms again.
+    let (_, status) = api
+        .call("PUT", "/api/arm", Some(json!({ "armed": false })))
+        .await;
+    assert_eq!(status["playback"]["state"], "paused");
+    assert!(api.engine.offline_everywhere().is_none());
+    let (_, playback) = api.call("POST", "/api/playback/resume", None).await;
+    assert_eq!(playback["state"], "playing");
+    assert!(api.engine.is_armed());
+
+    // Deleting the playing scenario stops it.
+    api.call("DELETE", "/api/scenarios/tunnel", None).await;
+    let (_, playback) = api.call("GET", "/api/playback", None).await;
+    assert_eq!(playback["state"], "stopped");
+    assert!(api.engine.offline_everywhere().is_none());
+
+    let (status, playback) = api
+        .call(
+            "POST",
+            "/api/playback/start",
+            Some(json!({ "scenario": "preset:bad-deploy" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(playback["length_ms"], 40000);
+    let (_, playback) = api.call("POST", "/api/playback/stop", None).await;
+    assert_eq!(playback["state"], "stopped");
+    assert_eq!(playback["scenario"], Value::Null);
+
+    let (status, _) = api
+        .call(
+            "POST",
+            "/api/playback/start",
+            Some(json!({ "scenario": "tunnel", "speed": 2 })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+}
+
+#[tokio::test]
+async fn hand_edited_scenarios_are_not_overwritten() {
+    let api = Api::new("scenario-diverged");
+    api.call(
+        "POST",
+        "/api/scenarios",
+        Some(json!({ "id": "a", "block": [] })),
+    )
+    .await;
+    let path = api.config.clone().unwrap();
+    let mut text = std::fs::read_to_string(&path).unwrap();
+    text.push_str("\n[[scenario]]\nid = \"handmade\"\n");
+    std::fs::write(&path, &text).unwrap();
+    let (status, body) = api
+        .call(
+            "POST",
+            "/api/scenarios",
+            Some(json!({ "id": "b", "block": [] })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert!(
+        body["error"].as_str().unwrap().contains("scenarios in"),
+        "{body}"
+    );
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+}
+
+#[tokio::test]
+async fn websocket_carries_scenarios_and_playback() {
+    let api = Api::new("ws-scenarios");
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(vulna_api::serve(
+        listener,
+        api.app.clone(),
+        api.shutdown.clone().cancelled_owned(),
+    ));
+    let (mut socket, _) = tokio_tungstenite::connect_async(format!("ws://{addr}/api/ws"))
+        .await
+        .unwrap();
+    match next_message(&mut socket).await {
+        ServerMessage::Hello {
+            scenarios, status, ..
+        } => {
+            assert_eq!(scenarios.len(), 0);
+            assert_eq!(status.playback.state, vulna_core::PlaybackState::Stopped);
+        }
+        other => panic!("expected hello, got {other:?}"),
+    }
+    let short = json!({
+        "id": "short",
+        "block": [{ "track": "network", "start_ms": 0, "duration_ms": 300, "module": "latency", "delay_ms": 5 }]
+    });
+    api.call("POST", "/api/scenarios", Some(short)).await;
+    assert!(matches!(
+        next_message(&mut socket).await,
+        ServerMessage::Scenarios { scenarios } if scenarios.len() == 1
+    ));
+    api.call(
+        "POST",
+        "/api/playback/start",
+        Some(json!({ "scenario": "short" })),
+    )
+    .await;
+    match next_message(&mut socket).await {
+        ServerMessage::Playback { playback } => {
+            assert_eq!(playback.state, vulna_core::PlaybackState::Playing);
+            assert_eq!(playback.active, [0]);
+        }
+        other => panic!("expected playback, got {other:?}"),
+    }
+    assert!(matches!(
+        next_message(&mut socket).await,
+        ServerMessage::Armed { armed: true }
+    ));
+    // The end of the pass comes on its own.
+    match next_message(&mut socket).await {
+        ServerMessage::Playback { playback } => {
+            assert_eq!(playback.state, vulna_core::PlaybackState::Stopped);
+        }
+        other => panic!("expected playback, got {other:?}"),
+    }
+    api.shutdown.cancel();
 }

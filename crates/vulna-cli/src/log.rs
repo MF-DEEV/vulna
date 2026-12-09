@@ -23,6 +23,7 @@ pub(crate) struct Banner<'a> {
     pub(crate) panel_ui: bool,
     pub(crate) upstreams: &'a Upstreams,
     pub(crate) engine: &'a Engine,
+    pub(crate) scenarios: usize,
     pub(crate) config: Option<&'a Path>,
     pub(crate) save: Option<&'a Path>,
 }
@@ -62,10 +63,10 @@ pub(crate) fn banner(b: &Banner<'_>) {
     }
     match b.save {
         Some(path) => {
-            let _ = writeln!(out, "  saving    rule edits to {}", path.display());
+            let _ = writeln!(out, "  saving    edits to {}", path.display());
         }
         None => {
-            let _ = writeln!(out, "  saving    off, rule edits stay in memory");
+            let _ = writeln!(out, "  saving    off, edits stay in memory");
         }
     }
     let capture = b.engine.capture();
@@ -86,6 +87,9 @@ pub(crate) fn banner(b: &Banner<'_>) {
         "  rules     {} loaded, {state}",
         b.engine.rules().len()
     );
+    if b.scenarios > 0 {
+        let _ = writeln!(out, "  scenarios {} saved", b.scenarios);
+    }
     print!("{out}");
 }
 
@@ -222,6 +226,18 @@ pub(crate) fn format_event(out: &mut String, event: &RequestEvent, tz: &TimeZone
                 "{} {}:{}",
                 applied.tag, applied.module, applied.rule_id
             );
+            // A block's own disturbance is named after the block already.
+            if let Some(source) = &applied.scenario
+                && !applied
+                    .rule_id
+                    .starts_with(&format!("{}/", source.scenario))
+            {
+                let _ = write!(
+                    out,
+                    " via {}",
+                    vulna_core::scenario::block_rule_id(&source.scenario, source.block as usize)
+                );
+            }
         }
         if let Some(original) = event
             .upstream_status
@@ -359,6 +375,7 @@ mod tests {
                 path: "/api/**".into(),
                 method: None,
                 probability: 100.0,
+                scenario: None,
             },
             AppliedModule {
                 rule_id: "orders-500".into(),
@@ -367,11 +384,17 @@ mod tests {
                 path: "/api/orders".into(),
                 method: Some("GET".into()),
                 probability: 30.0,
+                scenario: Some(vulna_core::ScenarioSource {
+                    scenario: "bad-deploy".into(),
+                    block: 1,
+                    track: vulna_core::Track::Api,
+                    name: None,
+                }),
             },
         ];
         assert_eq!(
             line(&e),
-            "05:46:40.123  GET     500    1.31s  /api/orders?page=2  << +1300ms latency:slow, 500 error:orders-500 (upstream 200)"
+            "05:46:40.123  GET     500    1.31s  /api/orders?page=2  << +1300ms latency:slow, 500 error:orders-500 via bad-deploy/2 (upstream 200)"
         );
     }
 
