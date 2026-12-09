@@ -584,6 +584,9 @@ impl Device {
     ) -> Result<DeviceStatus, DeviceError> {
         let url = request.url.as_deref().map(checked_url).transpose()?;
         let tools = self.ios.clone().ok_or(DeviceError::NoIos)?;
+        // A simulator the last start booted may still be shutting down; the
+        // list would call it running.
+        cleanup::settle(Duration::from_secs(10)).await;
         let devices = ios::devices(&tools.simctl)
             .await
             .map_err(DeviceError::Ios)?;

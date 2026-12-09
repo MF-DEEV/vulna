@@ -469,12 +469,20 @@ async fn boot(simctl: &Path, udid: &str) -> Result<Option<Booted>, String> {
         udid: Some(udid.to_owned()),
     };
     if let Err(err) = run(simctl, &["boot", udid], "simctl boot").await {
-        // Not Vulna's boot: someone else's, or none.
-        guard.udid = None;
-        return match device_state(simctl, udid).await.as_deref() {
-            Some("Booted" | "Booting") => wait_booted(simctl, udid).await.map(|()| None),
-            _ => Err(err),
-        };
+        let state = device_state(simctl, udid).await;
+        if err.contains("in current state") {
+            // Someone else booted it meanwhile: not Vulna's to shut down.
+            guard.udid = None;
+            if matches!(state.as_deref(), Some("Booted" | "Booting")) {
+                return wait_booted(simctl, udid).await.map(|()| None);
+            }
+            return Err(err);
+        }
+        // A boot that didn't answer in time may still be going: it's
+        // Vulna's, and the guard shuts it down if it doesn't finish.
+        if state.as_deref() != Some("Booting") {
+            return Err(err);
+        }
     }
     match wait_booted(simctl, udid).await {
         Ok(()) => Ok(Some(guard)),

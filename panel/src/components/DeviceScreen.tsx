@@ -389,12 +389,19 @@ export function DeviceScreen(props: {
   );
   createEffect(
     on([() => props.source, wantDevices], ([, want]) => {
-      // Each source lists its own devices.
       listing++;
-      setDevices([]);
-      setPicked(null);
       if (want) void listDevices();
     }),
+  );
+  // Each source lists its own devices; a pick survives a start and stop.
+  createEffect(
+    on(
+      () => props.source,
+      () => {
+        setDevices([]);
+        setPicked(null);
+      },
+    ),
   );
 
   const start = async () => {
