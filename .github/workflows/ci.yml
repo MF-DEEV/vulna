@@ -69,7 +69,7 @@ jobs:
           bun run test
           bun run test:e2e
           # Again, attached to the Vulna that `vulna run` starts around the tests,
-          # as the README's workflow does, and its report is checked.
+          # as the workflow in docs/ci.md does, and its report is checked.
           "$VULNA_BIN" run -q -c ../examples/shop/vulna.toml -t http://127.0.0.1:19211 \
             --frontend http://127.0.0.1:19210 --frontend-port 0 \
             -p 0 --panel-port 0 --expect 'requests>=5' --expect 'scenario_fired>=1' \
