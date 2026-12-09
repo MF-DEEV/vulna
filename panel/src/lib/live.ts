@@ -89,6 +89,9 @@ export function createLive(base: URL = new URL(window.location.href)): Live {
       case "capture":
         setStatus((s) => (s ? { ...s, capture: message.capture } : s));
         break;
+      case "playback":
+        setStatus((s) => (s ? { ...s, playback: message.playback } : s));
+        break;
       case "lagged":
         // A fresh `hello` follows.
         break;

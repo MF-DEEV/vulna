@@ -13,6 +13,7 @@ export type Status = { version: string,
  */
 run_id: number, armed: boolean, proxy_url: string, upstreams: Array<UpstreamInfo>, 
 /**
- * File that rule changes are written to; `null` when saving is off.
+ * File that rule and scenario changes are written to; `null` when saving
+ * is off.
  */
 config_path: string | null, capture: CaptureSettings, playback: Playback, };

@@ -286,12 +286,11 @@ pub(crate) async fn start(
     State(state): State<AppState>,
     ApiJson(request): ApiJson<StartRequest>,
 ) -> Result<Json<Playback>, ApiError> {
-    let scenario = find_scenario(&state, &request.scenario)?;
     let _guard = state.switch_lock.lock().await;
     let playback = state
-        .player
-        .start(scenario, request.at_ms, request.looping)
-        .map_err(ApiError::from)?;
+        .store
+        .start(&request.scenario, request.at_ms, request.looping)
+        .await?;
     arm_if_safe(&state);
     Ok(Json(playback))
 }

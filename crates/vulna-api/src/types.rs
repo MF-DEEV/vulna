@@ -26,7 +26,8 @@ pub struct Status {
     pub armed: bool,
     pub proxy_url: String,
     pub upstreams: Vec<UpstreamInfo>,
-    /// File that rule changes are written to; `null` when saving is off.
+    /// File that rule and scenario changes are written to; `null` when saving
+    /// is off.
     pub config_path: Option<String>,
     pub capture: CaptureSettings,
     pub playback: Playback,

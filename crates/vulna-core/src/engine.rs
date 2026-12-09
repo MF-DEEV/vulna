@@ -214,9 +214,21 @@ impl Decision {
 pub(crate) type DynRng = Box<dyn Rng + Send>;
 
 /// The rules of the scenario blocks active right now, each with the block it
-/// came from, in precedence order.
-#[derive(Debug, Default)]
-pub(crate) struct ScenarioRules(pub(crate) Vec<(Rule, Arc<ScenarioSource>)>);
+/// came from, in precedence order, and the dice they roll. The dice travel
+/// with the rules, so a request never rolls one pass's blocks with the next
+/// pass's dice.
+pub(crate) struct ScenarioRules {
+    pub(crate) rules: Vec<(Rule, Arc<ScenarioSource>)>,
+    pub(crate) rng: Arc<Mutex<DynRng>>,
+}
+
+impl fmt::Debug for ScenarioRules {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ScenarioRules")
+            .field("rules", &self.rules)
+            .finish_non_exhaustive()
+    }
+}
 
 /// Holds the live rule set, the rules of the playing scenario, the ARM switch,
 /// the body capture switch and the random sources.
@@ -229,9 +241,6 @@ pub(crate) struct ScenarioRules(pub(crate) Vec<(Rule, Arc<ScenarioSource>)>);
 pub struct Engine {
     rules: ArcSwap<RuleSet>,
     scenario: ArcSwapOption<ScenarioRules>,
-    /// Rolls for scenario blocks, so a seeded scenario repeats however the
-    /// Rack's rules rolled before it started.
-    scenario_rng: Mutex<DynRng>,
     seed: Option<u64>,
     armed: AtomicBool,
     capture: AtomicBool,
@@ -257,7 +266,6 @@ impl Engine {
         Self {
             rules: ArcSwap::from_pointee(rules),
             scenario: ArcSwapOption::empty(),
-            scenario_rng: Mutex::new(Box::new(rand::make_rng::<StdRng>())),
             seed: None,
             armed: AtomicBool::new(false),
             capture: AtomicBool::new(false),
@@ -285,22 +293,21 @@ impl Engine {
     }
 
     /// Puts the rules of the active scenario blocks in front of the Rack's,
-    /// or takes them away. With `rng`, the blocks roll from it from now on.
-    pub(crate) fn set_scenario(&self, rules: Option<ScenarioRules>, rng: Option<DynRng>) {
-        if let Some(rng) = rng {
-            *self
-                .scenario_rng
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner) = rng;
-        }
+    /// or takes them away.
+    ///
+    /// A Bandwidth block keeps the link of the block it replaces, and a block
+    /// that runs a Rack rule shares that rule's link, so the requests a rule
+    /// slows keep sharing one rate across block boundaries.
+    pub(crate) fn set_scenario(&self, rules: Option<ScenarioRules>) {
         let rules = rules.map(|mut new| {
+            let mut fresh: Vec<Rule> = new.rules.iter().map(|(r, _)| r.clone()).collect();
             if let Some(old) = self.scenario.load().as_deref() {
-                let old: Vec<Rule> = old.0.iter().map(|(r, _)| r.clone()).collect();
-                let mut fresh: Vec<Rule> = new.0.iter().map(|(r, _)| r.clone()).collect();
+                let old: Vec<Rule> = old.rules.iter().map(|(r, _)| r.clone()).collect();
                 rule::keep_links(&mut fresh, &old);
-                for ((slot, _), kept) in new.0.iter_mut().zip(fresh) {
-                    *slot = kept;
-                }
+            }
+            rule::keep_links(&mut fresh, self.rules.load().rules());
+            for ((slot, _), kept) in new.rules.iter_mut().zip(fresh) {
+                *slot = kept;
             }
             Arc::new(new)
         });
@@ -414,11 +421,9 @@ impl Engine {
         }
         let scenario = self.scenario.load();
         let rules = self.rules.load();
-        let mut scenario_rng = scenario.is_some().then(|| {
-            self.scenario_rng
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-        });
+        let mut scenario_rng = scenario
+            .as_deref()
+            .map(|s| s.rng.lock().unwrap_or_else(PoisonError::into_inner));
         let mut rng = self.rng.lock().unwrap_or_else(PoisonError::into_inner);
         let mut applied: Vec<Applied> = Vec::new();
         for (rule, source) in candidates(scenario.as_deref(), &rules) {
@@ -439,7 +444,7 @@ fn candidates<'a>(
     scenario: Option<&'a ScenarioRules>,
     rules: &'a RuleSet,
 ) -> impl Iterator<Item = (&'a Rule, Option<&'a Arc<ScenarioSource>>)> {
-    let blocks = scenario.map(|s| s.0.as_slice()).unwrap_or_default();
+    let blocks = scenario.map(|s| s.rules.as_slice()).unwrap_or_default();
     blocks.iter().map(|(r, s)| (r, Some(s))).chain(
         rules
             .rules()

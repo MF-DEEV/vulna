@@ -88,7 +88,7 @@ pub(crate) fn banner(b: &Banner<'_>) {
         b.engine.rules().len()
     );
     if b.scenarios > 0 {
-        let _ = writeln!(out, "  scenarios {} saved", b.scenarios);
+        let _ = writeln!(out, "  scenarios {} loaded", b.scenarios);
     }
     print!("{out}");
 }

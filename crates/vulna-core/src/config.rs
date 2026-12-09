@@ -22,7 +22,8 @@ pub struct Config {
     /// Start with the ARM switch on.
     #[serde(default)]
     pub armed: bool,
-    /// Seed for the random source, for reproducible runs.
+    /// Seed for the random source, for reproducible runs. Scenarios without a
+    /// seed of their own use it too.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub seed: Option<u64>,
     #[serde(default)]

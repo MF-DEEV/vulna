@@ -33,7 +33,7 @@ pub enum PlaybackState {
 #[ts(export)]
 pub struct Playback {
     pub state: PlaybackState,
-    /// The loaded scenario's id; empty when stopped.
+    /// The loaded scenario's id; `null` when stopped.
     pub scenario: Option<String>,
     /// The playhead within the current pass.
     pub position_ms: u64,
@@ -42,7 +42,7 @@ pub struct Playback {
     pub looping: bool,
     /// Passes completed since the scenario started, when it loops.
     pub iteration: u64,
-    /// Indices of the blocks under the playhead, in precedence order.
+    /// Indices (from 0) of the blocks under the playhead, in precedence order.
     pub active: Vec<u32>,
     /// Unix time in milliseconds at which `position_ms` was read.
     pub at_ms: u64,
@@ -90,7 +90,6 @@ enum Mode {
     },
 }
 
-#[derive(Debug)]
 struct Inner {
     mode: Mode,
     scenario: Option<Arc<ScenarioConfig>>,
@@ -100,6 +99,8 @@ struct Inner {
     installed: Option<(u64, Vec<usize>)>,
     /// Restart the scenario's dice at the next install.
     reseed: bool,
+    /// The dice the installed blocks roll, shared with the engine.
+    rng: Option<Arc<Mutex<DynRng>>>,
 }
 
 impl Player {
@@ -118,6 +119,7 @@ impl Player {
                 iteration: 0,
                 installed: None,
                 reseed: false,
+                rng: None,
             }),
             wake: Notify::new(),
             notify: Box::new(notify),
@@ -252,12 +254,27 @@ impl Player {
     }
 
     /// Follows edits: `scenarios` are the user's scenarios now, and the Rack's
-    /// rules may have changed too. A deleted scenario stops; an edited one
-    /// keeps its playhead, wrapping or stopping if it got shorter.
-    pub fn refresh(&self, scenarios: &[ScenarioConfig]) {
+    /// rules may have changed too. `renamed` is an `(old, new)` id pair when
+    /// the edit renamed a scenario. A deleted scenario stops; an edited or
+    /// renamed one keeps its playhead, wrapping or stopping if it got shorter.
+    pub fn refresh(
+        &self,
+        scenarios: &[ScenarioConfig],
+        renamed: Option<(&str, &str)>,
+        rules_changed: bool,
+    ) {
         // Nothing to follow, and nothing to announce.
-        if self.lock().scenario.is_none() {
-            return;
+        {
+            let inner = self.lock();
+            let Some(current) = &inner.scenario else {
+                return;
+            };
+            let unchanged = current.is_preset()
+                || (renamed.is_none_or(|(old, _)| old != current.id)
+                    && scenarios.iter().any(|s| s == &**current));
+            if unchanged && !rules_changed {
+                return;
+            }
         }
         self.command(|inner, _| {
             let Some(current) = inner.scenario.clone() else {
@@ -266,7 +283,11 @@ impl Player {
             if current.is_preset() {
                 return true;
             }
-            match scenarios.iter().find(|s| s.id == current.id) {
+            let id = match renamed {
+                Some((old, new)) if old == current.id => new,
+                _ => current.id.as_str(),
+            };
+            match scenarios.iter().find(|s| s.id == id) {
                 Some(edited) if edited.length_ms() > 0 => {
                     if *edited != *current {
                         if edited.looping != current.looping {
@@ -318,7 +339,9 @@ impl Player {
         let mut inner = self.lock();
         let now = Instant::now();
         // The playhead may have crossed a boundary the driver has not seen yet.
-        self.sync(&mut inner, now, false);
+        if self.sync(&mut inner, now, false) {
+            self.publish(&inner, now);
+        }
         let force = edit(&mut inner, now)?;
         self.sync(&mut inner, now, force);
         let playback = snapshot(&inner, now);
@@ -339,7 +362,7 @@ impl Player {
         let Some(scenario) = inner.scenario.clone() else {
             inner.mode = Mode::Stopped;
             if inner.installed.take().is_some() {
-                self.engine.set_scenario(None, None);
+                self.engine.set_scenario(None);
                 return true;
             }
             return false;
@@ -352,7 +375,7 @@ impl Player {
                 inner.scenario = None;
                 inner.iteration = 0;
                 inner.installed = None;
-                self.engine.set_scenario(None, None);
+                self.engine.set_scenario(None);
                 return true;
             }
             let laps = pos / length;
@@ -383,24 +406,38 @@ impl Player {
         if !(force || reseed || moved) {
             return false;
         }
-        let rng = reseed.then(|| self.rng_for(&scenario, inner.iteration));
+        let rng = match (&inner.rng, reseed) {
+            (Some(rng), false) => Arc::clone(rng),
+            _ => Arc::new(Mutex::new(self.rng_for(&scenario, inner.iteration))),
+        };
+        inner.rng = Some(Arc::clone(&rng));
         let rules = scenario.compile(&active, &self.engine.rules());
-        self.engine.set_scenario(Some(ScenarioRules(rules)), rng);
+        self.engine.set_scenario(Some(ScenarioRules { rules, rng }));
         inner.installed = Some((inner.iteration, active));
         inner.reseed = false;
         true
     }
 
     /// The scenario's dice for pass `iteration`: from its seed or the global
-    /// one, so every pass rolls the same way, or from the OS without either.
+    /// one, so a pass rolls the same way each time it is played, or from the
+    /// OS without either. The seed is mixed first, so the scenario's dice
+    /// never run in step with the Rack's, which roll from the global seed.
     fn rng_for(&self, scenario: &ScenarioConfig, iteration: u64) -> DynRng {
         match scenario.seed.or(self.engine.seed()) {
-            Some(seed) => Box::new(StdRng::seed_from_u64(
-                seed ^ iteration.wrapping_mul(0x9E37_79B9_7F4A_7C15),
-            )),
+            Some(seed) => Box::new(StdRng::seed_from_u64(mix(
+                seed ^ mix(iteration.wrapping_add(1))
+            ))),
             None => Box::new(rand::make_rng::<StdRng>()),
         }
     }
+}
+
+/// The `SplitMix64` finalizer: spreads nearby seeds far apart.
+fn mix(mut z: u64) -> u64 {
+    z = z.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    z ^ (z >> 31)
 }
 
 fn position(mode: Mode, now: Instant) -> u64 {

@@ -710,7 +710,8 @@ async fn follows_edits_and_deletions() {
         delay_ms: 7,
         jitter_ms: 0,
     };
-    rig.player.refresh(std::slice::from_ref(&edited));
+    rig.player
+        .refresh(std::slice::from_ref(&edited), None, false);
     assert!(rig.engine.offline_everywhere().is_none());
     assert_eq!(
         rig.engine.decide(&get("/x")).delay(),
@@ -723,13 +724,98 @@ async fn follows_edits_and_deletions() {
     edited.blocks.truncate(1);
     edited.blocks[0].start_ms = 0;
     edited.blocks[0].duration_ms = 1000;
-    rig.player.refresh(std::slice::from_ref(&edited));
+    rig.player
+        .refresh(std::slice::from_ref(&edited), None, false);
     assert_eq!(rig.player.playback().state, PlaybackState::Stopped);
 
     rig.player
         .start(config.scenarios[0].clone(), None, None)
         .unwrap();
-    rig.player.refresh(&[]);
+    // A rename keeps it playing under the new id.
+    let mut moved = config.scenarios[0].clone();
+    moved.id = "moved".into();
+    rig.player.refresh(
+        std::slice::from_ref(&moved),
+        Some(("tunnel", "moved")),
+        false,
+    );
+    assert_eq!(rig.player.playback().scenario.as_deref(), Some("moved"));
+    assert_eq!(rig.player.playback().state, PlaybackState::Playing);
+
+    rig.player.refresh(&[], None, false);
     assert_eq!(rig.player.playback().state, PlaybackState::Stopped);
     assert_eq!(rig.kinds("/api/orders/1"), quiet());
+}
+
+#[tokio::test(start_paused = true)]
+async fn scenario_dice_are_independent_of_the_racks() {
+    let src = r#"
+[[rule]]
+id = "rack-500"
+module = "error"
+status = 500
+probability = 50
+
+[[scenario]]
+id = "s"
+[[scenario.block]]
+track = "network"
+start_ms = 0
+duration_ms = 1000
+module = "latency"
+delay_ms = 10
+probability = 50
+"#;
+    // Same global seed for both, and the scenario starts before the Rack has
+    // rolled once.
+    let (rig, config) = rig(src, Some(42));
+    rig.player
+        .start(config.scenarios[0].clone(), None, None)
+        .unwrap();
+    let n = 2000;
+    let both = (0..n).filter(|_| rig.kinds("/x").len() == 2).count();
+    #[allow(clippy::cast_precision_loss)]
+    let rate = both as f64 / f64::from(n);
+    assert!((rate - 0.25).abs() < 0.04, "both fired on {rate}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn bandwidth_links_carry_across_blocks_and_the_rack() {
+    let src = r#"
+[[rule]]
+id = "bw"
+module = "bandwidth"
+profile = "3g"
+
+[[scenario]]
+id = "s"
+[[scenario.block]]
+track = "network"
+start_ms = 1000
+duration_ms = 1000
+rules = ["bw"]
+[[scenario.block]]
+track = "api"
+start_ms = 1500
+duration_ms = 100
+module = "latency"
+delay_ms = 1
+"#;
+    let (rig, config) = rig(src, Some(1));
+    let link = |rig: &Rig| Arc::clone(rig.engine.decide(&get("/x")).bandwidth().unwrap());
+    let rack = link(&rig);
+    let start = tokio::time::Instant::now();
+    rig.player
+        .start(config.scenarios[0].clone(), None, None)
+        .unwrap();
+    advance_to(1000, start).await;
+    let in_block = link(&rig);
+    assert!(
+        Arc::ptr_eq(&rack, &in_block),
+        "the block shares the Rack's link"
+    );
+    // Another block starting reinstalls the set; the link stays.
+    advance_to(1500, start).await;
+    assert_eq!(rig.player.playback().active, [0, 1]);
+    assert!(Arc::ptr_eq(&in_block, &link(&rig)));
 }

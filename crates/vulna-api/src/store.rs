@@ -15,7 +15,8 @@ use serde::{Serialize, de::DeserializeOwned};
 use tokio::sync::{Mutex, broadcast};
 use toml_edit::{ArrayOfTables, DocumentMut, Item, Table};
 use vulna_core::{
-    Engine, Player, RuleConfig, RuleError, RuleSet, ScenarioConfig, ScenarioError, scenario,
+    Engine, Playback, Player, RuleConfig, RuleError, RuleSet, ScenarioConfig, ScenarioError,
+    scenario::{self, presets},
 };
 
 use crate::{error::ApiError, types::ServerMessage};
@@ -90,6 +91,22 @@ impl ConfigStore {
             rules: self.rules(),
             scenarios: self.scenarios().to_vec(),
         }
+    }
+
+    /// Starts the user scenario or preset `id`. Edits wait for it, so the
+    /// player never starts a version an edit has already replaced.
+    pub async fn start(
+        &self,
+        id: &str,
+        at_ms: Option<u64>,
+        looping: Option<bool>,
+    ) -> Result<Playback, ApiError> {
+        let _edits = self.on_disk.lock().await;
+        let scenario = presets::get(id)
+            .cloned()
+            .or_else(|| self.scenarios().iter().find(|s| s.id == id).cloned())
+            .ok_or_else(|| ApiError::not_found(format!("no scenario with id `{id}`")))?;
+        Ok(self.player.start(scenario, at_ms, looping)?)
     }
 
     /// Applies `edit` to a copy of the current rules and scenarios. The result
@@ -174,9 +191,33 @@ impl ConfigStore {
                 scenarios: saved.scenarios.clone(),
             });
         }
-        self.player.refresh(&saved.scenarios);
+        let renamed = renamed(&current.scenarios, &saved.scenarios);
+        self.player.refresh(
+            &saved.scenarios,
+            renamed
+                .as_ref()
+                .map(|(old, new)| (old.as_str(), new.as_str())),
+            rules_changed,
+        );
         Ok(out)
     }
+}
+
+/// The `(old, new)` ids when the only change to the list's ids is one
+/// scenario taking a new id in its place.
+fn renamed(before: &[ScenarioConfig], after: &[ScenarioConfig]) -> Option<(String, String)> {
+    if before.len() != after.len() {
+        return None;
+    }
+    let mut changed = before
+        .iter()
+        .zip(after)
+        .filter(|(old, new)| old.id != new.id);
+    let (old, new) = changed.next()?;
+    changed
+        .next()
+        .is_none()
+        .then(|| (old.id.clone(), new.id.clone()))
 }
 
 #[derive(Debug, thiserror::Error)]

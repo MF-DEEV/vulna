@@ -8,7 +8,7 @@ import type { PlaybackState } from "./PlaybackState";
  */
 export type Playback = { state: PlaybackState, 
 /**
- * The loaded scenario's id; empty when stopped.
+ * The loaded scenario's id; `null` when stopped.
  */
 scenario: string | null, 
 /**
@@ -20,7 +20,7 @@ position_ms: number, length_ms: number, loop: boolean,
  */
 iteration: number, 
 /**
- * Indices of the blocks under the playhead, in precedence order.
+ * Indices (from 0) of the blocks under the playhead, in precedence order.
  */
 active: Array<number>, 
 /**

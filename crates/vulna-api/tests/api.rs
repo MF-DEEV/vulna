@@ -920,6 +920,7 @@ async fn exports_the_log_as_har() {
             .contains("503")
     );
     assert_eq!(broken["_vulna"]["applied"][0]["rule_id"], "boom");
+    assert_eq!(broken["_vulna"]["applied"][0].get("scenario"), None);
     assert_eq!(broken["_vulna"]["upstreamStatus"], 200);
     assert_eq!(broken["_vulna"]["upstreamResponse"]["status"], 200);
     assert_eq!(
@@ -1179,12 +1180,24 @@ async fn playback_arms_moves_and_stops() {
     assert_eq!(playback["state"], "playing");
     assert!(api.engine.is_armed());
 
+    // Renaming the playing scenario keeps it playing under the new id.
+    let mut moved = tunnel();
+    moved["id"] = json!("subway");
+    api.call("PUT", "/api/scenarios/tunnel", Some(moved)).await;
+    let (_, playback) = api.call("GET", "/api/playback", None).await;
+    assert_eq!(playback["state"], "playing");
+    assert_eq!(playback["scenario"], "subway");
+
     // Deleting the playing scenario stops it.
-    api.call("DELETE", "/api/scenarios/tunnel", None).await;
+    api.call("DELETE", "/api/scenarios/subway", None).await;
     let (_, playback) = api.call("GET", "/api/playback", None).await;
     assert_eq!(playback["state"], "stopped");
     assert!(api.engine.offline_everywhere().is_none());
+}
 
+#[tokio::test]
+async fn playback_plays_presets() {
+    let api = Api::new("playback-presets");
     let (status, playback) = api
         .call(
             "POST",
@@ -1292,4 +1305,42 @@ async fn websocket_carries_scenarios_and_playback() {
         other => panic!("expected playback, got {other:?}"),
     }
     api.shutdown.cancel();
+}
+
+#[tokio::test]
+async fn events_and_har_name_the_scenario_block() {
+    let api = Api::new("scenario-events");
+    let sink = api.state.event_sink();
+    api.call("POST", "/api/rules", Some(latency("slow", 1)))
+        .await;
+    let scenario = json!({
+        "id": "s",
+        "block": [
+            { "track": "network", "start_ms": 0, "duration_ms": 60000, "rules": ["slow"] },
+            { "track": "api", "start_ms": 0, "duration_ms": 60000, "module": "error", "status": 503 },
+        ]
+    });
+    api.call("POST", "/api/scenarios", Some(scenario)).await;
+    api.call(
+        "POST",
+        "/api/playback/start",
+        Some(json!({ "scenario": "s" })),
+    )
+    .await;
+    through_pipeline(&api.engine, &sink, "/api/x").await;
+
+    let (_, events) = api.call("GET", "/api/events", None).await;
+    let applied = &events[0]["applied"];
+    assert_eq!(applied[0]["rule_id"], "slow");
+    assert_eq!(
+        applied[0]["scenario"],
+        json!({ "scenario": "s", "block": 0, "track": "network" })
+    );
+    assert_eq!(applied[1]["rule_id"], "s/2");
+    assert_eq!(applied[1]["scenario"]["block"], 1);
+
+    let (_, har) = api.call("GET", "/api/har", None).await;
+    let fired = &har["log"]["entries"][0]["_vulna"]["applied"];
+    assert_eq!(fired[1]["scenario"]["scenario"], "s");
+    assert_eq!(fired[1]["scenario"]["track"], "api");
 }
