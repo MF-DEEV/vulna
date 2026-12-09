@@ -253,14 +253,16 @@ impl Device {
 
     #[must_use]
     pub fn status(&self) -> DeviceStatus {
+        let recorded = self.recorded();
         let state = lock(&self.state);
-        let recording = if state.source == Some(DeviceSource::Android) {
+        let recording = if recorded == Some(DeviceSource::Android) {
             lock(&self.video).info()
         } else {
             lock(&self.recording).info()
         };
         DeviceStatus {
             source: state.source,
+            recorded,
             browser: state.browser,
             error: state.error.clone(),
             chromium: self.chromium.as_ref().map(|p| p.display().to_string()),
@@ -295,29 +297,68 @@ impl Device {
         self.frames.subscribe()
     }
 
-    /// What a viewer joining now needs first: the newest frame, or the
-    /// stream's configuration and the packets since its last key frame.
+    /// The screen for a viewer joining now: what it needs first (the newest
+    /// frame, or the stream's configuration and the packets since its last
+    /// key frame), and the screen as it changes after that. The two meet
+    /// exactly: a packet missed or decoded twice would break the picture
+    /// until the next key frame.
     #[must_use]
-    pub fn stream_start(&self) -> Vec<StreamItem> {
+    pub fn stream_start(&self) -> (Vec<StreamItem>, broadcast::Receiver<StreamItem>) {
+        // Frames are recorded and sent under these locks, so subscribing
+        // under them splits the stream between the two parts.
         if self.source() == Some(DeviceSource::Android) {
-            lock(&self.video)
-                .since_key()
-                .map(|(config, packets)| {
-                    std::iter::once(StreamItem::Config(config))
-                        .chain(packets.into_iter().map(StreamItem::Packet))
-                        .collect()
-                })
-                .unwrap_or_default()
+            let video = lock(&self.video);
+            let frames = self.frames.subscribe();
+            let mut items = Vec::new();
+            let mut config = None;
+            if let Some((first, packets)) = video.since_key() {
+                items.push(StreamItem::Config(Arc::clone(&first)));
+                items.extend(packets.into_iter().map(StreamItem::Packet));
+                config = Some(first);
+            }
+            // A configuration whose key frame is yet to come (the stream just
+            // started, or the screen turned) has been sent already.
+            if let Some(latest) = video.latest_config()
+                && config.is_none_or(|c| !Arc::ptr_eq(&c, &latest))
+            {
+                items.push(StreamItem::Config(latest));
+            }
+            (items, frames)
         } else {
-            self.latest_frame()
-                .map(StreamItem::Jpeg)
-                .into_iter()
-                .collect()
+            let recording = lock(&self.recording);
+            let frames = self.frames.subscribe();
+            (
+                recording
+                    .latest()
+                    .map(StreamItem::Jpeg)
+                    .into_iter()
+                    .collect(),
+                frames,
+            )
         }
     }
 
     fn source(&self) -> Option<DeviceSource> {
         lock(&self.state).source
+    }
+
+    /// Whose recording to serve: the source's, unless it recorded nothing and
+    /// the other one did. Each source keeps its own.
+    fn recorded(&self) -> Option<DeviceSource> {
+        let has = |source| match source {
+            DeviceSource::Android => lock(&self.video).info().frames > 0,
+            DeviceSource::Chromium => lock(&self.recording).info().frames > 0,
+        };
+        let source = self.source()?;
+        let other = match source {
+            DeviceSource::Android => DeviceSource::Chromium,
+            DeviceSource::Chromium => DeviceSource::Android,
+        };
+        Some(if !has(source) && has(other) {
+            other
+        } else {
+            source
+        })
     }
 
     #[must_use]
@@ -329,7 +370,7 @@ impl Device {
     /// decode for Android.
     #[must_use]
     pub fn moment(&self, at_ms: u64, pick: Pick) -> Option<Moment> {
-        if self.source() == Some(DeviceSource::Android) {
+        if self.recorded() == Some(DeviceSource::Android) {
             let (at_ms, data) = lock(&self.video).clip(at_ms, pick)?;
             Some(Moment {
                 at_ms,
@@ -419,7 +460,7 @@ impl Device {
     ) -> Result<DeviceStatus, DeviceError> {
         let url = request.url.as_deref().map(checked_url).transpose()?;
         let tools = self.android.clone().ok_or(DeviceError::NoAndroid)?;
-        let serial = match request.serial {
+        let serial = match request.serial.filter(|s| !s.trim().is_empty()) {
             Some(serial) => serial,
             None => only_device(
                 &android::devices(&tools.adb)
@@ -571,7 +612,10 @@ impl Device {
                         debug!("a configuration without an SPS");
                         continue;
                     };
-                    let config = lock(&self.video).push_config(VideoConfig {
+                    // Sent under the recording's lock, as every packet is, so
+                    // a viewer joining gets each once (see `stream_start`).
+                    let mut video = lock(&self.video);
+                    let config = video.push_config(VideoConfig {
                         at_ms: now_ms(),
                         codec,
                         width: size.0,
@@ -581,13 +625,16 @@ impl Device {
                     let _ = self.frames.send(StreamItem::Config(config));
                 }
                 Ok(VideoEvent::Packet { key, data }) => {
-                    let packet = lock(&self.video).push(Packet {
-                        at_ms: now_ms(),
-                        key,
-                        data,
-                    });
-                    if let Some(packet) = packet {
-                        let _ = self.frames.send(StreamItem::Packet(packet));
+                    {
+                        let mut video = lock(&self.video);
+                        let packet = video.push(Packet {
+                            at_ms: now_ms(),
+                            key,
+                            data,
+                        });
+                        if let Some(packet) = packet {
+                            let _ = self.frames.send(StreamItem::Packet(packet));
+                        }
                     }
                     if reported.elapsed() >= RECORDING_REPORT {
                         reported = Instant::now();
@@ -700,7 +747,8 @@ impl Device {
                         .as_str()
                         .and_then(|data| STANDARD.decode(data).ok())
                     {
-                        let frame = lock(&self.recording).push(Frame {
+                        let mut recording = lock(&self.recording);
+                        let frame = recording.push(Frame {
                             at_ms: painted,
                             jpeg: jpeg.into(),
                         });
@@ -779,6 +827,8 @@ impl Device {
         self.set_state(|s| {
             s.browser = BrowserState::Failed;
             s.error = Some(why);
+            s.serial = None;
+            s.name = None;
         });
     }
 
@@ -822,6 +872,7 @@ impl Device {
             s.error = None;
             s.url = None;
             s.serial = None;
+            s.name = None;
         })
     }
 
@@ -1099,7 +1150,14 @@ fn android_input(
                 text.as_deref().filter(|t| !t.is_empty()),
             ) {
                 (Some(code), _) => vec![android::key(down, code, meta).to_vec()],
-                (None, Some(text)) if down => vec![android::text(text)],
+                (None, Some(text)) if down => android::type_text(text),
+                // A shortcut such as Ctrl+A types nothing; it is a key press.
+                (None, None) if modifiers.unwrap_or(0) & 0b111 != 0 => {
+                    android::shortcut_keycode(key)
+                        .map(|code| android::key(down, code, meta).to_vec())
+                        .into_iter()
+                        .collect()
+                }
                 _ => Vec::new(),
             }
         }
@@ -1719,5 +1777,85 @@ mod tests {
             Err(DeviceError::Invalid(_))
         ));
         assert_eq!(device.stop().await.browser, BrowserState::Stopped);
+    }
+
+    /// What a viewer joining gets first, and then each later item once.
+    #[tokio::test]
+    async fn a_viewer_joining_gets_the_stream_once() {
+        async fn feed(
+            events: &mpsc::Sender<Result<VideoEvent, String>>,
+            watch: &mut broadcast::Receiver<StreamItem>,
+            event: VideoEvent,
+        ) {
+            let sent_on = !matches!(event, VideoEvent::Session { .. });
+            events.send(Ok(event)).await.unwrap();
+            if sent_on {
+                watch.recv().await.unwrap();
+            }
+        }
+        let device = Device::new(DeviceOptions::default());
+        lock(&device.state).source = Some(DeviceSource::Android);
+        let (events, received) = mpsc::channel(16);
+        tokio::spawn(Arc::clone(&device).android_pump(received, 1));
+        // `feed` waits for the pump to send on what it records, so each
+        // step is in before the next.
+        let mut watch = device.frames();
+        let kinds = |items: &[StreamItem]| -> Vec<&'static str> {
+            items
+                .iter()
+                .map(|item| match item {
+                    StreamItem::Jpeg(_) => "jpeg",
+                    StreamItem::Config(_) => "config",
+                    StreamItem::Packet(p) if p.key => "key",
+                    StreamItem::Packet(_) => "delta",
+                })
+                .collect()
+        };
+        let sps = |level: u8| Bytes::from(vec![0, 0, 0, 1, 0x67, 0x42, 0xc0, level]);
+        let packet = |key: bool| VideoEvent::Packet {
+            key,
+            data: Bytes::from_static(&[0, 0, 0, 1, 0x65]),
+        };
+
+        feed(
+            &events,
+            &mut watch,
+            VideoEvent::Session {
+                width: 720,
+                height: 1280,
+            },
+        )
+        .await;
+        feed(&events, &mut watch, VideoEvent::Config(sps(0x1f))).await;
+        // The configuration came before any key frame: it isn't lost.
+        let (start, _) = device.stream_start();
+        assert_eq!(kinds(&start), ["config"]);
+
+        feed(&events, &mut watch, packet(true)).await;
+        feed(&events, &mut watch, packet(false)).await;
+        let (start, mut frames) = device.stream_start();
+        assert_eq!(kinds(&start), ["config", "key", "delta"]);
+
+        // The screen turns: the new configuration waits for its key frame.
+        feed(&events, &mut watch, packet(false)).await;
+        feed(
+            &events,
+            &mut watch,
+            VideoEvent::Session {
+                width: 1280,
+                height: 720,
+            },
+        )
+        .await;
+        feed(&events, &mut watch, VideoEvent::Config(sps(0x28))).await;
+        let (start, _) = device.stream_start();
+        assert_eq!(kinds(&start), ["config", "key", "delta", "delta", "config"]);
+
+        // The earlier viewer gets what came after it joined, each once.
+        let mut later = Vec::new();
+        while let Ok(item) = frames.try_recv() {
+            later.push(item);
+        }
+        assert_eq!(kinds(&later), ["delta", "config"]);
     }
 }

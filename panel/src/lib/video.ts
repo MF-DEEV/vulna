@@ -129,8 +129,13 @@ export async function decodeClip(clip: Clip): Promise<ImageBitmap> {
 /** Two clips decode at a time; a gallery of them shouldn't swamp the decoder. */
 let running = 0;
 const waiting: (() => void)[] = [];
-async function inTurn<T>(work: () => Promise<T>): Promise<T> {
+async function inTurn<T>(work: () => Promise<T>, signal?: AbortSignal): Promise<T> {
   if (running >= 2) await new Promise<void>((resolve) => waiting.push(resolve));
+  // Whoever asked may have gone while it waited: pass the turn on.
+  if (signal?.aborted) {
+    waiting.shift()?.();
+    throw new DOMException("no longer wanted", "AbortError");
+  }
   running++;
   try {
     return await work();
@@ -141,14 +146,14 @@ async function inTurn<T>(work: () => Promise<T>): Promise<T> {
 }
 
 /** A frame from the recording or a screenshot: a JPEG, or a clip to decode. */
-export async function loadFrame(res: Response): Promise<ImageBitmap> {
+export async function loadFrame(res: Response, signal?: AbortSignal): Promise<ImageBitmap> {
   const type = res.headers.get("content-type") ?? "";
   const buf = await res.arrayBuffer();
   if (type.startsWith(CLIP_TYPE)) {
     const clip = parseClip(buf);
     if (!clip) throw new Error("not a clip");
     if (!canDecodeVideo()) throw new Error("this browser can't decode the recording");
-    return inTurn(() => decodeClip(clip));
+    return inTurn(() => decodeClip(clip), signal);
   }
   return createImageBitmap(new Blob([buf], { type }));
 }

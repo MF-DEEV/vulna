@@ -1,5 +1,5 @@
-//! `/api/device`: the browser behind the Device view, its screen and the
-//! screenshots taken when modules fire.
+//! `/api/device`: the device behind the Device view (Chromium or Android),
+//! its screen and the screenshots taken when modules fire.
 
 use std::{sync::Arc, time::Duration};
 
@@ -240,7 +240,6 @@ async fn send(socket: &mut WebSocket, message: Message) -> bool {
 
 async fn session(mut socket: WebSocket, state: AppState) {
     let device = Arc::clone(&state.device);
-    let mut frames = device.frames();
     // Commands run in order on their own, so a slow one (a page busy with a
     // long task) doesn't hold up the frames going out.
     let (commands, mut queued) = tokio::sync::mpsc::channel::<DeviceCommand>(COMMAND_QUEUE);
@@ -254,12 +253,13 @@ async fn session(mut socket: WebSocket, state: AppState) {
             }
         }
     });
-    for item in device.stream_start() {
+    let (start, mut frames) = device.stream_start();
+    for item in start {
         if !send(&mut socket, stream_message(&item)).await {
             return;
         }
     }
-    loop {
+    'session: loop {
         tokio::select! {
             frame = frames.recv() => match frame {
                 Ok(item) => {
@@ -268,11 +268,15 @@ async fn session(mut socket: WebSocket, state: AppState) {
                     }
                 }
                 // A slow viewer skips frames. JPEG frames stand alone; a
-                // video viewer starts again from the last key frame.
+                // video viewer starts again from the last key frame, and
+                // what the channel still holds from before it is dropped
+                // with the old receiver.
                 Err(RecvError::Lagged(_)) => {
-                    for item in device.stream_start() {
+                    let (start, fresh) = device.stream_start();
+                    frames = fresh;
+                    for item in start {
                         if !send(&mut socket, stream_message(&item)).await {
-                            break;
+                            break 'session;
                         }
                     }
                 }
@@ -312,5 +316,54 @@ async fn session(mut socket: WebSocket, state: AppState) {
                 break;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use vulna_device::{
+        Frame,
+        video::{Packet, VideoConfig},
+    };
+
+    use super::*;
+
+    fn bytes(message: Message) -> Vec<u8> {
+        match message {
+            Message::Binary(data) => data.to_vec(),
+            other => panic!("binary expected, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn writes_the_stream_formats() {
+        let jpeg = bytes(stream_message(&StreamItem::Jpeg(Arc::new(Frame {
+            at_ms: 0x0102,
+            jpeg: Bytes::from_static(&[0xff, 0xd8]),
+        }))));
+        assert_eq!(jpeg, [0, 2, 1, 0, 0, 0, 0, 0, 0, 0xff, 0xd8]);
+
+        let config = bytes(stream_message(&StreamItem::Config(Arc::new(VideoConfig {
+            at_ms: 1,
+            codec: "avc1.42c029".into(),
+            width: 576,
+            height: 1280,
+            data: Bytes::from_static(&[0x67]),
+        }))));
+        assert_eq!(config[0], 1);
+        assert_eq!(config[9..13], 576u32.to_le_bytes());
+        assert_eq!(config[13..17], 1280u32.to_le_bytes());
+        assert_eq!(config[17], 11);
+        assert_eq!(&config[18..29], b"avc1.42c029");
+        assert_eq!(config[29..], [0x67]);
+
+        let packet = bytes(stream_message(&StreamItem::Packet(Arc::new(Packet {
+            at_ms: 2,
+            key: true,
+            data: Bytes::from_static(&[7, 8]),
+        }))));
+        assert_eq!(packet, [2, 2, 0, 0, 0, 0, 0, 0, 0, 1, 7, 8]);
     }
 }

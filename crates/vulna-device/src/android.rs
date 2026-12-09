@@ -26,8 +26,11 @@ use tokio::{
 use tracing::debug;
 use ts_rs::TS;
 
-/// Where the server is pushed on the device.
-const DEVICE_JAR: &str = "/data/local/tmp/vulna-scrcpy-server.jar";
+/// Where the server is pushed on the device, one file per connection: the
+/// server deletes its file as it starts, and another Vulna's must survive.
+fn device_jar(id: u32) -> String {
+    format!("/data/local/tmp/vulna-scrcpy-{id:08x}.jar")
+}
 /// How long the server gets to start listening.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// The lowest scrcpy release whose protocol Vulna speaks.
@@ -110,9 +113,21 @@ fn on_path(exe: &str) -> impl Iterator<Item = PathBuf> {
         .into_iter()
 }
 
-/// The scrcpy release `server` belongs to, from `scrcpy --version` beside it
-/// (or on `PATH`): the server refuses a client that names another.
+/// The scrcpy release `server` belongs to: in its file name, as releases
+/// name it (`scrcpy-server-v5.0.1`), else from `scrcpy --version` beside it
+/// (or on `PATH`). The server refuses a client that names another.
 pub async fn server_version(server: &Path) -> Result<String, String> {
+    if let Some(version) = server
+        .file_name()
+        .and_then(|n| n.to_str())
+        .and_then(|n| n.strip_prefix("scrcpy-server-v"))
+        .filter(|v| {
+            v.split('.')
+                .all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
+        })
+    {
+        return check_major(version.to_owned());
+    }
     let beside = server
         .parent()
         .and_then(Path::parent)
@@ -133,6 +148,10 @@ pub async fn server_version(server: &Path) -> Result<String, String> {
     let text = String::from_utf8_lossy(&out.stdout);
     let version =
         parse_version(&text).ok_or_else(|| format!("{} printed no version", scrcpy.display()))?;
+    check_major(version)
+}
+
+fn check_major(version: String) -> Result<String, String> {
     let major: u32 = version
         .split('.')
         .next()
@@ -226,9 +245,7 @@ pub struct Mirror {
     pub serial: String,
     pub name: String,
     adb: PathBuf,
-    port: u16,
-    /// Ports reversed from the device to this machine.
-    reversed: Vec<u16>,
+    tunnels: Mutex<Tunnels>,
     server: Mutex<Child>,
     control: Mutex<OwnedWriteHalf>,
 }
@@ -243,10 +260,11 @@ impl Mirror {
         reverse: &[u16],
     ) -> Result<(Self, mpsc::Receiver<Result<VideoEvent, String>>), String> {
         let adb = tools.adb.as_path();
-        let (id, port, reversed) = prepare(tools, serial, reverse).await?;
+        let (id, tunnels) = prepare(tools, serial, reverse).await?;
+        let port = tunnels.port.unwrap_or_default();
         let mut server = Command::new(adb)
             .args(["-s", serial, "shell"])
-            .arg(format!("CLASSPATH={DEVICE_JAR}"))
+            .arg(format!("CLASSPATH={}", device_jar(id)))
             .args(["app_process", "/", "com.genymobile.scrcpy.Server", version])
             .arg(format!("scid={id:08x}"))
             .args([
@@ -271,11 +289,18 @@ impl Mirror {
             .map_err(|e| format!("could not start scrcpy's server: {e}"))?;
         let server_log = drain(&mut server);
 
-        let connected = tokio::time::timeout(CONNECT_TIMEOUT, connect(port)).await;
+        // A server that exits (a version it refuses, say) says why at once.
+        let connected = tokio::select! {
+            connected = tokio::time::timeout(CONNECT_TIMEOUT, connect(port)) => connected.ok(),
+            _ = server.wait() => {
+                tokio::time::sleep(Duration::from_millis(200)).await;
+                None
+            }
+        };
         let (mut video, control) = match connected {
-            Ok(Ok(pair)) => pair,
-            Ok(Err(err)) => return Err(err),
-            Err(_) => {
+            Some(Ok(pair)) => pair,
+            Some(Err(err)) => return Err(err),
+            None => {
                 let _ = server.kill().await;
                 let log = server_log.lock().await.join(" ");
                 return Err(format!(
@@ -314,8 +339,7 @@ impl Mirror {
                 serial: serial.to_owned(),
                 name,
                 adb: tools.adb.clone(),
-                port,
-                reversed,
+                tunnels: Mutex::new(tunnels),
                 server: Mutex::new(server),
                 control: Mutex::new(control_write),
             },
@@ -347,6 +371,10 @@ impl Mirror {
                 "android.intent.action.VIEW",
                 "-d",
                 &shell_quote(url),
+                // Browsers reuse the tab an app opened before.
+                "--es",
+                "com.android.browser.application_id",
+                "vulna",
             ],
         )
         .await
@@ -356,31 +384,81 @@ impl Mirror {
     /// Stops the server and removes the port forwards.
     pub async fn stop(&self) {
         let _ = self.server.lock().await.kill().await;
-        let port = format!("tcp:{}", self.port);
-        let _ = adb_output(
-            &self.adb,
-            &["-s", &self.serial, "forward", "--remove", &port],
-        )
-        .await;
-        for local in &self.reversed {
-            let spec = format!("tcp:{local}");
-            let _ = adb_output(
-                &self.adb,
-                &["-s", &self.serial, "reverse", "--remove", &spec],
-            )
-            .await;
+        self.tunnels.lock().await.remove().await;
+    }
+}
+
+/// The port forwarded to the server and the ports reversed to this machine.
+/// They are removed when dropped too, so a mirror that fails to start or
+/// whose launch is cancelled leaves none behind.
+#[derive(Debug)]
+struct Tunnels {
+    adb: PathBuf,
+    serial: String,
+    port: Option<u16>,
+    reversed: Vec<u16>,
+    /// The server pushed to the device. It deletes itself as it starts; one
+    /// that never started leaves it behind.
+    jar: Option<String>,
+}
+
+impl Tunnels {
+    /// The adb calls that remove what is still in place, which is then no
+    /// longer counted.
+    fn removals(&mut self) -> Vec<Vec<String>> {
+        let on = |args: &[&str]| {
+            ["-s", self.serial.as_str()]
+                .iter()
+                .chain(args)
+                .map(|a| (*a).to_owned())
+                .collect::<Vec<_>>()
+        };
+        let mut calls: Vec<Vec<String>> = Vec::new();
+        if let Some(port) = self.port.take() {
+            calls.push(on(&["forward", "--remove", &format!("tcp:{port}")]));
+        }
+        for local in std::mem::take(&mut self.reversed) {
+            calls.push(on(&["reverse", "--remove", &format!("tcp:{local}")]));
+        }
+        if let Some(jar) = self.jar.take() {
+            calls.push(on(&["shell", "rm", "-f", &jar]));
+        }
+        calls
+    }
+
+    async fn remove(&mut self) {
+        for call in self.removals() {
+            let refs: Vec<&str> = call.iter().map(String::as_str).collect();
+            let _ = adb_output(&self.adb, &refs).await;
         }
     }
 }
 
+impl Drop for Tunnels {
+    fn drop(&mut self) {
+        let calls = self.removals();
+        if calls.is_empty() {
+            return;
+        }
+        // Dropped where nothing can be awaited: adb runs on a thread of its own.
+        let adb = self.adb.clone();
+        std::thread::spawn(move || {
+            for call in calls {
+                let _ = std::process::Command::new(&adb)
+                    .args(call)
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status();
+            }
+        });
+    }
+}
+
 /// Pushes the server, forwards a local port to its socket and reverses
-/// `reverse` to the device. Returns the connection id, the local port and
+/// `reverse` to the device. Returns the connection id, and the forward and
 /// the ports reversed.
-async fn prepare(
-    tools: &Tools,
-    serial: &str,
-    reverse: &[u16],
-) -> Result<(u32, u16, Vec<u16>), String> {
+async fn prepare(tools: &Tools, serial: &str, reverse: &[u16]) -> Result<(u32, Tunnels), String> {
     let adb = tools.adb.as_path();
     let run = |args: &[&str]| {
         let mut all = vec!["-s", serial];
@@ -392,22 +470,30 @@ async fn prepare(
         }
     };
     let server_path = tools.server.display().to_string();
-    run(&["push", &server_path, DEVICE_JAR]).await?;
     let id = scid();
+    let mut tunnels = Tunnels {
+        adb: tools.adb.clone(),
+        serial: serial.to_owned(),
+        port: None,
+        reversed: Vec::new(),
+        jar: None,
+    };
+    run(&["push", &server_path, &device_jar(id)]).await?;
+    tunnels.jar = Some(device_jar(id));
     let socket = format!("localabstract:scrcpy_{id:08x}");
     let port: u16 = run(&["forward", "tcp:0", &socket])
         .await?
         .trim()
         .parse()
         .map_err(|_| "adb did not say which port it forwarded".to_owned())?;
-    let mut reversed = Vec::new();
+    tunnels.port = Some(port);
     for &local in reverse {
         let spec = format!("tcp:{local}");
         if run(&["reverse", &spec, &spec]).await.is_ok() {
-            reversed.push(local);
+            tunnels.reversed.push(local);
         }
     }
-    Ok((id, port, reversed))
+    Ok((id, tunnels))
 }
 
 /// A 31-bit id for this connection, so two at once don't collide.
@@ -445,13 +531,17 @@ fn drain(child: &mut Child) -> std::sync::Arc<Mutex<Vec<String>>> {
             let mut line = Vec::new();
             while matches!(lines.read_until(b'\n', &mut line).await, Ok(n) if n > 0) {
                 let text = String::from_utf8_lossy(&line).trim().to_owned();
+                line.clear();
                 debug!(target: "vulna_device::android", "{text}");
+                // A Java stack's frames would push out the error they follow.
+                if text.is_empty() || text.starts_with("at ") || text.starts_with("... ") {
+                    continue;
+                }
                 let mut kept = said.lock().await;
                 kept.push(text);
                 if kept.len() > 5 {
                     kept.remove(0);
                 }
-                line.clear();
             }
         });
     }
@@ -568,7 +658,8 @@ pub fn touch(action: Touch, x: i32, y: i32, width: u16, height: u16) -> [u8; 32]
     out
 }
 
-/// A scroll by `h` and `v` notches (positive is right and up), at a point.
+/// A scroll by `h` and `v` notches at a point: positive scrolls Chrome on
+/// Android up and to the left.
 #[must_use]
 pub fn scroll(x: i32, y: i32, width: u16, height: u16, h: f64, v: f64) -> [u8; 21] {
     // scrcpy reads i16 fixed point over [-16, 16].
@@ -596,6 +687,39 @@ pub fn key(down: bool, keycode: u32, meta: u32) -> [u8; 14] {
     out[1] = u8::from(!down);
     out[2..6].copy_from_slice(&keycode.to_be_bytes());
     out[10..14].copy_from_slice(&meta.to_be_bytes());
+    out
+}
+
+/// Text typed into the focused field. scrcpy types ASCII key by key, in
+/// messages of up to 300 bytes; anything else (accents, emoji) it can't type,
+/// so it goes through the clipboard and is pasted.
+#[must_use]
+pub fn type_text(text: &str) -> Vec<Vec<u8>> {
+    if !text.is_ascii() {
+        return vec![paste(text)];
+    }
+    text.as_bytes()
+        .chunks(MAX_TEXT)
+        .map(|chunk| self::text(std::str::from_utf8(chunk).unwrap_or_default()))
+        .collect()
+}
+
+/// Sets the device's clipboard to `text` and pastes it.
+#[must_use]
+pub fn paste(text: &str) -> Vec<u8> {
+    const MAX_CLIPBOARD: usize = 256 * 1024;
+    let mut end = text.len().min(MAX_CLIPBOARD);
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    let bytes = &text.as_bytes()[..end];
+    let mut out = Vec::with_capacity(14 + bytes.len());
+    out.push(9);
+    // Sequence 0: no acknowledgement wanted.
+    out.extend_from_slice(&0u64.to_be_bytes());
+    out.push(1);
+    out.extend_from_slice(&u32::try_from(bytes.len()).unwrap_or(0).to_be_bytes());
+    out.extend_from_slice(bytes);
     out
 }
 
@@ -643,6 +767,20 @@ pub fn keycode(key: &str) -> Option<u32> {
     })
 }
 
+/// Android key codes for letters and digits, for shortcuts such as Ctrl+A
+/// that type nothing.
+#[must_use]
+pub fn shortcut_keycode(key: &str) -> Option<u32> {
+    let [byte] = key.as_bytes() else {
+        return None;
+    };
+    match byte.to_ascii_lowercase() {
+        c @ b'a'..=b'z' => Some(29 + u32::from(c - b'a')),
+        c @ b'0'..=b'9' => Some(7 + u32::from(c - b'0')),
+        _ => None,
+    }
+}
+
 /// Android's meta state for the CDP-style modifier bits (Alt 1, Control 2,
 /// Meta 4, Shift 8).
 #[must_use]
@@ -686,6 +824,26 @@ mod tests {
         assert_eq!(listed[1].state, "unauthorized");
         assert_eq!(listed[1].model, None);
         assert_eq!(parse_devices("List of devices attached\n\n"), []);
+    }
+
+    #[tokio::test]
+    async fn reads_the_version_from_a_release_file_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let named = |name: &str| {
+            let path = dir.path().join(name);
+            std::fs::write(&path, b"").unwrap();
+            path
+        };
+        assert_eq!(
+            server_version(&named("scrcpy-server-v5.0.1"))
+                .await
+                .as_deref(),
+            Ok("5.0.1")
+        );
+        let old = server_version(&named("scrcpy-server-v3.3.4"))
+            .await
+            .unwrap_err();
+        assert!(old.contains("too old"), "{old}");
     }
 
     async fn parse(bytes: &[u8]) -> Result<VideoEvent, String> {
@@ -764,6 +922,17 @@ mod tests {
         assert_eq!(cut.len(), 5 + 300);
         assert!(std::str::from_utf8(&cut[5..]).is_ok(), "cut on a character");
         assert_eq!(back(true), [4, 0]);
+        assert_eq!(type_text("hi"), [text("hi")]);
+        assert_eq!(type_text(&"a".repeat(650)).len(), 3, "split, not cut");
+        let pasted = type_text("zażółć 😀");
+        assert_eq!(pasted.len(), 1);
+        assert_eq!(pasted[0][0], 9);
+        assert_eq!(pasted[0][9], 1, "pasted");
+        assert_eq!(&pasted[0][14..], "zażółć 😀".as_bytes());
+        assert_eq!(shortcut_keycode("a"), Some(29));
+        assert_eq!(shortcut_keycode("Z"), Some(54));
+        assert_eq!(shortcut_keycode("0"), Some(7));
+        assert_eq!(shortcut_keycode("Enter"), None);
         assert_eq!(keycode("Enter"), Some(66));
         assert_eq!(keycode("a"), None);
         assert_eq!(meta_state(8 | 2), 0x1001);

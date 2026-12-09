@@ -11,7 +11,7 @@ import type { Viewport } from "./Viewport";
  */
 export type DeviceStatus = { 
 /**
- * What shows the app now, or showed it last; the recording is its.
+ * What shows the app now, or showed it last.
  */
 source: DeviceSource | null, 
 /**
@@ -19,7 +19,7 @@ source: DeviceSource | null,
  */
 browser: BrowserState, 
 /**
- * Why the browser failed, when it did.
+ * Why the device failed, when it did.
  */
 error: string | null, 
 /**
@@ -27,6 +27,11 @@ error: string | null,
  */
 chromium: string | null, 
 /**
- * The page the browser shows.
+ * The page the browser shows, or the address last opened on Android.
  */
-url: string | null, viewport: Viewport | null, recording: RecordingInfo, screenshots: ScreenshotSettings, android: AndroidTools, };
+url: string | null, viewport: Viewport | null, 
+/**
+ * Whose recording `recording` is: the source's, or, when it recorded
+ * nothing (it failed to start, say), the other one's.
+ */
+recorded: DeviceSource | null, recording: RecordingInfo, screenshots: ScreenshotSettings, android: AndroidTools, };

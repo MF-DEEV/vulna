@@ -5,7 +5,7 @@ import type { MouseButton } from "./MouseButton";
 import type { Viewport } from "./Viewport";
 
 /**
- * Input and navigation for the browser, from the panel.
+ * Input and navigation for the device, from the panel.
  *
  * Coordinates are CSS pixels in the viewport. `modifiers` is a bit set: Alt
  * 1, Control 2, Meta 4, Shift 8.

@@ -36,6 +36,19 @@ async fn mirrors_records_and_stops_a_real_device() {
         eprintln!("adb sees {ready} ready devices, not one; skipping");
         return;
     }
+    let tunnels = |serial: Option<&str>| {
+        let mut args = vec!["forward", "--list"];
+        if let Some(serial) = serial {
+            args.splice(0..0, ["-s", serial]);
+        }
+        let out = Command::new(&adb).args(&args).output().unwrap();
+        String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .filter(|l| l.contains("scrcpy"))
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    };
+    let before = tunnels(None);
     let device = Device::new(DeviceOptions {
         android: Some(Tools {
             adb: adb.clone(),
@@ -66,7 +79,7 @@ async fn mirrors_records_and_stops_a_real_device() {
     assert!(config.codec.starts_with("avc1."));
     until("the screen's size", || device.status().viewport.is_some()).await;
 
-    // A tap and a swipe, then Home, so the screen changes.
+    // A tap and a swipe, then Back, so the screen changes.
     for action in [MouseAction::Down, MouseAction::Move, MouseAction::Up] {
         device
             .command(DeviceCommand::Mouse {
@@ -93,12 +106,11 @@ async fn mirrors_records_and_stops_a_real_device() {
 
     let status = device.stop().await;
     assert_eq!(status.browser, BrowserState::Stopped);
-    let forwards = Command::new(&adb)
-        .args(["-s", &serial, "forward", "--list"])
-        .output()
-        .unwrap();
-    assert!(
-        !String::from_utf8_lossy(&forwards.stdout).contains("scrcpy"),
-        "the forward is gone"
-    );
+    let mut after = tunnels(Some(&serial));
+    after.retain(|l| {
+        !before
+            .iter()
+            .any(|b| b.ends_with(l.split_whitespace().last().unwrap_or("")))
+    });
+    assert_eq!(after, Vec::<String>::new(), "this mirror's forward is gone");
 }

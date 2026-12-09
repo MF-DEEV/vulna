@@ -77,8 +77,8 @@ pub(crate) struct Cli {
     pub(crate) adb: Option<PathBuf>,
 
     /// The scrcpy-server that comes with scrcpy, for Android devices
-    /// [default: `[device] scrcpy_server` in vulna.toml, else the one beside
-    /// scrcpy].
+    /// [default: `[device] scrcpy_server` in vulna.toml, else
+    /// `SCRCPY_SERVER_PATH`, else the one beside scrcpy or in share/scrcpy].
     #[arg(long, value_name = "PATH", env = "VULNA_SCRCPY_SERVER")]
     pub(crate) scrcpy_server: Option<PathBuf>,
 

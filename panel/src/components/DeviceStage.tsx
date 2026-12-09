@@ -57,7 +57,7 @@ export function DeviceStage(props: {
     on(
       () => props.seek,
       (seek) => {
-        const recorded = props.device?.source;
+        const recorded = props.device?.recorded;
         if (seek && recorded && props.device?.recording.from_ms != null) setSource(recorded);
       },
     ),

@@ -46,6 +46,9 @@ export interface Mark {
 
 const BUTTONS = ["left", "middle", "right"] as const;
 
+const NO_DECODER =
+  "This browser can't decode the device's screen. It needs WebCodecs, which recent Chrome, Edge, Safari and Firefox have on a secure page: open the panel on localhost rather than on a network address.";
+
 const NAMES: Record<DeviceSource, string> = { chromium: "Chromium", android: "the Android device" };
 
 /**
@@ -83,6 +86,10 @@ export function DeviceScreen(props: {
 
   /** The device status is this source's: the one running, or the last one. */
   const mine = () => props.device.source === null || props.device.source === props.source;
+  /** The recording is this source's. */
+  const recordedHere = () => props.device.recorded === props.source;
+  /** Why the live screen can't be decoded, until a frame decodes again. */
+  const [decodeError, setDecodeError] = createSignal<string | null>(null);
   // A memo: every status update brings a new `device`, and effects that only
   // care whether the device runs (the live socket) must not rerun for it.
   const running = createMemo(() => mine() && props.device.browser === "running");
@@ -152,8 +159,10 @@ export function DeviceScreen(props: {
     setReplayAt(null);
     setShownAt(null);
     drawing++;
-    if (lastVideo) paint(lastVideo, lastVideo.displayWidth, lastVideo.displayHeight);
-    else if (lastLive) void draw(lastLive);
+    // This screen shows Chromium and Android in turn; each keeps its own.
+    if (android()) {
+      if (lastVideo) paint(lastVideo, lastVideo.displayWidth, lastVideo.displayHeight);
+    } else if (lastLive) void draw(lastLive);
   };
   const showFrame = async (atMs: number, pick: "at" | "prev" | "next") => {
     const ticket = ++fetching;
@@ -187,7 +196,7 @@ export function DeviceScreen(props: {
     }),
   );
   const span = createMemo(() => {
-    if (!mine()) return null;
+    if (!recordedHere()) return null;
     const from = props.device.recording.from_ms ?? firstLive();
     const to = Math.max(props.device.recording.to_ms ?? 0, liveAt() ?? 0);
     return from === null || to < from ? null : { from, to };
@@ -215,8 +224,13 @@ export function DeviceScreen(props: {
   let socket: ScreenSocket | undefined;
   createEffect(() => {
     if (!running() || !props.online) return;
+    if (android() && !canDecodeVideo()) {
+      setDecodeError(NO_DECODER);
+      return;
+    }
     const decoder = new LiveDecoder(
       (frame) => {
+        setDecodeError(null);
         lastVideo?.close();
         lastVideo = frame;
         if (untrack(replayAt) === null) {
@@ -224,7 +238,7 @@ export function DeviceScreen(props: {
           paint(frame, frame.displayWidth, frame.displayHeight);
         }
       },
-      (message) => setError(`The screen could not be decoded: ${message}`),
+      (message) => setDecodeError(`The screen could not be decoded: ${message}`),
     );
     const seen = (atMs: number) => {
       setLiveAt(atMs);
@@ -312,8 +326,12 @@ export function DeviceScreen(props: {
     const ready = r.value.filter((d) => d.state === "device");
     if (!ready.some((d) => d.serial === serial())) setSerial(ready[0]?.serial ?? null);
   };
+  // Listed when the picker shows, not on every status update.
+  const wantDevices = createMemo(
+    () => android() && props.online && !!props.device.android.adb && !running(),
+  );
   createEffect(() => {
-    if (android() && props.online && props.device.android.adb) void listDevices();
+    if (wantDevices()) void listDevices();
   });
 
   const start = async () => {
@@ -529,7 +547,7 @@ export function DeviceScreen(props: {
             </Show>
           </select>
           <button type="button" class="btn ghost" onClick={() => void listDevices()}>
-            Refresh
+            Refresh devices
           </button>
         </div>
       </Show>
@@ -544,6 +562,13 @@ export function DeviceScreen(props: {
         )}
       </Show>
       <Show when={mine() && props.device.error}>
+        {(message) => (
+          <p class="field-error dv-error" role="alert">
+            {message()}
+          </p>
+        )}
+      </Show>
+      <Show when={decodeError()}>
         {(message) => (
           <p class="field-error dv-error" role="alert">
             {message()}
@@ -783,7 +808,7 @@ function AndroidIntro(props: { ready: boolean }) {
         debugging on.
       </p>
       <Show when={!canDecodeVideo()}>
-        <p>This browser can't decode the device's screen; use a recent Chrome, Edge or Safari.</p>
+        <p>{NO_DECODER}</p>
       </Show>
     </Show>
   );
@@ -820,6 +845,8 @@ function Gallery(props: {
                   <FrameImage
                     src={screenshotUrl(shot.id, shot.run_id)}
                     alt={`The app after ${shot.method} ${shot.path}`}
+                    lazy
+                    width={300}
                   />
                   <span class="dv-shot-meta mono">
                     <span>

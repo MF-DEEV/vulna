@@ -78,8 +78,14 @@ impl VideoRecording {
         }
     }
 
+    /// Adds a configuration for the packets after it. Times are what pairs
+    /// a packet with its configuration, so a configuration is timed after
+    /// every packet before it, and every packet after it no earlier.
     pub fn push_config(&mut self, mut config: VideoConfig) -> Arc<VideoConfig> {
         if let Some(last) = self.packets.back() {
+            config.at_ms = config.at_ms.max(last.at_ms + 1);
+        }
+        if let Some(last) = self.configs.back() {
             config.at_ms = config.at_ms.max(last.at_ms);
         }
         let config = Arc::new(config);
@@ -94,6 +100,7 @@ impl VideoRecording {
         if !packet.key && self.packets.back().is_none_or(|p| p.at_ms < config.at_ms) {
             return None;
         }
+        packet.at_ms = packet.at_ms.max(config.at_ms);
         if let Some(last) = self.packets.back() {
             packet.at_ms = packet.at_ms.max(last.at_ms);
         }
@@ -126,6 +133,12 @@ impl VideoRecording {
     #[must_use]
     pub fn latest(&self) -> Option<Arc<Packet>> {
         self.packets.back().cloned()
+    }
+
+    /// The newest configuration.
+    #[must_use]
+    pub fn latest_config(&self) -> Option<Arc<VideoConfig>> {
+        self.configs.back().cloned()
     }
 
     /// The configuration in force now, and the packets since the last key
@@ -286,6 +299,35 @@ mod tests {
         let (config, since) = rec.since_key().unwrap();
         assert_eq!(config.at_ms, 5);
         assert_eq!(since.iter().map(|p| p.at_ms).collect::<Vec<_>>(), [40, 50]);
+    }
+
+    #[test]
+    fn pairs_packets_with_their_configuration_within_a_millisecond() {
+        let mut rec = VideoRecording::with_budget(1 << 20);
+        rec.push_config(config(10));
+        rec.push(packet(10, true, 10)).unwrap();
+        rec.push(packet(10, false, 10)).unwrap();
+        // The screen turns within the same millisecond.
+        rec.push_config(VideoConfig {
+            width: 1280,
+            height: 720,
+            ..config(10)
+        });
+        assert!(
+            rec.push(packet(10, false, 10)).is_none(),
+            "a delta before the new configuration's key frame"
+        );
+        let (config, packets) = rec.since_key().unwrap();
+        assert_eq!(config.width, 720, "the key frame's own configuration");
+        assert_eq!(packets.len(), 2);
+        let (_, clip) = rec.clip(10, Pick::At).unwrap();
+        assert_eq!(u32::from_le_bytes(clip[17..21].try_into().unwrap()), 720);
+
+        rec.push(packet(10, true, 10)).unwrap();
+        let (config, packets) = rec.since_key().unwrap();
+        assert_eq!(config.width, 1280);
+        assert_eq!(packets.len(), 1);
+        assert!(packets[0].at_ms >= config.at_ms);
     }
 
     #[test]
