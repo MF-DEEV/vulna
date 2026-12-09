@@ -61,9 +61,8 @@ pub enum DeviceError {
     )]
     NoAndroid,
     #[error(
-        "iOS Simulator mirroring needs a Mac with Xcode, idb and idb_companion; install them with \
-         `pipx install fb-idb` and `brew install facebook/fb/idb-companion`, or pass --idb and \
-         --idb-companion"
+        "iOS Simulators need a Mac with Xcode; install it, or pick its command line tools with \
+         `xcode-select`"
     )]
     NoIos,
     #[error("the device is already running")]
@@ -78,7 +77,7 @@ pub enum DeviceError {
     Launch(String),
     #[error("the Android device could not be mirrored: {0}")]
     Android(String),
-    #[error("the iOS Simulator could not be mirrored: {0}")]
+    #[error("the iOS Simulator could not be shown: {0}")]
     Ios(String),
     #[error(transparent)]
     Browser(#[from] CdpError),
@@ -124,7 +123,7 @@ pub struct DeviceOptions {
     /// Ports an Android device gets as its own `localhost`: the proxy's and
     /// the frontend's.
     pub reverse: Vec<u16>,
-    /// `xcrun`, idb and its companion, if all three were found.
+    /// `xcrun` and `sips`, on a Mac.
     pub ios: Option<ios::Tools>,
     /// Whether screenshots start switched on.
     pub screenshots: bool,
@@ -231,15 +230,10 @@ pub struct Device {
     state: Mutex<State>,
     recording: Mutex<Recording>,
     video: Mutex<VideoRecording>,
-    /// The phone the video recording last came from.
-    video_source: Mutex<Option<DeviceSource>>,
     screenshots: Mutex<Screenshots>,
     screenshots_on: AtomicBool,
     /// A finger is down on a touch screen.
     touching: AtomicBool,
-    /// Where and when a press began on an iOS Simulator, which takes a tap
-    /// or a swipe once the press ends.
-    pressed: Mutex<Option<Press>>,
     /// Android key codes pressed as shortcuts, to release whatever modifier
     /// is let go first.
     keys_down: Mutex<std::collections::HashSet<u32>>,
@@ -276,12 +270,10 @@ impl Device {
             state: Mutex::default(),
             recording: Mutex::default(),
             video: Mutex::new(VideoRecording::with_budget(RECORDING_BUDGET)),
-            video_source: Mutex::new(None),
             screenshots: Mutex::default(),
             screenshots_on: AtomicBool::new(options.screenshots),
             touching: AtomicBool::new(false),
             keys_down: Mutex::default(),
-            pressed: Mutex::default(),
             last_shot: Mutex::new(None),
             generation: AtomicU64::new(0),
             frames: broadcast::channel(64).0,
@@ -325,8 +317,7 @@ impl Device {
                     .flatten(),
             },
             ios: IosTools {
-                idb: self.ios.as_ref().map(|t| t.idb.display().to_string()),
-                idb_companion: self.ios.as_ref().map(|t| t.companion.display().to_string()),
+                available: self.ios.is_some(),
                 udid: (state.source == Some(DeviceSource::Ios))
                     .then(|| state.serial.clone())
                     .flatten(),
@@ -402,9 +393,29 @@ impl Device {
         let source = self.source()?;
         Some(match (source.is_video(), video, jpeg) {
             (true, false, true) => DeviceSource::Chromium,
-            (false, true, false) => lock(&self.video_source).unwrap_or(DeviceSource::Android),
+            (false, true, false) => DeviceSource::Android,
             _ => source,
         })
+    }
+
+    /// The screen as a request left it, for its screenshot. Chromium sends
+    /// a frame as it paints, so the newest one is the screen now. A
+    /// simulator's screenshot arrives some 0.3 s after the moment it shows,
+    /// so the moment waits for the first one from after it (or a second).
+    async fn settled_moment(&self) -> Option<Moment> {
+        if self.source() != Some(DeviceSource::Ios) {
+            return self.moment(u64::MAX, Pick::At);
+        }
+        let target = now_ms();
+        let deadline = Instant::now() + Duration::from_secs(1);
+        while lock(&self.recording)
+            .latest()
+            .is_none_or(|f| f.at_ms < target)
+            && Instant::now() < deadline
+        {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        self.moment(target, Pick::At)
     }
 
     #[must_use]
@@ -534,7 +545,7 @@ impl Device {
         ios::devices(&tools.xcrun).await.map_err(DeviceError::Ios)
     }
 
-    /// Mirrors an iOS Simulator, booting it if it isn't, and opens
+    /// Shows an iOS Simulator, booting it if it isn't running, and opens
     /// `request.url` in its Safari.
     pub async fn start_ios(
         self: &Arc<Self>,
@@ -593,7 +604,6 @@ impl Device {
         // A finger or key left down on the last device is not down on this one.
         self.touching.store(false, Ordering::Relaxed);
         lock(&self.keys_down).clear();
-        lock(&self.pressed).take();
         self.announce();
         Ok(cancel)
     }
@@ -670,8 +680,7 @@ impl Device {
             return Err(DeviceError::Android(err));
         }
         let generation = self.generation.fetch_add(1, Ordering::Relaxed) + 1;
-        let pump =
-            tokio::spawn(Arc::clone(self).video_pump(events, generation, DeviceSource::Android));
+        let pump = tokio::spawn(Arc::clone(self).android_pump(events, generation));
         Ok(Running {
             engine: Engine::Android(mirror),
             pump,
@@ -700,7 +709,7 @@ impl Device {
             return Err(DeviceError::Ios(err));
         }
         let generation = self.generation.fetch_add(1, Ordering::Relaxed) + 1;
-        let pump = tokio::spawn(Arc::clone(self).video_pump(events, generation, DeviceSource::Ios));
+        let pump = tokio::spawn(Arc::clone(self).ios_pump(events, generation));
         Ok(Running {
             engine: Engine::Ios(simulator),
             pump,
@@ -708,14 +717,58 @@ impl Device {
         })
     }
 
+    /// Records the simulator's screenshots until they stop coming.
+    async fn ios_pump(
+        self: Arc<Self>,
+        mut shots: mpsc::Receiver<Result<ios::Shot, String>>,
+        generation: u64,
+    ) {
+        let mut reported = Instant::now();
+        let mut ended = None;
+        while let Some(shot) = shots.recv().await {
+            match shot {
+                Ok(shot) => {
+                    if let Some((width, height)) = jpeg_size(&shot.jpeg) {
+                        let size = Viewport {
+                            width,
+                            height,
+                            scale: 1.0,
+                            mobile: true,
+                        };
+                        if lock(&self.state).viewport != Some(size) {
+                            self.set_state(|s| s.viewport = Some(size));
+                        }
+                    }
+                    {
+                        let mut recording = lock(&self.recording);
+                        let frame = recording.push(Frame {
+                            at_ms: shot.at_ms,
+                            jpeg: shot.jpeg,
+                        });
+                        let _ = self.frames.send(StreamItem::Jpeg(frame));
+                    }
+                    if reported.elapsed() >= RECORDING_REPORT {
+                        reported = Instant::now();
+                        self.announce();
+                    }
+                }
+                Err(err) => {
+                    ended = Some(err);
+                    break;
+                }
+            }
+        }
+        let device = Arc::clone(&self);
+        let why = ended.unwrap_or_else(|| "the simulator's screen stopped".to_owned());
+        tokio::spawn(async move { device.lost(generation, why).await });
+    }
+
     /// Records what the device sends until its stream ends.
-    async fn video_pump(
+    async fn android_pump(
         self: Arc<Self>,
         mut events: mpsc::Receiver<Result<VideoEvent, String>>,
         generation: u64,
-        source: DeviceSource,
     ) {
-        *lock(&self.video_source) = Some(source);
         let mut size = (0, 0);
         let mut reported = Instant::now();
         let mut ended = None;
@@ -1072,21 +1125,20 @@ impl Device {
         simulator: &Simulator,
         command: DeviceCommand,
     ) -> Result<(), DeviceError> {
-        let target = match &command {
-            DeviceCommand::Navigate { url } => Some(checked_url(url)?),
-            DeviceCommand::Reload => Some(lock(&self.state).url.clone().ok_or_else(|| {
+        let url = match &command {
+            DeviceCommand::Navigate { url } => checked_url(url)?,
+            DeviceCommand::Reload => lock(&self.state).url.clone().ok_or_else(|| {
                 DeviceError::Invalid("open an address first, to have one to reload".to_owned())
-            })?),
-            _ => None,
+            })?,
+            _ => {
+                return Err(DeviceError::Invalid(
+                    "an iOS Simulator is view-only: Vulna can't send it taps or keys".to_owned(),
+                ));
+            }
         };
-        if let Some(url) = target {
-            simulator.open(&url).await.map_err(DeviceError::Ios)?;
-            self.set_state(|s| s.url = Some(url));
-            return Ok(());
-        }
-        let screen = lock(&self.state).viewport;
-        let input = ios_input(&command, screen, simulator.points(), &self.pressed)?;
-        simulator.send(&input).await.map_err(DeviceError::Ios)
+        simulator.open(&url).await.map_err(DeviceError::Ios)?;
+        self.set_state(|s| s.url = Some(url));
+        Ok(())
     }
 
     async fn browser_command(
@@ -1195,7 +1247,7 @@ impl Device {
             {
                 return;
             }
-            let Some(now) = device.moment(u64::MAX, Pick::At) else {
+            let Some(now) = device.settled_moment().await else {
                 return;
             };
             let info = lock(&device.screenshots).push(
@@ -1255,119 +1307,24 @@ fn only_device(devices: &[AndroidDevice]) -> Result<String, DeviceError> {
 
 /// The control messages for a command on an Android screen of `screen`'s
 /// size: pointer input is a finger, keys are key codes or typed text.
-/// A press on an iOS Simulator's screen: where, in points, and when.
-#[derive(Clone, Copy, Debug)]
-struct Press {
-    x: f64,
-    y: f64,
-    at: Instant,
-}
-
-/// A press that moves less than this, in points, is a tap.
-const TAP_SLOP: f64 = 8.0;
-/// A tap held this long is a long press.
-const LONG_PRESS: Duration = Duration::from_millis(500);
-
-/// What `idb ui` plays for a command on a simulator whose screen streams at
-/// `screen`'s size and is `points` big. A press becomes a tap or a swipe
-/// once it ends, since idb can't hold a finger down.
-fn ios_input(
-    command: &DeviceCommand,
-    screen: Option<Viewport>,
-    points: (f64, f64),
-    pressed: &Mutex<Option<Press>>,
-) -> Result<Vec<ios::Input>, DeviceError> {
-    let (w, h) = points;
-    Ok(match command {
-        DeviceCommand::Mouse {
-            action,
-            x,
-            y,
-            delta_y,
-            ..
-        } => {
-            let screen = screen
-                .filter(|s| s.width > 0 && s.height > 0)
-                .ok_or_else(|| DeviceError::Invalid("the screen hasn't started".to_owned()))?;
-            let px = (x / f64::from(screen.width) * w).clamp(0.0, w);
-            let py = (y / f64::from(screen.height) * h).clamp(0.0, h);
-            match action {
-                MouseAction::Down => {
-                    *lock(pressed) = Some(Press {
-                        x: px,
-                        y: py,
-                        at: Instant::now(),
-                    });
-                    Vec::new()
-                }
-                MouseAction::Up => {
-                    let Some(press) = lock(pressed).take() else {
-                        return Ok(Vec::new());
-                    };
-                    let held = press.at.elapsed();
-                    if (px - press.x).hypot(py - press.y) < TAP_SLOP {
-                        vec![ios::Input::Tap {
-                            x: press.x,
-                            y: press.y,
-                            hold: (held >= LONG_PRESS).then(|| held.as_secs_f64().min(5.0)),
-                        }]
-                    } else {
-                        vec![ios::Input::Swipe {
-                            from: (press.x, press.y),
-                            to: (px, py),
-                            seconds: held.as_secs_f64().clamp(0.1, 2.0),
-                        }]
-                    }
-                }
-                // A wheel notch is about 100 pixels: half that in points,
-                // the finger moving against the scroll.
-                MouseAction::Wheel => {
-                    let dy = (delta_y.unwrap_or(0.0) / 2.0).clamp(-h / 3.0, h / 3.0);
-                    if dy.abs() < 1.0 {
-                        Vec::new()
-                    } else {
-                        let from_y = py.clamp(h / 3.0, h * 2.0 / 3.0);
-                        vec![ios::Input::Swipe {
-                            from: (px, from_y),
-                            to: (px, from_y - dy),
-                            seconds: 0.3,
-                        }]
-                    }
-                }
-                MouseAction::Move => Vec::new(),
-            }
+/// A JPEG's width and height, from its frame header.
+fn jpeg_size(jpeg: &[u8]) -> Option<(u32, u32)> {
+    let mut at = 2;
+    while at + 9 < jpeg.len() {
+        if jpeg[at] != 0xff {
+            return None;
         }
-        DeviceCommand::Key {
-            action, key, text, ..
-        } => {
-            if *action != KeyAction::Down {
-                return Ok(Vec::new());
-            }
-            match (ios::hid_key(key), text.as_deref().filter(|t| !t.is_empty())) {
-                (Some(code), _) => vec![ios::Input::Key(code)],
-                (None, Some(text)) => vec![ios::Input::Text(text.to_owned())],
-                // Shortcuts: idb sends no modifiers.
-                (None, None) => Vec::new(),
-            }
+        let marker = jpeg[at + 1];
+        let length = usize::from(u16::from_be_bytes([jpeg[at + 2], jpeg[at + 3]]));
+        // SOF0 to SOF15, other than DHT (C4), JPG (C8) and DAC (CC).
+        if (0xc0..=0xcf).contains(&marker) && !matches!(marker, 0xc4 | 0xc8 | 0xcc) {
+            let height = u16::from_be_bytes([jpeg[at + 5], jpeg[at + 6]]);
+            let width = u16::from_be_bytes([jpeg[at + 7], jpeg[at + 8]]);
+            return (width > 0 && height > 0).then(|| (u32::from(width), u32::from(height)));
         }
-        // Safari's edge swipes.
-        DeviceCommand::Back => vec![ios::Input::Swipe {
-            from: (1.0, h / 2.0),
-            to: (w * 0.7, h / 2.0),
-            seconds: 0.3,
-        }],
-        DeviceCommand::Forward => vec![ios::Input::Swipe {
-            from: (w - 1.0, h / 2.0),
-            to: (w * 0.3, h / 2.0),
-            seconds: 0.3,
-        }],
-        DeviceCommand::Viewport { .. } => {
-            return Err(DeviceError::Invalid(
-                "a simulator keeps its own screen size".to_owned(),
-            ));
-        }
-        DeviceCommand::Navigate { .. } | DeviceCommand::Reload => Vec::new(),
-    })
+        at += 2 + length;
+    }
+    None
 }
 
 /// Takes one off a count when dropped.
@@ -1926,91 +1883,15 @@ mod tests {
     }
 
     #[test]
-    fn ios_input_is_taps_swipes_and_keys() {
-        let pressed = Mutex::default();
-        // Streamed at 602x1310, the screen is 402x874 points.
-        let screen = Some(Viewport {
-            width: 602,
-            height: 1310,
-            scale: 1.0,
-            mobile: true,
-        });
-        let points = (402.0, 874.0);
-        let mouse = |action, x, y| DeviceCommand::Mouse {
-            action,
-            x,
-            y,
-            button: None,
-            click_count: None,
-            modifiers: None,
-            delta_x: None,
-            delta_y: Some(200.0),
-        };
-        let sent = |command| ios_input(&command, screen, points, &pressed).unwrap();
-        assert_eq!(sent(mouse(MouseAction::Down, 301.0, 655.0)), []);
-        assert_eq!(sent(mouse(MouseAction::Move, 305.0, 655.0)), []);
-        let tap = sent(mouse(MouseAction::Up, 303.0, 656.0));
-        let [ios::Input::Tap { x, y, hold: None }] = tap.as_slice() else {
-            panic!("{tap:?}");
-        };
-        assert!(
-            (x - 201.0).abs() < 0.5 && (y - 437.0).abs() < 0.5,
-            "{x} {y}"
-        );
-        // A drag is a swipe from where it began to where it ended.
-        sent(mouse(MouseAction::Down, 301.0, 1000.0));
-        let swipe = sent(mouse(MouseAction::Up, 301.0, 300.0));
-        let [ios::Input::Swipe { from, to, .. }] = swipe.as_slice() else {
-            panic!("{swipe:?}");
-        };
-        assert!(from.1 > to.1 + 400.0, "{from:?} {to:?}");
-        assert_eq!(sent(mouse(MouseAction::Up, 1.0, 1.0)), [], "no press");
-        // Scrolling down moves the finger up.
-        let wheel = sent(mouse(MouseAction::Wheel, 301.0, 655.0));
-        let [ios::Input::Swipe { from, to, .. }] = wheel.as_slice() else {
-            panic!("{wheel:?}");
-        };
-        assert!((from.1 - to.1 - 100.0).abs() < 0.5, "{from:?} {to:?}");
-
-        let key = |action, key: &str, text: Option<&str>| DeviceCommand::Key {
-            action,
-            key: key.into(),
-            code: String::new(),
-            text: text.map(str::to_owned),
-            key_code: None,
-            modifiers: None,
-        };
-        assert_eq!(
-            sent(key(KeyAction::Down, "a", Some("a"))),
-            [ios::Input::Text("a".into())]
-        );
-        assert_eq!(sent(key(KeyAction::Up, "a", None)), []);
-        assert_eq!(
-            sent(key(KeyAction::Down, "Enter", Some("\r"))),
-            [ios::Input::Key(40)]
-        );
-        assert_eq!(sent(key(KeyAction::Down, "a", None)), [], "a shortcut");
-        assert!(matches!(
-            sent(DeviceCommand::Back).as_slice(),
-            [ios::Input::Swipe { from, .. }] if from.0 < 2.0
-        ));
-        assert!(
-            ios_input(
-                &DeviceCommand::Viewport {
-                    viewport: Viewport {
-                        width: 602,
-                        height: 1310,
-                        scale: 1.0,
-                        mobile: true,
-                    }
-                },
-                screen,
-                points,
-                &pressed
-            )
-            .is_err()
-        );
-        assert!(ios_input(&mouse(MouseAction::Down, 1.0, 1.0), None, points, &pressed).is_err());
+    fn reads_a_jpegs_size() {
+        // SOI, an APP0 segment, then SOF0 with height 1310 and width 602.
+        let jpeg = [
+            0xff, 0xd8, 0xff, 0xe0, 0x00, 0x04, 0x4a, 0x46, 0xff, 0xc0, 0x00, 0x11, 0x08, 0x05,
+            0x1e, 0x02, 0x5a, 0x03, 0x01, 0x22, 0x00,
+        ];
+        assert_eq!(jpeg_size(&jpeg), Some((602, 1310)));
+        assert_eq!(jpeg_size(&jpeg[..12]), None, "cut short");
+        assert_eq!(jpeg_size(b"not a jpeg"), None);
     }
 
     #[test]
@@ -2238,7 +2119,7 @@ mod tests {
         let device = Device::new(DeviceOptions::default());
         lock(&device.state).source = Some(DeviceSource::Android);
         let (events, received) = mpsc::channel(16);
-        tokio::spawn(Arc::clone(&device).video_pump(received, 1, DeviceSource::Android));
+        tokio::spawn(Arc::clone(&device).android_pump(received, 1));
         // `feed` waits for the pump to send on what it records, so each
         // step is in before the next.
         let mut watch = device.frames();

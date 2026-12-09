@@ -125,14 +125,6 @@ pub struct DeviceConfig {
     /// absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scrcpy_server: Option<PathBuf>,
-    /// The `idb` client, for iOS Simulators; the one on `PATH` or in
-    /// `~/.local/bin` when absent.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub idb: Option<PathBuf>,
-    /// `idb_companion`, for iOS Simulators; the one on `PATH` or Homebrew's
-    /// when absent.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub idb_companion: Option<PathBuf>,
     /// Start with screenshots on: the screen is kept whenever a module fires.
     #[serde(default)]
     pub screenshots: bool,
@@ -274,8 +266,6 @@ listen = "127.0.0.1:9002"
 chromium = "/opt/chromium/chrome"
 adb = "/opt/android/platform-tools/adb"
 scrcpy_server = "/opt/scrcpy/scrcpy-server"
-idb = "/opt/idb/bin/idb"
-idb_companion = "/opt/idb/bin/idb_companion"
 screenshots = true
 
 [[upstream]]
@@ -327,10 +317,6 @@ header = { name = "x-beta", value = "1" }
         assert_eq!(
             config.device.scrcpy_server.as_deref(),
             Some(Path::new("/opt/scrcpy/scrcpy-server"))
-        );
-        assert_eq!(
-            config.device.idb_companion.as_deref(),
-            Some(Path::new("/opt/idb/bin/idb_companion"))
         );
         assert_eq!(config.upstreams.len(), 2);
         assert_eq!(config.upstreams[0].prefix, "/");

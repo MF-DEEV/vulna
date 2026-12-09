@@ -64,7 +64,7 @@ pub enum DeviceSource {
     Chromium,
     /// An Android phone or emulator, mirrored with scrcpy.
     Android,
-    /// An iOS Simulator, mirrored with idb.
+    /// An iOS Simulator, shown with `simctl`: view-only.
     Ios,
 }
 
@@ -72,7 +72,7 @@ impl DeviceSource {
     /// Whether its screen comes as H.264, which the panel decodes.
     #[must_use]
     pub fn is_video(self) -> bool {
-        matches!(self, Self::Android | Self::Ios)
+        self == Self::Android
     }
 }
 
@@ -88,13 +88,12 @@ pub struct AndroidTools {
     pub name: Option<String>,
 }
 
-/// What iOS Simulator mirroring needs, as found on this machine.
+/// iOS Simulators: whether this machine can show them (a Mac with Xcode).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export)]
 pub struct IosTools {
-    pub idb: Option<String>,
-    pub idb_companion: Option<String>,
-    /// The simulator being mirrored, by UDID, and its name.
+    pub available: bool,
+    /// The simulator being shown, by UDID, and its name.
     pub udid: Option<String>,
     pub name: Option<String>,
 }
@@ -159,7 +158,7 @@ pub struct StartAndroidRequest {
     pub url: Option<String>,
 }
 
-/// Mirrors an iOS Simulator.
+/// Shows an iOS Simulator.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(deny_unknown_fields)]
 #[ts(export)]

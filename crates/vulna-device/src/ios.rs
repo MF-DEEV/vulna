@@ -1,45 +1,43 @@
-//! iOS Simulators, mirrored with idb.
+//! iOS Simulators, shown with `simctl`.
 //!
-//! Vulna starts an `idb_companion` of its own for the simulator, on a port
-//! the system picks, and drives it with the `idb` client: `video-stream`
-//! brings the screen as H.264 (Annex B, a frame whenever the screen
-//! changes), and `ui` taps, swipes and types. The simulator shares the
-//! Mac's network, so the app on it reaches Vulna's ports as `localhost`.
-//! `xcrun simctl` lists, boots and shuts down simulators and opens addresses
-//! in Safari.
+//! Vulna takes screenshots of the simulator one after another with `simctl
+//! io screenshot`, about three a second, shrinks them with `sips` and
+//! records them as JPEG frames, as it does Chromium's. A screenshot shows the
+//! screen as it was about halfway through the call (measured against
+//! requests that changed the screen during one: always between 50% and 64%
+//! of the way), so each frame is timed at the call's midpoint. The simulator
+//! shares the Mac's network, so the app on it reaches Vulna's ports as
+//! `localhost`, and `simctl openurl` opens addresses in its Safari. There is
+//! no input: Apple's tools offer none.
 
 use std::{
-    collections::VecDeque,
     path::{Path, PathBuf},
     process::Stdio,
-    sync::Arc,
-    time::Duration,
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-use bytes::{Bytes, BytesMut};
+use bytes::Bytes;
 use serde::{Deserialize, Serialize};
 use tokio::{
-    io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, BufReader},
-    process::{Child, Command},
+    process::Command,
     sync::{Mutex, mpsc, oneshot},
+    task::JoinHandle,
 };
-use tracing::debug;
 use ts_rs::TS;
 
-use crate::{android::VideoEvent, cleanup::Busy, video};
+use crate::cleanup::Busy;
 
 /// How long a simulator gets to boot.
 const BOOT_TIMEOUT: Duration = Duration::from_secs(180);
-/// How long the companion gets to say which port it listens on.
-const COMPANION_TIMEOUT: Duration = Duration::from_secs(30);
-/// How long an `idb` or `simctl` call gets.
+/// How long a `simctl` or `sips` call gets.
 const CALL_TIMEOUT: Duration = Duration::from_secs(20);
-/// idb writes each frame in one go; data that stops this long is a whole
-/// frame, even with no start code after it yet.
-const FRAME_GAP: Duration = Duration::from_millis(30);
-/// The share of the simulator's pixels the stream keeps: an iPhone's
-/// 1206x2622 becomes about 600x1310.
-const SCALE: &str = "0.5";
+/// The longest side of a recorded frame, in pixels: an iPhone's 1206x2622
+/// screen becomes 602x1310, about half a phone's pixels at 2x.
+const MAX_SIDE: &str = "1310";
+const JPEG_QUALITY: &str = "75";
+/// Screenshots taken in a row that may fail before the screen counts as
+/// gone.
+const MAX_FAILURES: u32 = 5;
 
 /// An iOS Simulator `simctl` knows.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -53,52 +51,23 @@ pub struct IosDevice {
     pub state: String,
 }
 
-/// `xcrun`, idb and its companion, as found on this machine.
+/// What showing a simulator needs: `xcrun`, `simctl` and `sips`, which come
+/// with macOS and Xcode.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Tools {
     pub xcrun: PathBuf,
-    pub idb: PathBuf,
-    pub companion: PathBuf,
+    pub sips: PathBuf,
 }
 
-/// `xcrun`, on a Mac.
+/// `xcrun` and `sips`, on a Mac.
 #[must_use]
-pub fn find_xcrun() -> Option<PathBuf> {
+pub fn find() -> Option<Tools> {
     if !cfg!(target_os = "macos") {
         return None;
     }
-    Some(PathBuf::from("/usr/bin/xcrun")).filter(|p| p.is_file())
-}
-
-/// The `idb` client: the configured path, else the one on `PATH`, else where
-/// `pipx` puts it.
-#[must_use]
-pub fn find_idb(configured: Option<&Path>) -> Option<PathBuf> {
-    if let Some(path) = configured {
-        return path.is_file().then(|| path.to_path_buf());
-    }
-    let home = std::env::var_os("HOME").map(PathBuf::from);
-    crate::android::on_path("idb")
-        .chain(home.map(|h| h.join(".local/bin/idb")))
-        .find(|p| p.is_file())
-}
-
-/// `idb_companion`: the configured path, else the one on `PATH`, else where
-/// Homebrew puts it.
-#[must_use]
-pub fn find_companion(configured: Option<&Path>) -> Option<PathBuf> {
-    if let Some(path) = configured {
-        return path.is_file().then(|| path.to_path_buf());
-    }
-    crate::android::on_path("idb_companion")
-        .chain(
-            [
-                "/opt/homebrew/bin/idb_companion",
-                "/usr/local/bin/idb_companion",
-            ]
-            .map(PathBuf::from),
-        )
-        .find(|p| p.is_file())
+    let xcrun = PathBuf::from("/usr/bin/xcrun");
+    let sips = PathBuf::from("/usr/bin/sips");
+    (xcrun.is_file() && sips.is_file()).then_some(Tools { xcrun, sips })
 }
 
 /// The iOS Simulators `simctl` can run, booted ones first.
@@ -168,100 +137,58 @@ pub fn only_device(devices: &[IosDevice]) -> Result<&IosDevice, String> {
     }
 }
 
-/// A mirrored simulator. Dropping it stops the companion and the stream, and
-/// shuts the simulator down when Vulna booted it.
+/// A frame of the simulator's screen.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Shot {
+    /// Unix milliseconds the screen looked like this: the middle of the
+    /// screenshot call.
+    pub at_ms: u64,
+    pub jpeg: Bytes,
+}
+
+/// A simulator being shown. Dropping it stops the screenshots, and shuts the
+/// simulator down when Vulna booted it.
 #[derive(Debug)]
 pub struct Simulator {
     pub udid: String,
     pub name: String,
     tools: Tools,
-    /// The companion's address, for the `idb` client.
-    companion_at: String,
-    /// The screen in points, which `idb ui` takes.
-    points: (f64, f64),
-    companion: Mutex<Option<Child>>,
-    stream: Mutex<Option<Child>>,
-    /// One `idb ui` call at a time, so input lands in order.
-    input: Mutex<()>,
+    shooting: Mutex<Option<JoinHandle<()>>>,
     booted: Mutex<Option<Booted>>,
 }
 
 impl Simulator {
-    /// Boots `udid` if it isn't, starts a companion for it and its screen
-    /// stream. Video events arrive on the receiver until the stream ends.
+    /// Boots `device` if it isn't running and starts taking screenshots of
+    /// it. They arrive on the receiver until the screen can't be read.
     pub async fn start(
         tools: &Tools,
         device: &IosDevice,
-    ) -> Result<(Self, mpsc::Receiver<Result<VideoEvent, String>>), String> {
+    ) -> Result<(Self, mpsc::Receiver<Result<Shot, String>>), String> {
         let booted = boot_whole(tools, device).await?;
-        let mut companion = Command::new(&tools.companion)
-            .args(["--udid", &device.udid, "--grpc-port", "0"])
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true)
-            .spawn()
-            .map_err(|e| format!("could not start idb_companion: {e}"))?;
-        let said = keep_last(companion.stderr.take(), "companion");
-        let out = companion.stdout.take();
-        let port = tokio::select! {
-            port = tokio::time::timeout(COMPANION_TIMEOUT, companion_port(out)) => port.ok().flatten(),
-            _ = companion.wait() => None,
-        };
-        let Some(port) = port else {
-            let _ = companion.start_kill();
-            return Err(failure("idb_companion did not start", &said).await);
-        };
-        let companion_at = format!("localhost:{port}");
-        let points = screen_points(tools, &companion_at).await?;
-        let mut stream = Command::new(&tools.idb)
-            .args(["--companion", &companion_at, "video-stream"])
-            .args(["--format", "h264", "--fps", "30", "--scale-factor", SCALE])
-            // idb writes the stream without flushing: unbuffered, each frame
-            // leaves as it comes.
-            .env("PYTHONUNBUFFERED", "1")
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true)
-            .spawn()
-            .map_err(|e| format!("could not run idb: {e}"))?;
-        let stream_said = keep_last(stream.stderr.take(), "idb video-stream");
-        let out = stream.stdout.take().ok_or("idb gave no output")?;
-        let (events, received) = mpsc::channel(256);
-        tokio::spawn(read_stream(out, events, stream_said));
+        let dir = tempfile::Builder::new()
+            .prefix("vulna-simulator-")
+            .tempdir()
+            .map_err(|e| format!("no temporary folder for screenshots: {e}"))?;
+        // The first screenshot says whether the screen can be read at all.
+        let first = shoot(tools, &device.udid, dir.path(), 0).await?;
+        let (shots, received) = mpsc::channel(8);
+        let _ = shots.try_send(Ok(first));
+        let shooting = tokio::spawn(keep_shooting(
+            tools.clone(),
+            device.udid.clone(),
+            dir,
+            shots,
+        ));
         Ok((
             Self {
                 udid: device.udid.clone(),
                 name: device.name.clone(),
                 tools: tools.clone(),
-                companion_at,
-                points,
-                companion: Mutex::new(Some(companion)),
-                stream: Mutex::new(Some(stream)),
-                input: Mutex::new(()),
+                shooting: Mutex::new(Some(shooting)),
                 booted: Mutex::new(booted),
             },
             received,
         ))
-    }
-
-    /// The screen's size in points.
-    #[must_use]
-    pub fn points(&self) -> (f64, f64) {
-        self.points
-    }
-
-    /// Plays gestures and keys, in order.
-    pub async fn send(&self, input: &[Input]) -> Result<(), String> {
-        let _turn = self.input.lock().await;
-        for one in input {
-            let args = one.args();
-            let mut all = vec!["--companion", self.companion_at.as_str(), "ui"];
-            all.extend(args.iter().map(String::as_str));
-            run(&self.tools.idb, &all, "idb ui").await?;
-        }
-        Ok(())
     }
 
     /// Opens `url` in the simulator's Safari.
@@ -275,14 +202,12 @@ impl Simulator {
         .map(drop)
     }
 
-    /// Stops the stream and the companion, and shuts the simulator down when
-    /// Vulna booted it.
+    /// Stops the screenshots, and shuts the simulator down when Vulna booted
+    /// it.
     pub async fn stop(&self) {
-        for child in [&self.stream, &self.companion] {
-            if let Some(mut child) = child.lock().await.take() {
-                let _ = child.start_kill();
-                let _ = tokio::time::timeout(CALL_TIMEOUT, child.wait()).await;
-            }
+        if let Some(shooting) = self.shooting.lock().await.take() {
+            shooting.abort();
+            let _ = shooting.await;
         }
         if let Some(mut booted) = self.booted.lock().await.take() {
             booted.shut_down().await;
@@ -290,228 +215,135 @@ impl Simulator {
     }
 }
 
-/// Reads `{"grpc_port": N}` off the companion's output, then keeps reading
-/// so the companion never blocks on a full pipe.
-async fn companion_port(out: Option<tokio::process::ChildStdout>) -> Option<u16> {
-    let mut lines = BufReader::new(out?).lines();
-    while let Ok(Some(line)) = lines.next_line().await {
-        let port = serde_json::from_str::<serde_json::Value>(&line)
-            .ok()
-            .and_then(|v| v.get("grpc_port")?.as_u64())
-            .and_then(|p| u16::try_from(p).ok())
-            .filter(|&p| p > 0);
-        if port.is_some() {
-            tokio::spawn(async move { while let Ok(Some(_)) = lines.next_line().await {} });
-            return port;
+impl Drop for Simulator {
+    fn drop(&mut self) {
+        if let Some(shooting) = self.shooting.get_mut().take() {
+            shooting.abort();
         }
     }
-    None
 }
 
-/// The screen's size in points, from `idb describe`.
-async fn screen_points(tools: &Tools, companion_at: &str) -> Result<(f64, f64), String> {
-    let out = run(
-        &tools.idb,
-        &["--companion", companion_at, "describe", "--json"],
-        "idb describe",
-    )
-    .await?;
-    let json: serde_json::Value =
-        serde_json::from_str(&out).map_err(|e| format!("idb describe: {e}"))?;
-    let dims = &json["screen_dimensions"];
-    match (
-        dims["width_points"].as_f64(),
-        dims["height_points"].as_f64(),
-    ) {
-        (Some(w), Some(h)) if w > 0.0 && h > 0.0 => Ok((w, h)),
-        _ => Err("idb did not say how big the screen is".to_owned()),
-    }
-}
-
-/// Splits the stream into video events until it ends, then says why.
-async fn read_stream(
-    mut out: impl AsyncRead + Unpin,
-    events: mpsc::Sender<Result<VideoEvent, String>>,
-    said: Arc<std::sync::Mutex<VecDeque<String>>>,
+/// Takes screenshots one after another until nobody listens or several
+/// fail in a row. Each is shrunk while the next one is taken.
+async fn keep_shooting(
+    tools: Tools,
+    udid: String,
+    dir: tempfile::TempDir,
+    shots: mpsc::Sender<Result<Shot, String>>,
 ) {
-    let mut split = AnnexB::default();
-    let mut chunk = vec![0u8; 64 * 1024];
+    let mut failures = 0;
+    let mut turn = 1u64;
+    let mut shrinking: Option<JoinHandle<Result<Shot, String>>> = None;
     loop {
-        let read = match tokio::time::timeout(FRAME_GAP, out.read(&mut chunk)).await {
-            Ok(Ok(0) | Err(_)) => break,
-            Ok(Ok(n)) => split.push(&chunk[..n]),
-            Err(_) => split.flush(),
-        };
-        for event in read {
-            if events.send(Ok(event)).await.is_err() {
+        let taken = take(&tools, &udid, dir.path(), turn).await;
+        turn += 1;
+        if let Some(done) = shrinking.take() {
+            let shot = done.await.unwrap_or_else(|e| Err(e.to_string()));
+            if !send(&shots, shot, &mut failures).await {
                 return;
             }
         }
-    }
-    let why = last_lines(&said).unwrap_or_else(|| "the stream ended".to_owned());
-    let _ = events
-        .send(Err(format!("idb's video stream stopped: {why}")))
-        .await;
-}
-
-/// Splits an H.264 Annex B byte stream into configurations and frames.
-#[derive(Debug, Default)]
-pub struct AnnexB {
-    pending: BytesMut,
-    sps: Option<Bytes>,
-    pps: Option<Bytes>,
-    sent: Option<Bytes>,
-    size: Option<(u32, u32)>,
-}
-
-impl AnnexB {
-    /// The units `data` completes: each one ends where the next starts.
-    pub fn push(&mut self, data: &[u8]) -> Vec<VideoEvent> {
-        self.pending.extend_from_slice(data);
-        let mut out = Vec::new();
-        while let Some(first) = start_code(&self.pending, 0) {
-            let Some(next) = start_code(&self.pending, first.1) else {
-                break;
-            };
-            let unit = self.pending.split_to(next.0).freeze();
-            self.unit(&unit[first.1..], &mut out);
-        }
-        out
-    }
-
-    /// The unit still pending, taken as whole: no more data came for now.
-    pub fn flush(&mut self) -> Vec<VideoEvent> {
-        let mut out = Vec::new();
-        if let Some((_, body)) = start_code(&self.pending, 0) {
-            let unit = self.pending.split().freeze();
-            if body < unit.len() {
-                self.unit(&unit[body..], &mut out);
+        match taken {
+            Ok((at_ms, path)) => {
+                let tools = tools.clone();
+                shrinking = Some(tokio::spawn(
+                    async move { shrink(&tools, &path, at_ms).await },
+                ));
             }
-        }
-        out
-    }
-
-    fn unit(&mut self, nal: &[u8], out: &mut Vec<VideoEvent>) {
-        let Some(&header) = nal.first() else {
-            return;
-        };
-        let with_code = || Bytes::from([&[0, 0, 0, 1][..], nal].concat());
-        match header & 0x1f {
-            7 => self.sps = Some(with_code()),
-            8 => self.pps = Some(with_code()),
-            kind @ (1 | 5) => {
-                self.config(out);
-                out.push(VideoEvent::Packet {
-                    key: kind == 5,
-                    data: with_code(),
-                });
-            }
-            // Delimiters, SEI and the rest: the browser's decoder needs none.
-            _ => {}
-        }
-    }
-
-    /// Sends the configuration before the frame that follows it, when it is
-    /// new, with the size first when that changed.
-    fn config(&mut self, out: &mut Vec<VideoEvent>) {
-        let (Some(sps), Some(pps)) = (&self.sps, &self.pps) else {
-            return;
-        };
-        let config = Bytes::from([&sps[..], &pps[..]].concat());
-        if self.sent.as_ref() == Some(&config) {
-            return;
-        }
-        if let Some(size) = video::h264_size(&config)
-            && self.size != Some(size)
-        {
-            self.size = Some(size);
-            out.push(VideoEvent::Session {
-                width: size.0,
-                height: size.1,
-            });
-        }
-        out.push(VideoEvent::Config(config.clone()));
-        self.sent = Some(config);
-    }
-}
-
-/// The next start code at or after `from`: where it begins, and where the
-/// unit after it does.
-fn start_code(data: &[u8], from: usize) -> Option<(usize, usize)> {
-    let at = from + data.get(from..)?.windows(3).position(|w| w == [0, 0, 1])?;
-    let begins = if at > from && data[at - 1] == 0 {
-        at - 1
-    } else {
-        at
-    };
-    Some((begins, at + 3))
-}
-
-/// What `idb ui` plays, in points.
-#[derive(Clone, Debug, PartialEq)]
-pub enum Input {
-    Tap {
-        x: f64,
-        y: f64,
-        /// Held this long, in seconds: a long press.
-        hold: Option<f64>,
-    },
-    Swipe {
-        from: (f64, f64),
-        to: (f64, f64),
-        seconds: f64,
-    },
-    Text(String),
-    /// A USB HID usage on the keyboard page, such as 40 for Return.
-    Key(u32),
-}
-
-impl Input {
-    fn args(&self) -> Vec<String> {
-        let n = |v: f64| format!("{}", v.round());
-        match self {
-            Self::Tap { x, y, hold } => {
-                let mut args = vec!["tap".to_owned(), n(*x), n(*y)];
-                if let Some(hold) = hold {
-                    args.extend(["--duration".to_owned(), format!("{hold:.2}")]);
+            Err(err) => {
+                if !send(&shots, Err(err), &mut failures).await {
+                    return;
                 }
-                args
             }
-            Self::Swipe { from, to, seconds } => vec![
-                "swipe".to_owned(),
-                n(from.0),
-                n(from.1),
-                n(to.0),
-                n(to.1),
-                "--duration".to_owned(),
-                format!("{seconds:.2}"),
-            ],
-            Self::Text(text) => vec!["text".to_owned(), text.clone()],
-            Self::Key(code) => vec!["key".to_owned(), code.to_string()],
         }
     }
 }
 
-/// The HID usage for a DOM key the simulator's keyboard takes as a key
-/// rather than text.
-#[must_use]
-pub fn hid_key(key: &str) -> Option<u32> {
-    Some(match key {
-        "Enter" => 40,
-        "Escape" => 41,
-        "Backspace" => 42,
-        "Tab" => 43,
-        "Home" => 74,
-        "PageUp" => 75,
-        "Delete" => 76,
-        "End" => 77,
-        "PageDown" => 78,
-        "ArrowRight" => 79,
-        "ArrowLeft" => 80,
-        "ArrowDown" => 81,
-        "ArrowUp" => 82,
-        _ => return None,
+/// Passes a screenshot on, or counts a failure; false once it's over.
+async fn send(
+    shots: &mpsc::Sender<Result<Shot, String>>,
+    shot: Result<Shot, String>,
+    failures: &mut u32,
+) -> bool {
+    match shot {
+        Ok(shot) => {
+            *failures = 0;
+            shots.send(Ok(shot)).await.is_ok()
+        }
+        Err(err) => {
+            *failures += 1;
+            if *failures < MAX_FAILURES {
+                // A simulator still starting up can refuse a few.
+                tokio::time::sleep(Duration::from_millis(200)).await;
+                return !shots.is_closed();
+            }
+            let _ = shots
+                .send(Err(format!("the simulator's screen can't be read: {err}")))
+                .await;
+            false
+        }
+    }
+}
+
+/// One screenshot, shrunk.
+async fn shoot(tools: &Tools, udid: &str, dir: &Path, turn: u64) -> Result<Shot, String> {
+    let (at_ms, path) = take(tools, udid, dir, turn).await?;
+    shrink(tools, &path, at_ms).await
+}
+
+/// Takes a screenshot into `dir`, timed at the middle of the call. Files
+/// take turns among three names, so the one being shrunk is never
+/// overwritten.
+async fn take(tools: &Tools, udid: &str, dir: &Path, turn: u64) -> Result<(u64, PathBuf), String> {
+    let path = dir.join(format!("screen-{}.jpg", turn % 3));
+    let file = path.to_string_lossy();
+    let before = now_ms();
+    run(
+        &tools.xcrun,
+        &["simctl", "io", udid, "screenshot", "--type=jpeg", &file],
+        "simctl io screenshot",
+    )
+    .await?;
+    let after = now_ms();
+    Ok((before + (after.saturating_sub(before)) / 2, path))
+}
+
+/// Shrinks a screenshot to [`MAX_SIDE`] and reads it.
+async fn shrink(tools: &Tools, path: &Path, at_ms: u64) -> Result<Shot, String> {
+    let out = path.with_extension("small.jpg");
+    let (from, to) = (path.to_string_lossy(), out.to_string_lossy());
+    run(
+        &tools.sips,
+        &[
+            "-Z",
+            MAX_SIDE,
+            "-s",
+            "format",
+            "jpeg",
+            "-s",
+            "formatOptions",
+            JPEG_QUALITY,
+            &from,
+            "--out",
+            &to,
+        ],
+        "sips",
+    )
+    .await?;
+    let jpeg = tokio::task::spawn_blocking(move || std::fs::read(out))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| format!("could not read the screenshot: {e}"))?;
+    Ok(Shot {
+        at_ms,
+        jpeg: jpeg.into(),
     })
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
 }
 
 /// A simulator Vulna booted, shut down again when dropped (a cancelled
@@ -630,139 +462,18 @@ async fn run(program: &Path, args: &[&str], name: &str) -> Result<String, String
 }
 
 /// The line worth showing from a tool's complaint: the last one that isn't
-/// a Python traceback frame or an Objective-C runtime warning.
+/// an Objective-C runtime warning.
 fn last_error(text: &str) -> String {
     text.lines()
         .map(str::trim)
-        .rfind(|l| {
-            !l.is_empty()
-                && !l.starts_with("File \"")
-                && !l.starts_with("objc[")
-                && !l.starts_with("Traceback")
-                && !l.starts_with('^')
-        })
+        .rfind(|l| !l.is_empty() && !l.starts_with("objc["))
         .unwrap_or_default()
         .to_owned()
-}
-
-/// Keeps the last lines a child writes to `pipe`.
-fn keep_last(
-    pipe: Option<impl AsyncRead + Unpin + Send + 'static>,
-    name: &'static str,
-) -> Arc<std::sync::Mutex<VecDeque<String>>> {
-    let kept = Arc::new(std::sync::Mutex::new(VecDeque::new()));
-    if let Some(pipe) = pipe {
-        let kept = Arc::clone(&kept);
-        tokio::spawn(async move {
-            let mut lines = BufReader::new(pipe).lines();
-            while let Ok(Some(line)) = lines.next_line().await {
-                debug!("[{name}] {line}");
-                let mut kept = kept
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                if kept.len() == 20 {
-                    kept.pop_front();
-                }
-                kept.push_back(line);
-            }
-        });
-    }
-    kept
-}
-
-fn last_lines(kept: &std::sync::Mutex<VecDeque<String>>) -> Option<String> {
-    let kept = kept
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let text = kept.iter().cloned().collect::<Vec<_>>().join("\n");
-    Some(last_error(&text)).filter(|l| !l.is_empty())
-}
-
-async fn failure(what: &str, said: &std::sync::Mutex<VecDeque<String>>) -> String {
-    // Its last words may still be on their way.
-    tokio::time::sleep(Duration::from_millis(100)).await;
-    match last_lines(said) {
-        Some(why) => format!("{what}: {why}"),
-        None => what.to_owned(),
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn nal(kind: u8, body: &[u8]) -> Vec<u8> {
-        [&[0, 0, 0, 1, kind][..], body].concat()
-    }
-
-    #[test]
-    fn splits_the_stream_into_configs_and_frames() {
-        let sps = [
-            &[0x27][..],
-            &[
-                0x64, 0x00, 0x20, 0xac, 0x13, 0x14, 0x70, 0x26, 0x02, 0x97, 0x92, 0xa6, 0xa0, 0x40,
-                0x40, 0x54, 0x83, 0xc2, 0x01, 0x09, 0xe0,
-            ],
-        ]
-        .concat();
-        let stream = [
-            [&[0, 0, 0, 1][..], &sps].concat(),
-            nal(0x28, &[0xee, 0x3c, 0xb0]),
-            nal(0x25, &[1, 2, 3]),
-            nal(0x21, &[4, 5]),
-        ]
-        .concat();
-        let mut split = AnnexB::default();
-        // In two pieces, the second frame's start code cut in half: the key
-        // frame can't end before it.
-        let cut = stream.len() - 4;
-        assert_eq!(split.push(&stream[..cut]), []);
-        let events = split.push(&stream[cut..]);
-        assert_eq!(events.len(), 3, "{events:?}");
-        assert_eq!(
-            events[0],
-            VideoEvent::Session {
-                width: 602,
-                height: 1310
-            }
-        );
-        let VideoEvent::Config(config) = &events[1] else {
-            panic!("{events:?}");
-        };
-        assert_eq!(video::h264_codec(config).as_deref(), Some("avc1.640020"));
-        assert_eq!(
-            events[2],
-            VideoEvent::Packet {
-                key: true,
-                data: Bytes::from(nal(0x25, &[1, 2, 3]))
-            }
-        );
-        // The last frame has no start code after it: it waits for a gap.
-        assert_eq!(
-            split.flush(),
-            [VideoEvent::Packet {
-                key: false,
-                data: Bytes::from(nal(0x21, &[4, 5]))
-            }]
-        );
-        assert_eq!(split.flush(), [], "nothing left");
-        // The same configuration again isn't sent again; three-byte start
-        // codes count too.
-        let again = [
-            [&[0, 0, 0, 1][..], &sps].concat(),
-            nal(0x28, &[0xee, 0x3c, 0xb0]),
-            vec![0, 0, 1, 0x25, 9],
-        ]
-        .concat();
-        split.push(&again);
-        assert_eq!(
-            split.flush(),
-            [VideoEvent::Packet {
-                key: true,
-                data: Bytes::from(nal(0x25, &[9]))
-            }]
-        );
-    }
 
     #[test]
     fn lists_ios_simulators() {
@@ -806,45 +517,11 @@ mod tests {
     }
 
     #[test]
-    fn writes_idb_ui_arguments() {
-        assert_eq!(
-            Input::Tap {
-                x: 10.4,
-                y: 20.6,
-                hold: None
-            }
-            .args(),
-            ["tap", "10", "21"]
-        );
-        assert_eq!(
-            Input::Tap {
-                x: 1.0,
-                y: 2.0,
-                hold: Some(0.8)
-            }
-            .args(),
-            ["tap", "1", "2", "--duration", "0.80"]
-        );
-        assert_eq!(
-            Input::Swipe {
-                from: (1.0, 2.0),
-                to: (3.0, 4.0),
-                seconds: 0.3
-            }
-            .args(),
-            ["swipe", "1", "2", "3", "4", "--duration", "0.30"]
-        );
-        assert_eq!(Input::Key(40).args(), ["key", "40"]);
-        assert_eq!(hid_key("Enter"), Some(40));
-        assert_eq!(hid_key("a"), None);
-    }
-
-    #[test]
     fn shows_the_line_that_says_what_went_wrong() {
-        let said = "objc[1]: Class FBProcess is implemented in both\nTraceback (most recent call last):\n  File \"x.py\", line 1\nidb.common.types.IdbException: Target not found\n";
+        let said = "objc[1]: Class X is implemented in both\nAn error was encountered processing the command (domain=com.apple.CoreSimulator.SimError, code=405):\nUnable to boot device in current state: Booted\n\n";
         assert_eq!(
             last_error(said),
-            "idb.common.types.IdbException: Target not found"
+            "Unable to boot device in current state: Booted"
         );
         assert_eq!(
             runtime_name("com.apple.CoreSimulator.SimRuntime.iOS-27-0").as_deref(),

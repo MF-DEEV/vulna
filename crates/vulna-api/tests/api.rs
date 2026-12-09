@@ -1578,10 +1578,10 @@ async fn device_answers_without_a_browser() {
 #[tokio::test]
 async fn ios_routes_say_what_is_missing() {
     let api = Api::new("device-ios");
-    // No idb here.
+    // No Xcode here (no tools were given).
     let (status, body) = api.call("POST", "/api/device/ios", Some(json!({}))).await;
     assert_eq!(status, StatusCode::CONFLICT);
-    assert!(body["error"].as_str().unwrap().contains("idb"), "{body}");
+    assert!(body["error"].as_str().unwrap().contains("Xcode"), "{body}");
     let (status, _) = api
         .call("POST", "/api/device/ios", Some(json!({ "udid": 1 })))
         .await;

@@ -107,14 +107,16 @@ export function DeviceScreen(props: {
     !mine() && (props.device.browser === "running" || props.device.browser === "starting");
   const android = () => props.source === "android";
   const ios = () => props.source === "ios";
-  /** A phone streams H.264 and keeps its own screen size. */
+  /** A phone keeps its own screen size. Android's screen comes as H.264. */
   const phone = () => android() || ios();
+  /** Pointer and keys reach the app: not on an iOS Simulator, which is view-only. */
+  const interactive = () => running() && live() && !ios();
   /** What starting this source needs was found. */
   const ready = () =>
     android()
       ? !!props.device.android.adb && !!props.device.android.scrcpy_server
       : ios()
-        ? !!props.device.ios.idb && !!props.device.ios.idb_companion
+        ? props.device.ios.available
         : !!props.device.chromium;
   const viewport = () => viewportFor(props.preset, props.rotated, box());
   const [error, setError] = createSignal<string | null>(null);
@@ -179,8 +181,8 @@ export function DeviceScreen(props: {
     setReplayAt(null);
     setShownAt(null);
     drawing++;
-    // This screen shows Chromium and a phone in turn; each keeps its own.
-    if (phone()) {
+    // This screen shows JPEG frames and Android's video in turn; each keeps its own.
+    if (android()) {
       if (lastVideo) paint(lastVideo, lastVideo.displayWidth, lastVideo.displayHeight);
     } else if (lastLive) void draw(lastLive);
   };
@@ -246,7 +248,7 @@ export function DeviceScreen(props: {
     // Each device's screen starts without the last one's decoding trouble.
     setDecodeError(null);
     if (!running() || !props.online) return;
-    if (phone() && !canDecodeVideo()) {
+    if (android() && !canDecodeVideo()) {
       setDecodeError(NO_DECODER);
       return;
     }
@@ -378,7 +380,7 @@ export function DeviceScreen(props: {
       phone() &&
       props.online &&
       !running() &&
-      (android() ? !!props.device.android.adb : !!props.device.ios.idb),
+      (android() ? !!props.device.android.adb : props.device.ios.available),
   );
   createEffect(() => {
     // Each source lists its own devices.
@@ -437,7 +439,7 @@ export function DeviceScreen(props: {
     });
   };
   const onPointer = (ev: PointerEvent, action: "down" | "up") => {
-    if (!live() || !running()) return;
+    if (!interactive()) return;
     if (action === "down") {
       canvas.focus();
       canvas.setPointerCapture(ev.pointerId);
@@ -457,7 +459,7 @@ export function DeviceScreen(props: {
     // Tab moves on through the panel, so the keyboard never gets stuck here,
     // and ⌘K stays the panel's.
     const palette = (ev.metaKey || ev.ctrlKey) && ev.key.toLowerCase() === "k";
-    if (ev.key === "Tab" || palette || !live() || !running()) return;
+    if (ev.key === "Tab" || palette || !interactive()) return;
     ev.preventDefault();
     const text = action === "down" ? keyText(ev) : null;
     socket?.send({
@@ -510,16 +512,18 @@ export function DeviceScreen(props: {
           else setError("Type a full address, such as http://localhost:5173/.");
         }}
       >
-        <button
-          type="button"
-          class="btn ghost"
-          disabled={!running()}
-          onClick={() => {
-            command({ type: "back" });
-          }}
-        >
-          Back
-        </button>
+        <Show when={!ios()}>
+          <button
+            type="button"
+            class="btn ghost"
+            disabled={!running()}
+            onClick={() => {
+              command({ type: "back" });
+            }}
+          >
+            Back
+          </button>
+        </Show>
         <button
           type="button"
           class="btn ghost"
@@ -613,7 +617,13 @@ export function DeviceScreen(props: {
           </p>
         )}
       </Show>
-      <Show when={phone() && decodeError()}>
+      <Show when={ios() && running()}>
+        <p class="dv-note" role="status">
+          View-only: Vulna can't send taps or keys to a simulator. Use the app in Simulator, and
+          this screen follows it.
+        </p>
+      </Show>
+      <Show when={android() && decodeError()}>
         {(message) => (
           <p class="field-error dv-error" role="alert">
             {message()}
@@ -676,13 +686,15 @@ export function DeviceScreen(props: {
               <canvas
                 ref={canvas}
                 class="dv-canvas"
-                tabIndex={running() && live() ? 0 : -1}
-                role={running() && live() ? "application" : "img"}
-                aria-roledescription={running() && live() ? "app screen" : undefined}
+                tabIndex={interactive() ? 0 : -1}
+                role={interactive() ? "application" : "img"}
+                aria-roledescription={interactive() ? "app screen" : undefined}
                 aria-label={
-                  live()
-                    ? `Your app's screen on ${NAMES[props.source]}. Pointer and keys go to the app; Tab moves on.`
-                    : `Your app's screen at ${formatClock(shownAt() ?? replayAt() ?? 0)}`
+                  !live()
+                    ? `Your app's screen at ${formatClock(shownAt() ?? replayAt() ?? 0)}`
+                    : interactive()
+                      ? `Your app's screen on ${NAMES[props.source]}. Pointer and keys go to the app; Tab moves on.`
+                      : `Your app's screen on ${NAMES[props.source]}`
                 }
                 style={{
                   width: `${String(fitted().width)}px`,
@@ -698,13 +710,13 @@ export function DeviceScreen(props: {
                   onPointer(ev, "up");
                 }}
                 onPointerMove={(ev) => {
-                  if (!live() || !running()) return;
+                  if (!interactive()) return;
                   const first = pendingMove === null;
                   pendingMove = ev;
                   if (first) requestAnimationFrame(flushMove);
                 }}
                 onWheel={(ev) => {
-                  if (!live() || !running()) return;
+                  if (!interactive()) return;
                   ev.preventDefault();
                   socket?.send({
                     type: "mouse",
@@ -919,23 +931,19 @@ function IosIntro(props: { ready: boolean }) {
       when={props.ready}
       fallback={
         <>
-          <p>iOS Simulator mirroring needs a Mac with Xcode, and idb.</p>
+          <p>iOS Simulators need a Mac with Xcode.</p>
           <p>
-            Install idb with <code>pipx install fb-idb</code> and{" "}
-            <code>brew install facebook/fb/idb-companion</code>, or start Vulna with{" "}
-            <code>--idb</code> and <code>--idb-companion</code>.
+            Install Xcode, or point <code>xcode-select</code> at it, and start Vulna again.
           </p>
         </>
       }
     >
-      <p>Vulna can mirror an iOS Simulator, and boots it if it isn't running.</p>
+      <p>Vulna can show an iOS Simulator, and boots it if it isn't running.</p>
       <p>
-        It records the screen as you use the app and opens your frontend in the simulator's Safari.
-        The simulator shares this Mac's network, so it reaches Vulna as localhost.
+        It records the screen, about three frames a second, and opens your frontend in the
+        simulator's Safari. The simulator shares this Mac's network, so it reaches Vulna as
+        localhost. The screen here is view-only: use the app in Simulator.
       </p>
-      <Show when={!canDecodeVideo()}>
-        <p>{NO_DECODER}</p>
-      </Show>
     </Show>
   );
 }
