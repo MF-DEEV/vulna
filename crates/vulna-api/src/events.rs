@@ -1,6 +1,6 @@
 use std::{
     collections::VecDeque,
-    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    sync::{Arc, Mutex, MutexGuard, PoisonError, Weak},
 };
 
 use tokio::sync::broadcast;
@@ -130,7 +130,7 @@ impl EventLog {
                 connections += usize::from(connection);
                 !connection && (!faulty_only || is_faulty(&e.event))
             })
-            .map(|e| (e.event.clone(), e.exchange.clone()))
+            .map(|e| (e.event.clone(), e.exchange.as_ref().map(Arc::downgrade)))
             .collect();
         (requests, connections)
     }
@@ -209,7 +209,9 @@ impl EventLog {
 }
 
 /// A request from the log, with its exchange while it is kept.
-pub(crate) type LoggedRequest = (RequestEvent, Option<Arc<Exchange>>);
+/// Held weakly, so an export in progress doesn't keep captures the budget
+/// would let go.
+pub(crate) type LoggedRequest = (RequestEvent, Option<Weak<Exchange>>);
 
 /// A module fired on the request, or its body broke off: what the panel's
 /// "Broken only" filter shows.

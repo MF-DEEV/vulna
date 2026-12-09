@@ -178,33 +178,48 @@ impl HttpBody for Stream {
 pub(crate) fn write(
     recorded: impl IntoIterator<Item = Recorded>,
     proxy_url: &str,
-    left_out: &[String],
+    connections: usize,
     mut emit: impl FnMut(Vec<u8>) -> bool,
 ) -> serde_json::Result<()> {
     let creator = serde_json::to_string(&Creator {
         name: "Vulna",
         version: env!("CARGO_PKG_VERSION"),
     })?;
-    let comment = if left_out.is_empty() {
-        String::new()
-    } else {
-        format!(
-            r#""comment":{},"#,
-            serde_json::to_string(&left_out.join(" "))?
-        )
-    };
-    let head = format!(r#"{{"log":{{"version":"1.2","creator":{creator},{comment}"entries":["#);
+    let head = format!(r#"{{"log":{{"version":"1.2","creator":{creator},"entries":["#);
     if !emit(head.into_bytes()) {
         return Ok(());
     }
+    let mut evicted = 0;
     for (i, r) in recorded.into_iter().enumerate() {
+        evicted += usize::from(r.event.captured && r.exchange.is_none());
         let mut piece = if i == 0 { Vec::new() } else { vec![b','] };
         serde_json::to_writer(&mut piece, &entry(r.event, r.exchange, proxy_url))?;
         if !emit(piece) {
             return Ok(());
         }
     }
-    emit(b"]}}".to_vec());
+    // Last, so it can count the bodies let go while the file was written.
+    let mut notes = Vec::new();
+    if connections > 0 {
+        notes.push(format!(
+            "{connections} connection(s) an Offline rule reset as a whole are not requests and are left out."
+        ));
+    }
+    if evicted > 0 {
+        notes.push(format!(
+            "{evicted} request(s) lost their captured bodies to the {} MiB capture budget.",
+            crate::CAPTURE_BUDGET_BYTES / (1024 * 1024)
+        ));
+    }
+    let tail = if notes.is_empty() {
+        "]}}".to_owned()
+    } else {
+        format!(
+            r#"],"comment":{}}}}}"#,
+            serde_json::to_string(&notes.join(" "))?
+        )
+    };
+    emit(tail.into_bytes());
     Ok(())
 }
 
@@ -377,7 +392,7 @@ fn content(message: Option<&CapturedMessage>, captured: bool) -> Content {
     // the bytes that went through. Otherwise only what is shown is known.
     let size = if !m.body.partial && (m.body.encoding.is_none() || m.body.decoded) {
         shown
-    } else if m.body.partial && m.body.encoding.is_none() {
+    } else if m.body.partial && !m.body.decoded {
         m.body.size
     } else {
         shown
@@ -407,7 +422,7 @@ fn missing_bodies(captured: bool) -> &'static str {
 /// capture limit, was still arriving, or could not be decoded.
 fn body_comment(body: &CapturedBody) -> Option<String> {
     let mut notes: Vec<String> = Vec::new();
-    if body.partial {
+    if body.partial && body.kept < body.size {
         notes.push(format!(
             "only the first {} bytes were kept (capture max_body_kb)",
             body.kept
@@ -559,9 +574,9 @@ mod tests {
     }
 
     /// Writes `recorded` and parses the result back.
-    fn archive(recorded: Vec<Recorded>, left_out: &[String]) -> serde_json::Value {
+    fn archive(recorded: Vec<Recorded>, connections: usize) -> serde_json::Value {
         let mut out = Vec::new();
-        write(recorded, "http://localhost:8080", left_out, |piece| {
+        write(recorded, "http://localhost:8080", connections, |piece| {
             out.extend_from_slice(&piece);
             true
         })
@@ -571,7 +586,7 @@ mod tests {
 
     #[test]
     fn writes_a_whole_archive_a_piece_at_a_time() {
-        let empty = archive(Vec::new(), &[]);
+        let empty = archive(Vec::new(), 0);
         assert_eq!(empty["log"]["version"], "1.2");
         assert_eq!(empty["log"]["entries"], serde_json::json!([]));
         assert!(empty["log"].get("comment").is_none());
@@ -587,10 +602,14 @@ mod tests {
                     exchange: None,
                 },
             ],
-            &["a \"quoted\" note.".to_owned()],
+            2,
         );
         assert_eq!(two["log"]["entries"].as_array().unwrap().len(), 2);
-        assert_eq!(two["log"]["comment"], "a \"quoted\" note.");
+        assert_eq!(
+            two["log"]["comment"],
+            "2 connection(s) an Offline rule reset as a whole are not requests and are left out. \
+             2 request(s) lost their captured bodies to the 64 MiB capture budget."
+        );
 
         // A reader that hangs up stops the writing.
         let mut pieces = 0;
@@ -600,7 +619,7 @@ mod tests {
                 exchange: None,
             }],
             "",
-            &[],
+            0,
             |_| {
                 pieces += 1;
                 false
@@ -620,7 +639,7 @@ mod tests {
                 event: lost,
                 exchange: None,
             }],
-            &[],
+            0,
         );
         let entry = &har["log"]["entries"][0];
         assert_eq!(entry["response"]["status"], 0);
@@ -647,7 +666,7 @@ mod tests {
                     exchange: None,
                 },
             ],
-            &[],
+            0,
         );
         let comment = |i: usize| har["log"]["entries"][i]["response"]["content"]["comment"].clone();
         assert_eq!(comment(0), "body capture was off for this request");
@@ -678,7 +697,7 @@ mod tests {
                 event: event(Some(200)),
                 exchange: Some(exchange),
             }],
-            &[],
+            0,
         );
         let entry = &har["log"]["entries"][0];
         assert_eq!(entry["request"]["url"], "http://app.test:8080/img");
@@ -699,6 +718,24 @@ mod tests {
         assert_eq!(entry["response"]["bodySize"], 9);
         // Nothing was replaced, so the upstream's response is not repeated.
         assert!(entry["_vulna"].get("upstreamResponse").is_none());
+    }
+
+    #[test]
+    fn a_cut_body_left_encoded_reports_the_size_that_went_through() {
+        let mut zstd = body(None, Some("AAAA"), 200_000, 3);
+        zstd.encoding = Some("zstd".into());
+        let content = content(Some(&message(Some(200), zstd)), true);
+        assert_eq!(content.size, 200_000);
+        assert_eq!(content.compression, None);
+
+        // Shortened only for display: nothing was cut at the capture limit.
+        let mut short = body(Some("{}"), None, 19, 19);
+        short.partial = true;
+        short.note = Some("the decoded body is shortened for display".into());
+        assert_eq!(
+            body_comment(&short).as_deref(),
+            Some("the decoded body is shortened for display")
+        );
     }
 
     #[test]

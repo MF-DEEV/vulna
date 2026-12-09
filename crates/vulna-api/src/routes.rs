@@ -229,22 +229,6 @@ pub(crate) async fn har(
 ) -> Result<impl IntoResponse, ApiError> {
     let (requests, connections) = state.events.requests(query.broken);
     let proxy_url = state.status().proxy_url;
-    let mut left_out = Vec::new();
-    if connections > 0 {
-        left_out.push(format!(
-            "{connections} connection(s) an Offline rule reset as a whole are not requests and are left out."
-        ));
-    }
-    let evicted = requests
-        .iter()
-        .filter(|(e, x)| e.captured && x.is_none())
-        .count();
-    if evicted > 0 {
-        left_out.push(format!(
-            "{evicted} request(s) lost their captured bodies to the {} MiB capture budget.",
-            crate::CAPTURE_BUDGET_BYTES / (1024 * 1024)
-        ));
-    }
     // One export at a time: each decodes captured bodies, and two at once
     // would only compete for memory.
     let permit = Arc::clone(&state.exports)
@@ -252,16 +236,20 @@ pub(crate) async fn har(
         .await
         .map_err(|_| ApiError::internal("HAR exports are shut down".to_owned()))?;
     let (tx, rx) = tokio::sync::mpsc::channel(8);
+    let runtime = tokio::runtime::Handle::current();
     // Decoding captured bodies takes a moment; keep it off the runtime. The
-    // file goes out as it is written, a request at a time.
+    // file goes out as it is written, a request at a time. A reader that
+    // stops reading is dropped, so it can't hold up the exports behind it.
     tokio::task::spawn_blocking(move || {
         let _permit = permit;
         let recorded = requests.into_iter().map(|(event, exchange)| har::Recorded {
             event,
-            exchange: exchange.map(|x| x.snapshot()),
+            // Gone if the capture budget let it go since the export began.
+            exchange: exchange.and_then(|x| x.upgrade()).map(|x| x.snapshot()),
         });
-        let written = har::write(recorded, &proxy_url, &left_out, |piece| {
-            tx.blocking_send(Bytes::from(piece)).is_ok()
+        let written = har::write(recorded, &proxy_url, connections, |piece| {
+            let send = tokio::time::timeout(PIECE_WAIT, tx.send(Bytes::from(piece)));
+            matches!(runtime.block_on(send), Ok(Ok(())))
         });
         if let Err(err) = written {
             tracing::warn!(error = %err, "writing the HAR file failed");
@@ -287,6 +275,9 @@ pub(crate) async fn har(
         body,
     ))
 }
+
+/// How long a HAR download may go without reading before it is dropped.
+const PIECE_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
 
 fn now_ms() -> u64 {
     std::time::SystemTime::now()
