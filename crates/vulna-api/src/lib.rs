@@ -18,6 +18,7 @@
 mod error;
 mod events;
 mod guard;
+mod har;
 mod routes;
 mod store;
 pub mod types;
@@ -133,6 +134,7 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/events", get(routes::list_events))
         .route("/events/{seq}/body", get(routes::event_body))
+        .route("/har", get(routes::har))
         .route("/mutate/preview", post(routes::mutate_preview))
         .route("/ws", get(ws::upgrade))
         .fallback(routes::not_found)

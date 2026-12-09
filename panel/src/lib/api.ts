@@ -61,3 +61,16 @@ export const api = {
   updateRule: (id: string, rule: RuleConfig) => call<RuleConfig>("PUT", ruleUrl(id), rule),
   deleteRule: (id: string) => call<undefined>("DELETE", ruleUrl(id)),
 };
+
+/** Where the request log downloads as a HAR file; `broken` keeps only broken requests. */
+export const harUrl = (broken: boolean): string => (broken ? "/api/har?broken=true" : "/api/har");
+
+/** Starts the download of the request log as a HAR file. */
+export function downloadHar(broken: boolean): void {
+  const link = document.createElement("a");
+  link.href = harUrl(broken);
+  link.download = "";
+  document.body.append(link);
+  link.click();
+  link.remove();
+}

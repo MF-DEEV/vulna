@@ -54,6 +54,10 @@ pub struct RequestEvent {
     /// Unix timestamp in milliseconds.
     pub started_at_ms: u64,
     pub method: String,
+    /// HTTP version the client used, e.g. `HTTP/1.1` or `HTTP/2`; empty for a
+    /// connection.
+    #[serde(default)]
+    pub version: String,
     /// Path and query as received from the client.
     pub path: String,
     /// Set when the event is a connection an Offline rule reset, not a request.
@@ -132,6 +136,7 @@ impl RequestEvent {
                 .duration_since(UNIX_EPOCH)
                 .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX)),
             method: "-".to_owned(),
+            version: String::new(),
             path: path.to_owned(),
             connection: Some(state),
             upstream: None,

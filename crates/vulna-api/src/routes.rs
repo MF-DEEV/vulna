@@ -1,7 +1,7 @@
 use axum::{
     Json,
     extract::{FromRequest, FromRequestParts, Path, Query, State},
-    http::StatusCode,
+    http::{StatusCode, header},
     response::IntoResponse,
 };
 use serde::Deserialize;
@@ -13,6 +13,7 @@ use crate::{
     AppState,
     error::ApiError,
     events::MissingExchange,
+    har,
     types::{ArmRequest, CaptureRequest, MutatePreviewRequest, ServerMessage, Status},
 };
 
@@ -209,6 +210,76 @@ pub(crate) async fn event_body(
         .await
         .map(Json)
         .map_err(|e| ApiError::internal(format!("failed to read the captured bodies: {e}")))
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct HarQuery {
+    /// Only requests a module fired on or whose body broke off.
+    #[serde(default)]
+    broken: bool,
+}
+
+/// The request log as a HAR file to download.
+pub(crate) async fn har(
+    State(state): State<AppState>,
+    ApiQuery(query): ApiQuery<HarQuery>,
+) -> Result<impl IntoResponse, ApiError> {
+    let (requests, connections) = state.events.requests(query.broken);
+    let proxy_url = state.status().proxy_url;
+    let mut left_out = Vec::new();
+    if connections > 0 {
+        left_out.push(format!(
+            "{connections} connection(s) an Offline rule reset as a whole are not requests and are left out."
+        ));
+    }
+    let evicted = requests
+        .iter()
+        .filter(|(e, x)| e.captured && x.is_none())
+        .count();
+    if evicted > 0 {
+        left_out.push(format!(
+            "{evicted} request(s) lost their captured bodies to the {} MiB capture budget.",
+            crate::CAPTURE_BUDGET_BYTES / (1024 * 1024)
+        ));
+    }
+    // Decoding captured bodies takes a moment; keep it off the runtime.
+    let body = tokio::task::spawn_blocking(move || {
+        let recorded = requests
+            .into_iter()
+            .map(|(event, exchange)| har::Recorded {
+                event,
+                exchange: exchange.map(|x| x.snapshot()),
+            })
+            .collect();
+        serde_json::to_vec(&har::build(recorded, &proxy_url, &left_out))
+    })
+    .await
+    .map_err(|e| ApiError::internal(format!("failed to build the HAR file: {e}")))?
+    .map_err(|e| ApiError::internal(format!("failed to write the HAR file: {e}")))?;
+    let stamp: String = har::iso8601(now_ms())
+        .chars()
+        .take(19)
+        .filter(char::is_ascii_digit)
+        .collect();
+    let disposition = format!(
+        "attachment; filename=\"vulna-{}-{}.har\"",
+        &stamp[..8],
+        &stamp[8..]
+    );
+    Ok((
+        [
+            (header::CONTENT_TYPE, "application/json".to_owned()),
+            (header::CONTENT_DISPOSITION, disposition),
+            (header::CACHE_CONTROL, "no-store".to_owned()),
+        ],
+        body,
+    ))
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
 }
 
 /// Runs a Mutate rule's settings on a sample, so the Rack can show before and

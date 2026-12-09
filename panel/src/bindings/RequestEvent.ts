@@ -24,6 +24,11 @@ seq: number,
  */
 started_at_ms: number, method: string, 
 /**
+ * HTTP version the client used, e.g. `HTTP/1.1` or `HTTP/2`; empty for a
+ * connection.
+ */
+version: string, 
+/**
  * Path and query as received from the client.
  */
 path: string, 

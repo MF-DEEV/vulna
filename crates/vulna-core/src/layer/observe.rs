@@ -175,6 +175,16 @@ where
     }
 }
 
+fn version_name(version: http::Version) -> &'static str {
+    match version {
+        http::Version::HTTP_09 => "HTTP/0.9",
+        http::Version::HTTP_10 => "HTTP/1.0",
+        http::Version::HTTP_2 => "HTTP/2",
+        http::Version::HTTP_3 => "HTTP/3",
+        _ => "HTTP/1.1",
+    }
+}
+
 /// Fills in what the response tells about the request: the upstream's part,
 /// what each module actually did, and the tags for it. Returns whether the
 /// server will close or hold the connection instead of sending the response.
@@ -260,6 +270,7 @@ fn new_event<B>(id: u64, req: &Request<B>, decision: &Decision) -> RequestEvent 
             .duration_since(UNIX_EPOCH)
             .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX)),
         method: req.method().to_string(),
+        version: version_name(req.version()).to_owned(),
         path: req
             .uri()
             .path_and_query()

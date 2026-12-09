@@ -162,6 +162,12 @@ WebSockets and server-sent events are passed through. A request is logged when i
 
 Pass `--capture` (or set `[capture] enabled = true`, or flip it in the panel) and Vulna keeps the headers and bodies of each request: what the app sent, what the upstream answered, and what the app received. It keeps the first 64 KiB of each body (`max_body_kb`) and counts the rest. When an Error, Timeout or Drop rule keeps the upstream's response from the app, Vulna still reads its body in the background, so the drawer can show both. Bodies compressed with gzip, deflate or br are decoded for display; other encodings, such as zstd, are shown as base64. Captures for all requests share a 64 MiB budget, and the oldest finished ones are dropped first when it fills up. Capture applies to requests that start after it is turned on, and like ARM it is never saved to `vulna.toml`. Captured headers include `Authorization` and cookies, and the API that serves them has no login, so keep the panel on `127.0.0.1` while capture is on.
 
+## HAR export
+
+"Export HAR" above the request log (or ⌘K) downloads the requests Vulna still holds in its log as a HAR 1.2 file, the format browser dev tools and HTTP debuggers import. With "Broken only" on, only the broken requests go in. From a script, `curl -o run.har localhost:8090/api/har`.
+
+Each entry shows the request as the app sent it and the response as the app received it, with timings: `wait` is the time to the response headers, Vulna's added delay included, and `receive` is the body. With body capture on, entries also carry headers and bodies, decoded, and binary bodies as base64. A body cut at the capture limit says so in its `comment`. Without capture, the URL uses the proxy's address and there are no headers. A request that got no response has status 0 and the reason in `_error`, the way Chrome marks failed requests. What Vulna did goes in a `_vulna` field that other tools ignore: the rules that fired with their tags, the upstream's status and timing, how the body ended and, when a module changed the response, the upstream's own response next to it. Connections an Offline rule reset as a whole are not requests, so they are only counted in the log's `comment`.
+
 ## Panel
 
 Open `http://localhost:8090` while Vulna runs. The Monitor view shows:
@@ -196,6 +202,7 @@ The control API runs next to the proxy, on `http://localhost:8090/api` by defaul
 | GET | `/api/events?limit=N&after=SEQ` | the newest requests, oldest first; with `after`, the next page after that `seq` (every event carries one) |
 | GET | `/api/events/{seq}/body?run=RUN_ID` | captured headers and bodies of one request, decoded for display; 404 when there are none. `run` is optional: pass the `run_id` from `/api/status` to get a 404 instead of another request's bodies after Vulna restarted |
 | PUT | `/api/capture` | `{"enabled": true}` or `false` |
+| GET | `/api/har?broken=true` | the requests in the log as a HAR 1.2 file to download; `broken=true` keeps only the ones a module fired on or whose body broke off |
 | POST | `/api/mutate/preview` | `{"mutations": [...], "rate": 20, "seed": 7, "body": "<JSON text>"}`: the document mutated as a Mutate rule with those settings would, with the changes and the seed used (`seed` is optional) |
 | GET | `/api/ws` | WebSocket feed: a `hello` snapshot, then `event`, `body` (the body of a captured request ended, or a body broke off), `rules`, `armed` and `capture` messages; a client that falls behind gets `lagged` followed by a fresh `hello` |
 

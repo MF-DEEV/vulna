@@ -412,6 +412,11 @@ ul {
   background: var(--fg);
   border-color: var(--fg);
 }
+a.chip {
+  display: inline-flex;
+  align-items: center;
+  text-decoration: none;
+}
 .log-bar .count {
   margin-left: auto;
   font: 12px var(--f-mono);

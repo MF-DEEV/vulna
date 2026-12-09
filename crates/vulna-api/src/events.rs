@@ -115,6 +115,26 @@ impl EventLog {
             .collect()
     }
 
+    /// Every request in the log, oldest first, with its exchange while it is
+    /// kept, and how many connection events were left out. With
+    /// `faulty_only`, only requests a module fired on or whose body broke off.
+    #[must_use]
+    pub(crate) fn requests(&self, faulty_only: bool) -> (Vec<LoggedRequest>, usize) {
+        let inner = self.lock();
+        let mut connections = 0;
+        let requests = inner
+            .entries
+            .iter()
+            .filter(|e| {
+                let connection = e.event.connection.is_some();
+                connections += usize::from(connection);
+                !connection && (!faulty_only || is_faulty(&e.event))
+            })
+            .map(|e| (e.event.clone(), e.exchange.clone()))
+            .collect();
+        (requests, connections)
+    }
+
     /// The captured headers and bodies of request `seq`.
     pub fn exchange(&self, seq: u64) -> Result<Arc<Exchange>, MissingExchange> {
         let inner = self.lock();
@@ -188,6 +208,19 @@ impl EventLog {
     }
 }
 
+/// A request from the log, with its exchange while it is kept.
+pub(crate) type LoggedRequest = (RequestEvent, Option<Arc<Exchange>>);
+
+/// A module fired on the request, or its body broke off: what the panel's
+/// "Broken only" filter shows.
+fn is_faulty(event: &RequestEvent) -> bool {
+    !event.applied.is_empty()
+        || event
+            .body
+            .as_ref()
+            .is_some_and(|b| b.state == BodyState::Failed)
+}
+
 impl EventSink for EventLog {
     fn record(&self, event: RequestEvent) {
         self.push(event, None);
@@ -237,6 +270,7 @@ mod tests {
             seq: 0,
             started_at_ms: 0,
             method: "GET".into(),
+            version: "HTTP/1.1".into(),
             path: "/".into(),
             connection: None,
             upstream: None,
