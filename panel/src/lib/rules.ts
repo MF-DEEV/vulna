@@ -3,7 +3,8 @@ import type { NetworkProfile } from "../bindings/NetworkProfile";
 import type { ModuleKind } from "../bindings/ModuleKind";
 import type { Mutation } from "../bindings/Mutation";
 import type { RuleConfig } from "../bindings/RuleConfig";
-import { ruleTarget } from "./events";
+import { formatBytes } from "./diff";
+import { formatPercent, ruleTarget } from "./events";
 
 export type LatencyRule = Extract<RuleConfig, { module: "latency" }>;
 export type ErrorRule = Extract<RuleConfig, { module: "error" }>;
@@ -214,3 +215,43 @@ export const takesNetworkDown = (rule: RuleConfig): boolean =>
   !rule.method &&
   !rule.header &&
   rule.probability >= 100;
+
+/**
+ * What a rule does, in a few words for a card: `+1500 ms ± 500 ms`,
+ * `answers 503`, `null, wrong type in 15% of values`.
+ */
+export function ruleEffect(rule: RuleConfig): string {
+  switch (rule.module) {
+    case "latency":
+      return rule.jitter_ms > 0
+        ? `+${String(rule.delay_ms)} ms ± ${String(rule.jitter_ms)} ms`
+        : `+${String(rule.delay_ms)} ms`;
+    case "error":
+      return `answers ${String(rule.status)}`;
+    case "drop":
+      return rule.mode === "hang"
+        ? "holds the connection open"
+        : rule.mode === "before_headers"
+          ? "closes before the headers"
+          : rule.after_bytes === undefined
+            ? "cuts the body halfway"
+            : `cuts the body after ${formatBytes(rule.after_bytes)}`;
+    case "timeout":
+      return `${String(rule.status)} after ${String(rule.after_ms / 1000)} s`;
+    case "bandwidth": {
+      const preset = NETWORK_PROFILES.find((p) => p.value === rule.profile);
+      return rule.profile === "custom"
+        ? describeNetwork(rule)
+        : `throttled to ${preset?.label ?? ""}`;
+    }
+    case "offline":
+      return "resets connections";
+    case "mutate": {
+      const kinds =
+        rule.mutations.length === 0 || rule.mutations.length === MUTATIONS.length
+          ? "any corruption"
+          : rule.mutations.map((m) => MUTATIONS.find((x) => x.kind === m)?.label ?? m).join(", ");
+      return `${kinds} in ${formatPercent(rule.rate)} of values`;
+    }
+  }
+}

@@ -26,8 +26,11 @@ export const isMac = () => /Mac|iPhone|iPad/.test(navigator.platform);
  */
 export function CommandPalette(props: {
   commands: Command[];
-  /** Receives a function that opens the palette, for a trigger button elsewhere. */
-  bindOpen: (open: () => void) => void;
+  /**
+   * Receives a function that opens the palette, for a trigger button elsewhere;
+   * `query` starts it filtered.
+   */
+  bindOpen: (open: (query?: string) => void) => void;
 }) {
   let dialog!: HTMLDialogElement;
   let input!: HTMLInputElement;
@@ -43,8 +46,8 @@ export function CommandPalette(props: {
     if (id) document.getElementById(`cmd-${id}`)?.scrollIntoView({ block: "nearest" });
   });
 
-  const open = () => {
-    setQuery("");
+  const open = (initial = "") => {
+    setQuery(initial);
     setActive(0);
     if (!dialog.open) dialog.showModal();
     input.focus();

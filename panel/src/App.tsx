@@ -1,5 +1,15 @@
-import { createEffect, createMemo, createSignal, on, onCleanup, onMount, Show } from "solid-js";
+import {
+  createEffect,
+  createMemo,
+  createSignal,
+  on,
+  onCleanup,
+  onMount,
+  Show,
+  untrack,
+} from "solid-js";
 import type { RequestEvent } from "./bindings/RequestEvent";
+import type { RuleConfig } from "./bindings/RuleConfig";
 import type { ScenarioConfig } from "./bindings/ScenarioConfig";
 import { CommandPalette, type Command } from "./components/CommandPalette";
 import { DeviceStage } from "./components/DeviceStage";
@@ -7,7 +17,11 @@ import { Drawer } from "./components/Drawer";
 import { Log, type SelectedBy } from "./components/Log";
 import { RackView } from "./components/RackView";
 import { ScenariosView } from "./components/ScenariosView";
-import { Readouts } from "./components/Readouts";
+import { Endpoints } from "./components/Endpoints";
+import type { FireSource } from "./components/MiniSphere";
+import { ModuleCards } from "./components/ModuleCards";
+import { MonitorHero } from "./components/MonitorHero";
+import { Exports, Throughput, Trace } from "./components/MonitorSide";
 import { Scope } from "./components/Scope";
 import { TopBar, type View } from "./components/TopBar";
 import { api, downloadHar, type Result } from "./lib/api";
@@ -15,13 +29,25 @@ import type { ScreenshotInfo } from "./bindings/ScreenshotInfo";
 import type { Mark, Seek } from "./components/DeviceScreen";
 import { indexOfSeq } from "./lib/buffer";
 import { formatClock, isFaulty, statusText } from "./lib/events";
+import { EventFeed } from "./lib/feed";
+import { computeGlance, rateBuckets } from "./lib/metrics";
+import { reducedMotion } from "./lib/motion";
+import { describeRunning } from "./lib/running";
+import { addFires, forgetRequests, pushItem, ruleChanges, type TraceItem } from "./lib/trace";
 import { frameUrl, momentOf, screenshotFor, screenshotUrl, SETTLE_MS } from "./lib/screen";
 import { createLive } from "./lib/live";
 import { focusById, focusModule } from "./lib/focus";
 import { createRack } from "./lib/rack";
 import { addMark, markLabel, type ScenarioMark, type Snapshot } from "./lib/marks";
 import { createScenarios } from "./lib/scenarios";
-import { activeLabel, isPreset, scenarioLabel, scenarioLength } from "./lib/timeline";
+import {
+  activeLabel,
+  isPreset,
+  isRulesBlock,
+  playheadAt,
+  scenarioLabel,
+  scenarioLength,
+} from "./lib/timeline";
 import { NETWORK_PROFILES, withProfile } from "./lib/rules";
 
 /** Only `#/…` hashes are routes; plain anchors (skip links) leave the view alone. */
@@ -81,10 +107,9 @@ export function App() {
     const now = events[indexOfSeq(events, p.seq)];
     return now?.id === p.id && now.started_at_ms === p.started_at_ms ? now : p;
   });
-  const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
   const stacked = window.matchMedia("(max-width: 1100px)");
   const online = () => live.connection() === "open";
-  let openPalette: () => void = () => undefined;
+  let openPalette: (query?: string) => void = () => undefined;
   // Errors from before a disconnect may no longer hold once Vulna is back.
   createEffect(
     on(online, (now, before) => {
@@ -134,6 +159,195 @@ export function App() {
   );
   const chartMarks = createMemo(() => marks().map((m) => ({ atMs: m.at_ms, label: markLabel(m) })));
 
+  /** New events as they arrive, for the sphere, the waveform, the cards and the trace. */
+  const feed = new EventFeed();
+  createEffect(() => {
+    feed.update(live.events(), untrack(live.history));
+  });
+  /** Listeners for each rule's fires, for the module cards' spheres. */
+  const fireListeners = new Map<string, Set<() => void>>();
+  const fireSource: FireSource = (rule, listener) => {
+    const set = fireListeners.get(rule) ?? new Set();
+    set.add(listener);
+    fireListeners.set(rule, set);
+    return () => {
+      set.delete(listener);
+    };
+  };
+  /** What Vulna did, for the Monitor's activity list. */
+  const [trace, setTrace] = createSignal<readonly TraceItem[]>([]);
+  onCleanup(
+    feed.subscribe(({ events, initial }) => {
+      if (initial) return;
+      for (const e of events) {
+        for (const a of e.applied)
+          for (const listener of fireListeners.get(a.rule_id) ?? []) listener();
+      }
+      if (events.some((e) => e.applied.length > 0)) setTrace((items) => addFires(items, events));
+    }),
+  );
+  createEffect(
+    on(
+      () => (live.status() ? live.status()?.armed : undefined),
+      (now, before) => {
+        if (now === undefined || before === undefined || now === before) return;
+        setTrace((items) =>
+          pushItem(items, {
+            at: Date.now(),
+            kind: "arm",
+            text: now ? "Armed" : "Disarmed",
+            detail: now ? "Rules apply to traffic" : "SAFE: traffic passes untouched",
+            fail: false,
+          }),
+        );
+      },
+    ),
+  );
+  createEffect(
+    on(
+      () => live.status()?.capture.enabled,
+      (now, before) => {
+        if (now === undefined || before === undefined || now === before) return;
+        setTrace((items) =>
+          pushItem(items, {
+            at: Date.now(),
+            kind: "capture",
+            text: now ? "Body capture on" : "Body capture off",
+            detail: now ? "Vulna keeps headers and bodies" : "Vulna keeps timings only",
+            fail: false,
+          }),
+        );
+      },
+    ),
+  );
+  createEffect(
+    on(
+      () => marks().at(-1),
+      (mark, before) => {
+        // A rename while playing swaps the mark object but changes nothing.
+        const same =
+          before !== undefined &&
+          mark !== undefined &&
+          mark.at_ms === before.at_ms &&
+          mark.on === before.on &&
+          mark.started === before.started &&
+          mark.stopped === before.stopped;
+        if (!mark || same) return;
+        setTrace((items) =>
+          pushItem(items, {
+            at: mark.at_ms,
+            kind: "scenario",
+            text: markLabel(mark),
+            detail: mark.stopped || mark.started ? "scenario" : `${mark.name}, blocks changed`,
+            fail: false,
+          }),
+        );
+      },
+    ),
+  );
+  // A restarted Vulna numbers its requests from 1 again: the list's links to
+  // requests from the earlier run would open other requests.
+  createEffect(
+    on(
+      () => live.status()?.run_id,
+      (now, before) => {
+        if (before !== undefined && now !== before) setTrace(forgetRequests);
+      },
+    ),
+  );
+  let knownRules: readonly RuleConfig[] | null = null;
+  let knownRun: number | undefined;
+  createEffect(
+    on(live.rules, (rules) => {
+      // The list a run starts with is where things stand, not a change.
+      const run = untrack(() => live.status()?.run_id);
+      if (knownRules && run !== undefined && run === knownRun) {
+        const changes = ruleChanges(knownRules, rules, Date.now());
+        if (changes.length > 0)
+          setTrace((items) => changes.reduce((all, change) => pushItem(all, change), items));
+      }
+      knownRules = rules;
+      knownRun = run;
+    }),
+  );
+  let wasOpen = false;
+  let reconnecting = false;
+  createEffect(
+    on(
+      () => live.connection(),
+      (now, before) => {
+        if (before === undefined || now === before || now === "connecting") return;
+        // Connecting the first time is not news; losing it and getting it back is.
+        if (now === "open" && !reconnecting) {
+          wasOpen = true;
+          return;
+        }
+        if (now === "closed" && (!wasOpen || reconnecting)) return;
+        reconnecting = now === "closed";
+        setTrace((items) =>
+          pushItem(items, {
+            at: Date.now(),
+            kind: "connection",
+            text: now === "open" ? "Connected to Vulna" : "Lost the connection to Vulna",
+            detail: now === "open" ? "The live feed is back" : "Retrying",
+            fail: now !== "open",
+          }),
+        );
+      },
+    ),
+  );
+
+  // Readouts slide once a second, even without traffic, but stand still while
+  // disconnected, where sliding would make it look like traffic stopped.
+  const [now, setNow] = createSignal(Date.now());
+  const clock = setInterval(() => {
+    if (online()) setNow(Date.now());
+  }, 1000);
+  onCleanup(() => {
+    clearInterval(clock);
+  });
+  const glance = createMemo(() => computeGlance(untrack(live.samples), now()));
+  const buckets = createMemo(() => rateBuckets(untrack(live.samples), now()));
+  /** How often each rule fired in the last 10 s. */
+  const firesByRule = createMemo(() => {
+    const cutoff = now() - 10_000;
+    const counts = new Map<string, number>();
+    const events = untrack(live.events);
+    for (let i = events.length - 1; i >= 0; i--) {
+      const e = events[i];
+      if (!e) continue;
+      if (e.started_at_ms + e.total_ms < cutoff) {
+        // Events are in arrival order; a slow old one can still be later on.
+        if (e.started_at_ms < cutoff - 120_000) break;
+        continue;
+      }
+      for (const a of e.applied) counts.set(a.rule_id, (counts.get(a.rule_id) ?? 0) + 1);
+    }
+    return counts;
+  });
+  /** Rack rules the playing scenario's active blocks turned on. */
+  const scenarioRules = createMemo(() => {
+    const p = live.status()?.playback;
+    const s = loadedScenario();
+    if (!p || p.state === "stopped" || !s) return new Set<string>();
+    return new Set(
+      p.active.flatMap((i) => {
+        const b = s.block[i];
+        return b && isRulesBlock(b) ? b.rules : [];
+      }),
+    );
+  });
+  const running = createMemo(() => {
+    now();
+    const p = live.status()?.playback ?? null;
+    return describeRunning({
+      armed: armed(),
+      rules: live.rules(),
+      playback: p,
+      position: p ? playheadAt(p, live.playbackAt(), performance.now()) : 0,
+      scenario: loadedScenario(),
+    });
+  });
   const showView = (next: View) => {
     setView(next);
     const hash = `#/${next}`;
@@ -161,17 +375,25 @@ export function App() {
   /** Where the Device view's recording goes when a request is picked. */
   const [seek, setSeek] = createSignal<Seek | null>(null);
   let seeks = 0;
-  const select = (event: RequestEvent, by: SelectedBy) => {
+  /**
+   * `jump` is a pick from somewhere far from the details (the sphere, the
+   * activity list, the endpoints), which brings the details into view.
+   */
+  const select = (event: RequestEvent, by: SelectedBy | "jump") => {
     pickedRun = live.status()?.run_id ?? null;
     setPicked(event);
     if (deviceMode()) setSeek({ atMs: momentOf(event), key: ++seeks });
     // On narrow screens the drawer sits below the log; bring it into view for a
     // tap or click. Keyboard users stay in the list and hear the row instead.
     // In device mode it floats over the page instead.
-    if (by === "pointer" && stacked.matches && !deviceMode()) {
+    if (by === "jump" && !deviceMode()) {
       document
         .getElementById("details")
-        ?.scrollIntoView({ block: "start", behavior: reducedMotion ? "auto" : "smooth" });
+        ?.scrollIntoView({ block: "nearest", behavior: reducedMotion() ? "auto" : "smooth" });
+    } else if (by === "pointer" && stacked.matches && !deviceMode()) {
+      document
+        .getElementById("details")
+        ?.scrollIntoView({ block: "start", behavior: reducedMotion() ? "auto" : "smooth" });
     }
   };
 
@@ -463,6 +685,9 @@ export function App() {
         onPalette={() => {
           openPalette();
         }}
+        onAddModule={() => {
+          openPalette("add module");
+        }}
       />
       <main class="view" classList={{ stale: !online() && live.status() !== null }}>
         {/* The Monitor stays mounted so its chart and selection survive a tab switch.
@@ -475,7 +700,9 @@ export function App() {
           class="mon"
           classList={{ "device-mode": deviceMode(), "with-details": selected() !== null }}
         >
-          <h1 class="sr-only">{deviceMode() ? "Device" : "Monitor"}</h1>
+          <Show when={deviceMode()}>
+            <h1 class="sr-only">Device</h1>
+          </Show>
           <Show when={deviceSeen()}>
             <section class="dv-stage" aria-label="Your app" hidden={!deviceMode()}>
               <DeviceStage
@@ -490,36 +717,103 @@ export function App() {
             </section>
           </Show>
           <div class="mon-main">
-            <Readouts
-              live={online()}
-              samples={live.samples()}
-              rules={live.rules()}
-              armed={armed()}
-              playback={live.status()?.playback ?? null}
-              playbackAt={live.playbackAt()}
-              scenario={loadedScenario()}
-            />
-            <div class="scope-head">
-              <span class="lbl">Traffic, last 60 s</span>
-              <div class="legend" aria-hidden="true">
-                <span>
-                  <i class="l-pass" />
-                  passed
-                </span>
-                <span>
-                  <i class="l-hit" />
-                  broken by a module
-                </span>
+            <div class="dash">
+              <header class="mon-head">
+                <h1 hidden={deviceMode()}>Monitor</h1>
+              </header>
+              <div class="dash-main">
+                <MonitorHero
+                  connection={live.connection()}
+                  hasStatus={live.status() !== null}
+                  armed={armed()}
+                  glance={glance()}
+                  running={running()}
+                  playback={live.status()?.playback ?? null}
+                  feed={feed}
+                  logged={live.events().length}
+                  selected={selected()}
+                  onSelect={(e) => {
+                    select(e, "jump");
+                  }}
+                  onArm={(next) => void arm(next)}
+                  onScenario={(action) => {
+                    const call =
+                      action === "pause" ? api.pause : action === "resume" ? api.resume : api.stop;
+                    void call().then((r) => {
+                      setCommandError(r.ok ? null : r.message);
+                    });
+                  }}
+                  onRack={() => {
+                    showView("rack");
+                    focusById("rack-title");
+                  }}
+                  onPalette={() => {
+                    openPalette();
+                  }}
+                />
+                <ModuleCards
+                  rules={live.rules()}
+                  scenarioRules={scenarioRules()}
+                  fires={firesByRule()}
+                  armed={armed()}
+                  online={online()}
+                  fireSource={fireSource}
+                  onToggle={(id) => {
+                    rack.toggle(id);
+                  }}
+                  onOpen={(id) => {
+                    showView("rack");
+                    focusModule(id);
+                  }}
+                  onRack={() => {
+                    showView("rack");
+                    focusById("rack-title");
+                  }}
+                />
+                <section class="traffic" aria-labelledby="traffic-title">
+                  <div class="scope-head">
+                    <h2 class="lbl" id="traffic-title">
+                      Traffic, last 60 s
+                    </h2>
+                    <div class="legend" aria-hidden="true">
+                      <span>
+                        <i class="l-pass" />
+                        passed
+                      </span>
+                      <span>
+                        <i class="l-hit" />
+                        broken by a module
+                      </span>
+                      <span>
+                        <i class="l-pick" />
+                        picked
+                      </span>
+                    </div>
+                  </div>
+                  <Scope
+                    events={live.events()}
+                    selected={selected()}
+                    onSelect={select}
+                    reducedMotion={reducedMotion()}
+                    live={online()}
+                    marks={chartMarks()}
+                  />
+                </section>
               </div>
+              <aside class="dash-side" aria-label="Throughput, activity and exports">
+                <Throughput buckets={buckets()} glance={glance()} />
+                <Trace
+                  items={trace()}
+                  onPick={(seq) => {
+                    const events = live.events();
+                    const event = events[indexOfSeq(events, seq)];
+                    if (event) select(event, "jump");
+                  }}
+                  onClear={() => setTrace([])}
+                />
+                <Exports online={online()} />
+              </aside>
             </div>
-            <Scope
-              events={live.events()}
-              selected={selected()}
-              onSelect={select}
-              reducedMotion={reducedMotion}
-              live={online()}
-              marks={chartMarks()}
-            />
             <div
               class="split"
               id="log"
@@ -543,6 +837,13 @@ export function App() {
                 onClose={deviceMode() ? closeDetails : undefined}
               />
             </div>
+            <Endpoints
+              events={live.events()}
+              now={now()}
+              onInspect={(e) => {
+                select(e, "jump");
+              }}
+            />
           </div>
         </div>
         <div id="view-rack" role="tabpanel" aria-labelledby="tab-rack" hidden={view() !== "rack"}>
@@ -569,7 +870,7 @@ export function App() {
             armed={armed()}
             savePath={live.status()?.config_path ?? null}
             visible={view() === "scenarios"}
-            reducedMotion={reducedMotion}
+            reducedMotion={reducedMotion()}
             bindImport={(open) => {
               openImport = open;
             }}

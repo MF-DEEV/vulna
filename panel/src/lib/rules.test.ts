@@ -9,6 +9,7 @@ import {
   MUTATIONS,
   nextId,
   patchLabel,
+  ruleEffect,
   snap,
   takesNetworkDown,
   toggleMutation,
@@ -135,5 +136,47 @@ describe("rules", () => {
     expect(takesNetworkDown({ ...off, probability: 100, path: "/api/**" })).toBe(false);
     expect(takesNetworkDown({ ...off, probability: 100, method: "GET" })).toBe(false);
     expect(takesNetworkDown({ ...defaultRule("latency", "LAT-01"), probability: 100 })).toBe(false);
+  });
+});
+
+describe("ruleEffect", () => {
+  const base = { id: "a", enabled: true, path: "**", probability: 100 };
+  const rule = (r: RuleConfig): RuleConfig => r;
+  test("says what each module does in a few words", () => {
+    expect(ruleEffect(rule({ ...base, module: "latency", delay_ms: 1500, jitter_ms: 500 }))).toBe(
+      "+1500 ms ± 500 ms",
+    );
+    expect(ruleEffect(rule({ ...base, module: "latency", delay_ms: 200, jitter_ms: 0 }))).toBe(
+      "+200 ms",
+    );
+    expect(ruleEffect(rule({ ...base, module: "error", status: 503 }))).toBe("answers 503");
+    expect(ruleEffect(rule({ ...base, module: "drop", mode: "hang" }))).toBe(
+      "holds the connection open",
+    );
+    expect(ruleEffect(rule({ ...base, module: "drop", mode: "before_headers" }))).toBe(
+      "closes before the headers",
+    );
+    expect(ruleEffect(rule({ ...base, module: "drop", mode: "mid_body" }))).toBe(
+      "cuts the body halfway",
+    );
+    expect(ruleEffect(rule({ ...base, module: "drop", mode: "mid_body", after_bytes: 512 }))).toBe(
+      "cuts the body after 512 B",
+    );
+    expect(ruleEffect(rule({ ...base, module: "timeout", after_ms: 16000, status: 504 }))).toBe(
+      "504 after 16 s",
+    );
+    expect(ruleEffect(rule({ ...base, module: "bandwidth", profile: "edge" }))).toBe(
+      "throttled to EDGE",
+    );
+    expect(ruleEffect(rule({ ...base, module: "offline" }))).toBe("resets connections");
+    expect(
+      ruleEffect(rule({ ...base, module: "mutate", mutations: ["null", "wrong_type"], rate: 15 })),
+    ).toBe("null, wrong type in 15% of values");
+    expect(ruleEffect(rule({ ...base, module: "mutate", mutations: ["null"], rate: 12.345 }))).toBe(
+      "null in 12.3% of values",
+    );
+    expect(ruleEffect(rule({ ...base, module: "mutate", mutations: [], rate: 5 }))).toBe(
+      "any corruption in 5% of values",
+    );
   });
 });

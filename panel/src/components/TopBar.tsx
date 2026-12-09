@@ -1,7 +1,12 @@
-import { createSignal, For, Show } from "solid-js";
+import { IconCommand, IconCopy, IconPlus } from "@tabler/icons-solidjs";
+import { animate } from "motion/mini";
+import { createEffect, createSignal, For, on, onCleanup, onMount, Show } from "solid-js";
 import type { Status } from "../bindings/Status";
 import type { Connection } from "../lib/live";
+import { reducedMotion } from "../lib/motion";
+import { uiSpring } from "../lib/tokens";
 import { isMac } from "./CommandPalette";
+import { burst } from "./ui/burst";
 
 function host(url: string): string {
   try {
@@ -15,10 +20,10 @@ export type View = "monitor" | "device" | "rack" | "scenarios";
 
 /** Device is a layout of the Monitor's panel, so both tabs control it. */
 const VIEWS: readonly { view: View; label: string; panel: string }[] = [
-  { view: "monitor", label: "MONITOR", panel: "view-monitor" },
-  { view: "device", label: "DEVICE", panel: "view-monitor" },
-  { view: "rack", label: "RACK", panel: "view-rack" },
-  { view: "scenarios", label: "SCENARIOS", panel: "view-scenarios" },
+  { view: "monitor", label: "Monitor", panel: "view-monitor" },
+  { view: "device", label: "Device", panel: "view-monitor" },
+  { view: "rack", label: "Rack", panel: "view-rack" },
+  { view: "scenarios", label: "Scenarios", panel: "view-scenarios" },
 ];
 
 interface Props {
@@ -30,9 +35,14 @@ interface Props {
   onArm: (armed: boolean) => Promise<void>;
   armError: string | null;
   onPalette: () => void;
+  /** Opens the palette on the "Add a … module" commands. */
+  onAddModule: () => void;
 }
 
 export function TopBar(props: Props) {
+  let tablist!: HTMLDivElement;
+  let glow!: HTMLSpanElement;
+  let knob!: HTMLSpanElement;
   const [arming, setArming] = createSignal(false);
   const toggleArm = async () => {
     setArming(true);
@@ -62,6 +72,58 @@ export function TopBar(props: Props) {
     if (ups.length === 1 && ups[0]) return host(ups[0].url);
     return `${String(ups.length)} upstreams`;
   };
+  const canCopy = typeof navigator !== "undefined" && "clipboard" in navigator;
+  const [copied, setCopied] = createSignal(false);
+  const copyProxy = () => {
+    const url = props.status?.proxy_url;
+    if (!url) return;
+    void navigator.clipboard.writeText(url).then(
+      () => {
+        setCopied(true);
+        setTimeout(() => setCopied(false), 1600);
+      },
+      () => undefined,
+    );
+  };
+
+  // The glowing underline slides to the active tab on a spring, after Animate
+  // UI's Highlight.
+  let placed = false;
+  const placeGlow = () => {
+    const tab = document.getElementById(`tab-${props.view}`);
+    if (!tab || tab.offsetWidth === 0) return;
+    const x = tab.offsetLeft - tablist.scrollLeft;
+    const width = tab.offsetWidth;
+    const to = { transform: `translateX(${String(x)}px)`, width: `${String(width)}px` };
+    if (!placed || reducedMotion()) {
+      glow.style.transform = to.transform;
+      glow.style.width = to.width;
+    } else {
+      animate(glow, to, uiSpring());
+    }
+    placed = true;
+  };
+  onMount(() => {
+    const resize = new ResizeObserver(() => {
+      placed = false;
+      placeGlow();
+    });
+    resize.observe(tablist);
+    onCleanup(() => {
+      resize.disconnect();
+    });
+  });
+  createEffect(on(() => props.view, placeGlow, { defer: true }));
+  // Arming throws a ring of sparks off the knob.
+  createEffect(
+    on(
+      () => online() && armed(),
+      (now, before) => {
+        if (now && before === false) burst(knob);
+      },
+      { defer: true },
+    ),
+  );
 
   return (
     <header class="top" classList={{ armed: armed() && online(), offline: !online() }}>
@@ -70,28 +132,38 @@ export function TopBar(props: Props) {
           viewBox="0 0 24 24"
           fill="none"
           stroke="currentColor"
-          stroke-width="1.6"
+          stroke-width="1.4"
           aria-hidden="true"
         >
           <path d="M9 3h6M10 3v6.5L4.6 18.4A1.7 1.7 0 0 0 6 21h12a1.7 1.7 0 0 0 1.4-2.6L14 9.5V3" />
           <path d="M7.5 15h9" />
         </svg>
-        <span class="disp">VULNA</span>
-        <Show when={props.status}>{(s) => <span class="ver">v{s().version}</span>}</Show>
+        <span class="wordmark">vulna</span>
+        <Show when={props.status}>{(s) => <span class="ver mono">v{s().version}</span>}</Show>
       </div>
       <Show when={props.status}>
         {(s) => (
           <div class="route mono">
-            <span>proxy</span>
-            <b>{host(s().proxy_url)}</b>
+            <span class="route-l">proxy</span>
+            <b title={s().proxy_url}>{host(s().proxy_url)}</b>
             <span aria-hidden="true">&rarr;</span>
             <span class="sr-only">forwards to</span>
             <b>{upstream()}</b>
+            {/* The clipboard is there on secure pages only, such as localhost. */}
+            <Show when={canCopy}>
+              <button type="button" class="icon-btn route-copy" onClick={copyProxy}>
+                <IconCopy size={15} strokeWidth={1.5} aria-hidden="true" />
+                <span class="sr-only">Copy the proxy address</span>
+              </button>
+            </Show>
+            <span class="route-copied" role="status">
+              {copied() ? "Copied" : ""}
+            </span>
           </div>
         )}
       </Show>
       <nav class="tabs">
-        <div role="tablist" aria-label="Views" class="tablist" onKeyDown={onTabKey}>
+        <div role="tablist" aria-label="Views" class="tablist" ref={tablist} onKeyDown={onTabKey}>
           <For each={VIEWS}>
             {(v) => (
               <button
@@ -110,19 +182,9 @@ export function TopBar(props: Props) {
               </button>
             )}
           </For>
+          <span class="tab-glow" ref={glow} aria-hidden="true" />
         </div>
       </nav>
-      <button
-        type="button"
-        class="palette-open mono"
-        onClick={() => {
-          props.onPalette();
-        }}
-        aria-keyshortcuts="Meta+K Control+K"
-      >
-        {isMac() ? "⌘K" : "Ctrl K"}
-        <span class="sr-only"> Open the command palette</span>
-      </button>
       <Show when={props.connection !== "open"}>
         <span class="conn mono" role="status">
           {props.connection === "connecting" && !props.status
@@ -130,40 +192,69 @@ export function TopBar(props: Props) {
             : "lost connection, retrying"}
         </span>
       </Show>
-      <div class="arm-wrap">
+      <div class="top-actions">
         <button
           type="button"
-          class="arm"
-          role="switch"
-          aria-checked={online() && armed()}
-          aria-label="Arm Vulna"
-          aria-describedby={props.armError ? "arm-error" : "arm-sub"}
+          class="top-add"
           disabled={!online()}
-          aria-busy={arming()}
           onClick={() => {
-            // Not `disabled` while the request runs: that would drop focus.
-            if (!arming()) void toggleArm();
+            props.onAddModule();
           }}
         >
-          <span class="arm-track" aria-hidden="true">
-            <span class="arm-knob" />
-          </span>
-          <span class="arm-text">
-            <span class="disp" aria-hidden="true">
-              {online() ? (armed() ? "ARMED" : "SAFE") : "?"}
-            </span>
-            <span class="lbl" id="arm-sub">
-              {online() ? (armed() ? "breaking traffic" : "traffic untouched") : "state unknown"}
-            </span>
-          </span>
+          <IconPlus size={18} strokeWidth={1.6} aria-hidden="true" />
+          <span class="top-add-l">Add module</span>
+          <span class="sr-only"> (opens the command palette)</span>
         </button>
-        <Show when={props.armError}>
-          {(message) => (
-            <p class="field-error arm-error" role="alert" id="arm-error">
-              {message()}
-            </p>
-          )}
-        </Show>
+        <button
+          type="button"
+          class="palette-open mono"
+          onClick={() => {
+            props.onPalette();
+          }}
+          aria-keyshortcuts="Meta+K Control+K"
+        >
+          <span class="palette-keys" aria-hidden="true">
+            <Show when={isMac()} fallback="Ctrl K">
+              <IconCommand size={14} strokeWidth={1.6} />K
+            </Show>
+          </span>
+          <span class="sr-only"> Open the command palette</span>
+        </button>
+        <div class="arm-wrap">
+          <button
+            type="button"
+            class="arm"
+            role="switch"
+            aria-checked={online() && armed()}
+            aria-label="Arm Vulna"
+            aria-describedby={props.armError ? "arm-error" : "arm-sub"}
+            disabled={!online()}
+            aria-busy={arming()}
+            onClick={() => {
+              // Not `disabled` while the request runs: that would drop focus.
+              if (!arming()) void toggleArm();
+            }}
+          >
+            <span class="arm-track" aria-hidden="true">
+              <span class="arm-knob" ref={knob} />
+            </span>
+            <span class="arm-text">
+              <span class="arm-state" aria-hidden="true">
+                {online() ? (armed() ? "ARMED" : "SAFE") : "?"}
+              </span>
+              <span class="lbl" id="arm-sub">
+                {online() ? (armed() ? "breaking traffic" : "traffic untouched") : "state unknown"}
+              </span>
+            </span>
+          </button>
+          <Show when={props.armError}>
+            {(message) => (
+              <p class="field-error arm-error" role="alert" id="arm-error">
+                {message()}
+              </p>
+            )}
+          </Show>
+        </div>
       </div>
     </header>
   );

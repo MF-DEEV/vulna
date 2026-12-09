@@ -2,7 +2,8 @@ import { createEffect, createMemo, on, onCleanup, onMount } from "solid-js";
 import uPlot from "uplot";
 import "uplot/dist/uPlot.min.css";
 import type { RequestEvent } from "../bindings/RequestEvent";
-import { chaosLabel, formatMs, isBroken } from "../lib/events";
+import { chaosLabel, formatMs, isBroken, statusText } from "../lib/events";
+import { token } from "../lib/tokens";
 
 const WINDOW_S = 60;
 const Y_MIN = 10;
@@ -23,11 +24,6 @@ interface Props {
 
 /** Longest mark label drawn on the chart, in characters. */
 const MARK_CHARS = 28;
-
-function token(name: string, fallback: string): string {
-  const value = getComputedStyle(document.documentElement).getPropertyValue(name).trim();
-  return value || fallback;
-}
 
 function hatchPattern(ctx: CanvasRenderingContext2D, color: string): CanvasPattern | null {
   const size = Math.round(6 * uPlot.pxRatio);
@@ -71,11 +67,15 @@ export function Scope(props: Props) {
   };
 
   onMount(() => {
-    const fg = token("--fg", "#ededed");
-    const muted = token("--muted", "#8f8f8f");
-    const passed = token("--chart-pass", "#6b6b6b");
-    const grid = token("--line", "#222");
-    const bg = token("--panel", "#101010");
+    const fg = token("--fg", "#e6e7ec");
+    const muted = token("--muted", "#9093a0");
+    const mark = token("--chart-mark", "#7c7f8b");
+    const passed = token("--chart-pass", "#3f8c98");
+    const broken = token("--chart-broken", "#ff6d58");
+    const pick = token("--chart-pick", "#e6f86a");
+    const pickInk = token("--lime-ink", "#1c2105");
+    const grid = token("--chart-grid", "#202128");
+    const bg = token("--panel", "#15161b");
     const mono = token("--f-mono", "monospace");
     const font = `11px ${token("--f-mono", "monospace")}`;
     let hatch: CanvasPattern | null = null;
@@ -85,7 +85,7 @@ export function Scope(props: Props) {
       const { left, top, width, height } = u.bbox;
       const base = top + height;
       const px = uPlot.pxRatio;
-      hatch ??= hatchPattern(ctx, fg);
+      hatch ??= hatchPattern(ctx, broken);
       ctx.save();
       ctx.beginPath();
       ctx.rect(left, top, width, height);
@@ -102,7 +102,7 @@ export function Scope(props: Props) {
       for (const m of [...props.marks].reverse()) {
         const x = Math.round(u.valToPos(m.atMs / 1000, "x", true)) + 0.5;
         if (x < left || x > left + width) continue;
-        ctx.strokeStyle = muted;
+        ctx.strokeStyle = mark;
         ctx.lineWidth = px;
         ctx.setLineDash([6 * px, 3 * px]);
         ctx.beginPath();
@@ -139,21 +139,41 @@ export function Scope(props: Props) {
           continue;
         }
         const w = 5 * px;
-        ctx.fillStyle = hatch ?? fg;
+        ctx.fillStyle = hatch ?? broken;
         ctx.fillRect(x - 2 * px, base - h, w, h);
-        ctx.fillStyle = fg;
+        ctx.fillStyle = broken;
         ctx.fillRect(x - 2 * px, base - h, w, 2 * px);
       }
+      // The picked request: a dashed lime line, a point on its stick and a tag,
+      // like the highlighted point on the Throughput chart.
       const sel = props.selected;
       if (sel) {
         const x = Math.round(u.valToPos(sel.started_at_ms / 1000, "x", true)) + 0.5;
-        ctx.strokeStyle = fg;
+        const injectedError = sel.applied.some((a) => a.module === "error");
+        const y = injectedError
+          ? top
+          : u.valToPos(Math.min(Y_MAX, Math.max(Y_MIN, sel.total_ms)), "y", true);
+        ctx.strokeStyle = pick;
         ctx.lineWidth = px;
         ctx.setLineDash([3 * px, 3 * px]);
         ctx.beginPath();
         ctx.moveTo(x, top);
         ctx.lineTo(x, base);
         ctx.stroke();
+        ctx.setLineDash([]);
+        if (x >= left && x <= left + width) {
+          const size = 7 * px;
+          ctx.fillStyle = pick;
+          ctx.fillRect(x - size / 2, y - size / 2, size, size);
+          const text = `${statusText(sel)}  ${formatMs(sel.total_ms)}`;
+          const tw = ctx.measureText(text).width + 10 * px;
+          const tx = Math.min(left + width - tw, Math.max(left, x + 8 * px));
+          const ty = Math.max(top + 2 * px, Math.min(base - 18 * px, y - 8 * px));
+          ctx.fillStyle = pick;
+          ctx.fillRect(tx, ty, tw, 16 * px);
+          ctx.fillStyle = pickInk;
+          ctx.fillText(text, tx + 5 * px, ty + 2.5 * px);
+        }
       }
       ctx.restore();
     };

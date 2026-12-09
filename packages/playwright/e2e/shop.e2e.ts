@@ -296,5 +296,7 @@ test("the Device view frames the shop next to its traffic", async ({ page, vulna
   await expect(
     app.getByRole("heading", { name: "Something went wrong on our side" }),
   ).toBeVisible();
-  await expect(page.getByText("/api/products").first()).toBeVisible();
+  // The request log next to the screen; the Monitor's cards, hidden here, name the path too.
+  const log = page.getByRole("listbox", { name: /^Requests, newest first/ });
+  await expect(log.getByText("/api/products").first()).toBeVisible();
 });

@@ -16,8 +16,10 @@ export default defineConfig({
     target: "es2022",
     // Keep every asset a real file: the panel's CSP allows fonts from 'self' only.
     assetsInlineLimit: 0,
-    // The panel has no dynamic imports, so Vite's preload polyfill would be
-    // dead code (and third-party code to list in the notices).
+    // Every browser that runs this bundle supports modulepreload, so Vite's
+    // polyfill would be dead code. The WebGL scenes are separate chunks loaded
+    // with import(), for which Vite adds a small helper of its own; the notices
+    // (scripts/notices/npm.ts) list it.
     modulePreload: { polyfill: false },
   },
 });
