@@ -16,7 +16,10 @@ use hyper_util::{
     client::legacy::Client,
     rt::{TokioExecutor, TokioIo},
 };
-use tokio::{net::TcpListener, sync::oneshot};
+use tokio::{
+    net::{TcpListener, TcpSocket},
+    sync::oneshot,
+};
 use tokio_tungstenite::tungstenite::Message;
 use vulna_core::{
     BodyState, Engine, EventSink, Exchange, Module, Percent, RequestEvent, RuleConfig, RuleSet,
@@ -418,9 +421,7 @@ async fn safe_mode_leaves_traffic_alone() {
 
 #[tokio::test]
 async fn reports_unreachable_upstreams() {
-    let closed = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let dead = closed.local_addr().unwrap();
-    drop(closed);
+    let (_refusing, dead) = refusing_addr();
     let live = spawn_http_upstream().await;
     let h = Harness::start(
         vec![
@@ -637,9 +638,7 @@ async fn injected_error_on_a_websocket_is_a_plain_response() {
 
 #[tokio::test]
 async fn injected_error_still_applies_when_the_upstream_is_down() {
-    let closed = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let dead = closed.local_addr().unwrap();
-    drop(closed);
+    let (_refusing, dead) = refusing_addr();
     let h = Harness::start(
         vec![upstream("dead", dead, "/")],
         vec![rule(
@@ -1558,4 +1557,13 @@ async fn a_scenario_changes_traffic_at_its_block_times() {
 
     at(1050).await;
     assert_eq!(player.playback().state, vulna_core::PlaybackState::Stopped);
+}
+
+/// An address that refuses connections while the socket lives: bound but never
+/// listening, so no other test can take the port in the meantime.
+fn refusing_addr() -> (TcpSocket, SocketAddr) {
+    let socket = TcpSocket::new_v4().unwrap();
+    socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let addr = socket.local_addr().unwrap();
+    (socket, addr)
 }
