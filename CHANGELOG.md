@@ -48,7 +48,6 @@ The first release: a local reverse proxy and web panel for breaking an app's API
 - macOS and Linux only.
 - The iOS Simulator is view-only, and a physical iPhone isn't supported.
 - The control API has no authentication. Keep it on `127.0.0.1`.
-- Chromium records a phone at 1x ([#41](https://github.com/MF-DEEV/vulna/issues/41)).
 
 ### Elsewhere in the repository
 
