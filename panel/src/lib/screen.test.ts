@@ -5,7 +5,7 @@ import {
   keyText,
   modifiersOf,
   momentOf,
-  parseFrame,
+  parseStreamMessage,
   sameViewport,
   screenshotFor,
   screenshotUrl,
@@ -73,14 +73,45 @@ describe("screen", () => {
     });
   });
 
-  test("reads frames off the stream", () => {
-    const buf = new ArrayBuffer(11);
-    new DataView(buf).setBigUint64(0, 1_796_793_764_880n, true);
-    new Uint8Array(buf).set([0xff, 0xd8, 0xff], 8);
-    const frame = parseFrame(buf);
-    expect(frame?.atMs).toBe(1_796_793_764_880);
-    expect(frame?.jpeg.size).toBe(3);
-    expect(parseFrame(new ArrayBuffer(8))).toBeNull();
+  test("reads the device stream", () => {
+    const at = 1_796_793_764_880n;
+    const jpeg = new ArrayBuffer(12);
+    new DataView(jpeg).setBigUint64(1, at, true);
+    new Uint8Array(jpeg).set([0xff, 0xd8, 0xff], 9);
+    const frame = parseStreamMessage(jpeg);
+    expect(frame?.kind).toBe("jpeg");
+    expect(frame?.kind === "jpeg" && frame.jpeg.size).toBe(3);
+
+    const codec = "avc1.42c029";
+    const config = new Uint8Array(18 + codec.length + 2);
+    const view = new DataView(config.buffer);
+    config[0] = 1;
+    view.setBigUint64(1, at, true);
+    view.setUint32(9, 576, true);
+    view.setUint32(13, 1280, true);
+    config[17] = codec.length;
+    config.set(new TextEncoder().encode(codec), 18);
+    config.set([0x67, 0x42], 18 + codec.length);
+    const parsed = parseStreamMessage(config.buffer);
+    expect(parsed?.kind === "config" && parsed.config).toMatchObject({
+      codec,
+      width: 576,
+      height: 1280,
+    });
+    expect(parsed?.kind === "config" && [...parsed.config.data]).toEqual([0x67, 0x42]);
+
+    const packet = new Uint8Array(12);
+    packet[0] = 2;
+    new DataView(packet.buffer).setBigUint64(1, at, true);
+    packet[9] = 1;
+    packet.set([7, 8], 10);
+    const p = parseStreamMessage(packet.buffer);
+    expect(p?.kind === "packet" && p.packet.key).toBe(true);
+    expect(p?.kind === "packet" && p.packet.atMs).toBe(Number(at));
+    expect(parseStreamMessage(new ArrayBuffer(9))).toBeNull();
+    const unknown = new Uint8Array(10);
+    unknown[0] = 9;
+    expect(parseStreamMessage(unknown.buffer)).toBeNull();
   });
 
   test("finds a request's screenshot in its own run", () => {

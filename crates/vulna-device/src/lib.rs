@@ -1,20 +1,28 @@
 //! The Device view's screens.
 //!
 //! A [`Device`] launches a headless Chromium ([`chromium`]) with a fresh
-//! profile, drives it over the devtools protocol ([`cdp`]), streams the frames
-//! it paints and keeps them in a [`Recording`], so the panel can show what the
-//! app looked like at the moment of any request. With screenshots on, it also
-//! keeps the screen from just after each request a module fired on.
+//! profile and drives it over the devtools protocol ([`cdp`]), or mirrors an
+//! Android device with scrcpy's server ([`android`]). It streams the screen
+//! and records it, as JPEG frames ([`Recording`]) or as H.264 ([`video`]), so
+//! the panel can show what the app looked like at the moment of any request.
+//! With screenshots on, it also keeps the screen from just after each request
+//! a module fired on.
 
+pub mod android;
 pub mod cdp;
 pub mod chromium;
 mod device;
 pub mod recording;
 pub mod types;
+pub mod video;
 
-pub use device::{Device, DeviceError, DeviceUpdate, SCREENSHOT_INTERVAL, SCREENSHOT_SETTLE};
+pub use device::{
+    CLIP_TYPE, Device, DeviceError, DeviceOptions, DeviceUpdate, Moment, SCREENSHOT_INTERVAL,
+    SCREENSHOT_SETTLE, StreamItem,
+};
 pub use recording::{Frame, Pick, Recording};
 pub use types::{
-    BrowserState, DeviceCommand, DeviceStatus, RecordingInfo, ScreenshotInfo, ScreenshotSettings,
-    ScreenshotsRequest, StartBrowserRequest, Viewport,
+    AndroidTools, BrowserState, DeviceCommand, DeviceSource, DeviceStatus, RecordingInfo,
+    ScreenshotInfo, ScreenshotSettings, ScreenshotsRequest, StartAndroidRequest,
+    StartBrowserRequest, Viewport,
 };

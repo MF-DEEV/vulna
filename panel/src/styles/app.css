@@ -946,6 +946,22 @@ a.chip {
 .dv-error::before {
   content: none;
 }
+.dv-devices {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--muted);
+}
+.dv-devices select {
+  flex: 1;
+  min-width: 0;
+  min-height: 40px;
+  padding: 0 8px;
+  color: var(--fg);
+  background: var(--panel);
+  border: 1px solid var(--line-2);
+}
 .dv-missing {
   position: absolute;
   inset: 0;
@@ -1042,7 +1058,7 @@ a.chip {
 .dv-shot:hover {
   border-color: var(--fg);
 }
-.dv-shot img {
+.dv-shot canvas {
   display: block;
   width: 100%;
   aspect-ratio: 9 / 16;
@@ -1070,7 +1086,7 @@ a.chip {
 .d-screen {
   margin: 10px 0 0;
 }
-.d-screen img {
+.d-screen canvas {
   display: block;
   max-width: 100%;
   max-height: 360px;

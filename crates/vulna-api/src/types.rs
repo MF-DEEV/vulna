@@ -135,7 +135,7 @@ pub struct ApiErrorBody {
 #[ts(export)]
 pub enum ServerMessage {
     Hello {
-        status: Status,
+        status: Box<Status>,
         rules: Vec<RuleConfig>,
         scenarios: Vec<ScenarioConfig>,
         events: Vec<RequestEvent>,

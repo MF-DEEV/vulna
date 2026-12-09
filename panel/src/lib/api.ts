@@ -1,4 +1,5 @@
 import type { ApiErrorBody } from "../bindings/ApiErrorBody";
+import type { AndroidDevice } from "../bindings/AndroidDevice";
 import type { CapturedExchange } from "../bindings/CapturedExchange";
 import type { DeviceCommand } from "../bindings/DeviceCommand";
 import type { DeviceStatus } from "../bindings/DeviceStatus";
@@ -8,6 +9,7 @@ import type { MutatePreviewRequest } from "../bindings/MutatePreviewRequest";
 import type { MutationPreview } from "../bindings/MutationPreview";
 import type { Playback } from "../bindings/Playback";
 import type { ScenarioConfig } from "../bindings/ScenarioConfig";
+import type { StartAndroidRequest } from "../bindings/StartAndroidRequest";
 import type { StartBrowserRequest } from "../bindings/StartBrowserRequest";
 import type { StartRequest } from "../bindings/StartRequest";
 import type { RuleConfig } from "../bindings/RuleConfig";
@@ -107,6 +109,9 @@ export const api = {
   startBrowser: (request: StartBrowserRequest) =>
     call<DeviceStatus>("POST", "/api/device/browser", request),
   stopBrowser: () => call<DeviceStatus>("DELETE", "/api/device/browser"),
+  startAndroid: (request: StartAndroidRequest) =>
+    call<DeviceStatus>("POST", "/api/device/android", request),
+  androidDevices: () => call<AndroidDevice[]>("GET", "/api/device/android/devices"),
   deviceCommand: (command: DeviceCommand) =>
     call<undefined>("POST", "/api/device/command", command),
   setScreenshots: (enabled: boolean) =>

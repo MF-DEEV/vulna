@@ -7,7 +7,10 @@ import {
   onCleanup,
   onMount,
   Show,
+  untrack,
 } from "solid-js";
+import type { AndroidDevice } from "../bindings/AndroidDevice";
+import type { DeviceSource } from "../bindings/DeviceSource";
 import type { DeviceStatus } from "../bindings/DeviceStatus";
 import type { Viewport } from "../bindings/Viewport";
 import type { ScreenshotInfo } from "../bindings/ScreenshotInfo";
@@ -27,6 +30,8 @@ import {
   viewportFor,
   type ScreenSocket,
 } from "../lib/screen";
+import { canDecodeVideo, LiveDecoder, loadFrame } from "../lib/video";
+import { FrameImage } from "./FrameImage";
 
 /** A moment to show, from a picked request; `key` changes on every pick. */
 export interface Seek {
@@ -41,12 +46,16 @@ export interface Mark {
 
 const BUTTONS = ["left", "middle", "right"] as const;
 
+const NAMES: Record<DeviceSource, string> = { chromium: "Chromium", android: "the Android device" };
+
 /**
- * The app in Vulna's own headless Chromium: the live screen, which takes
- * pointer and keyboard input, and the recording behind it, which a picked
- * request seeks to.
+ * The app on a device: Vulna's own headless Chromium, or an Android phone or
+ * emulator. The live screen takes pointer and keyboard input, and the
+ * recording behind it is what a picked request seeks to.
  */
-export function BrowserScreen(props: {
+export function DeviceScreen(props: {
+  /** Which device this screen drives. */
+  source: DeviceSource;
   device: DeviceStatus;
   online: boolean;
   frontendUrl: string | null;
@@ -72,9 +81,14 @@ export function BrowserScreen(props: {
     });
   });
 
+  /** The device status is this source's: the one running, or the last one. */
+  const mine = () => props.device.source === null || props.device.source === props.source;
   // A memo: every status update brings a new `device`, and effects that only
-  // care whether the browser runs (the live socket) must not rerun for it.
-  const running = createMemo(() => props.device.browser === "running");
+  // care whether the device runs (the live socket) must not rerun for it.
+  const running = createMemo(() => mine() && props.device.browser === "running");
+  const busyElsewhere = () =>
+    !mine() && (props.device.browser === "running" || props.device.browser === "starting");
+  const android = () => props.source === "android";
   const viewport = () => viewportFor(props.preset, props.rotated, box());
   const [error, setError] = createSignal<string | null>(null);
   const [busy, setBusy] = createSignal(false);
@@ -93,20 +107,20 @@ export function BrowserScreen(props: {
   /** The size the last drawn frame came in, in device pixels. */
   const [drawn, setDrawn] = createSignal<Size | null>(null);
   let drawing = 0;
-  const draw = async (jpeg: Blob) => {
+  const paint = (image: CanvasImageSource, width: number, height: number) => {
+    if (canvas.width !== width || canvas.height !== height) {
+      canvas.width = width;
+      canvas.height = height;
+    }
+    canvas.getContext("2d")?.drawImage(image, 0, 0, width, height);
+    setDrawn({ width, height });
+  };
+  /** Draws a bitmap, unless a newer one was asked for meanwhile. */
+  const draw = async (image: Blob | Promise<ImageBitmap>) => {
     const ticket = ++drawing;
     try {
-      const bitmap = await createImageBitmap(jpeg);
-      if (ticket !== drawing) {
-        bitmap.close();
-        return;
-      }
-      if (canvas.width !== bitmap.width || canvas.height !== bitmap.height) {
-        canvas.width = bitmap.width;
-        canvas.height = bitmap.height;
-      }
-      canvas.getContext("2d")?.drawImage(bitmap, 0, 0);
-      setDrawn({ width: bitmap.width, height: bitmap.height });
+      const bitmap = await (image instanceof Blob ? createImageBitmap(image) : image);
+      if (ticket === drawing) paint(bitmap, bitmap.width, bitmap.height);
       bitmap.close();
     } catch {
       // A frame that doesn't decode is skipped; the next one replaces it.
@@ -125,6 +139,8 @@ export function BrowserScreen(props: {
   const [missing, setMissing] = createSignal(false);
   /** The newest live frame, drawn again when the screen goes back to live. */
   let lastLive: Blob | null = null;
+  let lastVideo: VideoFrame | null = null;
+  onCleanup(() => lastVideo?.close());
   /**
    * Back to the live screen. Chromium sends a frame only when the page
    * repaints, so the newest one is drawn now; a frame still being fetched for
@@ -135,7 +151,9 @@ export function BrowserScreen(props: {
     setMissing(false);
     setReplayAt(null);
     setShownAt(null);
-    if (lastLive) void draw(lastLive);
+    drawing++;
+    if (lastVideo) paint(lastVideo, lastVideo.displayWidth, lastVideo.displayHeight);
+    else if (lastLive) void draw(lastLive);
   };
   const showFrame = async (atMs: number, pick: "at" | "prev" | "next") => {
     const ticket = ++fetching;
@@ -154,11 +172,11 @@ export function BrowserScreen(props: {
       }
       setMissing(false);
       const at = Number(res.headers.get("x-vulna-frame-at") ?? atMs);
-      const jpeg = await res.blob();
+      const frame = loadFrame(res);
       if (ticket !== fetching) return;
       setShownAt(at);
       if (pick !== "at") setReplayAt(at);
-      await draw(jpeg);
+      await draw(frame);
     } catch {
       // Vulna is away; the screen keeps what it had.
     }
@@ -169,6 +187,7 @@ export function BrowserScreen(props: {
     }),
   );
   const span = createMemo(() => {
+    if (!mine()) return null;
     const from = props.device.recording.from_ms ?? firstLive();
     const to = Math.max(props.device.recording.to_ms ?? 0, liveAt() ?? 0);
     return from === null || to < from ? null : { from, to };
@@ -196,18 +215,44 @@ export function BrowserScreen(props: {
   let socket: ScreenSocket | undefined;
   createEffect(() => {
     if (!running() || !props.online) return;
-    const live = openScreen(
+    const decoder = new LiveDecoder(
       (frame) => {
-        setLiveAt(frame.atMs);
-        lastLive = frame.jpeg;
-        if (firstLive() === null) setFirstLive(frame.atMs);
-        if (replayAt() === null) void draw(frame.jpeg);
+        lastVideo?.close();
+        lastVideo = frame;
+        if (untrack(replayAt) === null) {
+          drawing++;
+          paint(frame, frame.displayWidth, frame.displayHeight);
+        }
+      },
+      (message) => setError(`The screen could not be decoded: ${message}`),
+    );
+    const seen = (atMs: number) => {
+      setLiveAt(atMs);
+      if (firstLive() === null) setFirstLive(atMs);
+    };
+    const live = openScreen(
+      (message) => {
+        switch (message.kind) {
+          case "jpeg":
+            seen(message.atMs);
+            lastLive = message.jpeg;
+            if (untrack(replayAt) === null) void draw(message.jpeg);
+            break;
+          case "config":
+            decoder.configure(message.config);
+            break;
+          case "packet":
+            seen(message.packet.atMs);
+            decoder.decode(message.packet);
+            break;
+        }
       },
       (message) => setError(message),
     );
     socket = live;
     onCleanup(() => {
       live.close();
+      decoder.close();
       if (socket === live) socket = undefined;
     });
   });
@@ -220,6 +265,8 @@ export function BrowserScreen(props: {
   let resize: ReturnType<typeof setTimeout> | undefined;
   const resizeTo = (wanted: Viewport, force: boolean) => {
     clearTimeout(resize);
+    // An Android device keeps its own screen size.
+    if (android()) return;
     resize = setTimeout(() => {
       if (!running() || (!force && sameViewport(props.device.viewport, wanted))) return;
       void api.deviceCommand({ type: "viewport", viewport: wanted }).then((r) => {
@@ -252,12 +299,38 @@ export function BrowserScreen(props: {
     clearTimeout(resize);
   });
 
+  /** Android devices adb sees, and the one picked. */
+  const [devices, setDevices] = createSignal<AndroidDevice[]>([]);
+  const [serial, setSerial] = createSignal<string | null>(null);
+  const listDevices = async () => {
+    const r = await api.androidDevices();
+    if (!r.ok) {
+      setError(r.message);
+      return;
+    }
+    setDevices(r.value);
+    const ready = r.value.filter((d) => d.state === "device");
+    if (!ready.some((d) => d.serial === serial())) setSerial(ready[0]?.serial ?? null);
+  };
+  createEffect(() => {
+    if (android() && props.online && props.device.android.adb) void listDevices();
+  });
+
   const start = async () => {
     setBusy(true);
     const url = startUrl(props.frontendUrl);
-    // A stage not laid out yet has no size to fill.
-    const start = visible() ? viewport() : viewportFor("laptop", false, box());
-    const r = await api.startBrowser({ viewport: start, ...(url ? { url } : {}) });
+    let r;
+    if (android()) {
+      const picked = serial();
+      r = await api.startAndroid({
+        ...(picked ? { serial: picked } : {}),
+        ...(url ? { url } : {}),
+      });
+    } else {
+      // A stage not laid out yet has no size to fill.
+      const start = visible() ? viewport() : viewportFor("laptop", false, box());
+      r = await api.startBrowser({ viewport: start, ...(url ? { url } : {}) });
+    }
     setBusy(false);
     setError(r.ok ? null : r.message);
   };
@@ -342,8 +415,8 @@ export function BrowserScreen(props: {
 
   /** The screen in CSS pixels, fitted into the stage inside the bezel. */
   const fitted = createMemo(() => {
-    const b = presetInfo(props.preset).bezel;
-    const v = viewport();
+    const b = presetInfo(android() ? "phone" : props.preset).bezel;
+    const v = android() ? (props.device.viewport ?? viewport()) : viewport();
     const frame = drawn();
     // An older frame may have another shape than the current size.
     const natural =
@@ -389,7 +462,7 @@ export function BrowserScreen(props: {
           Reload
         </button>
         <label class="sr-only" for="dv-browser-address">
-          Address in Vulna's browser
+          {android() ? "Address to open on the device" : "Address in Vulna's browser"}
         </label>
         <input
           id="dv-browser-address"
@@ -405,15 +478,22 @@ export function BrowserScreen(props: {
           onInput={(ev) => setAddress(ev.currentTarget.value)}
         />
         <Show
-          when={running() || props.device.browser === "starting"}
+          when={mine() && (running() || props.device.browser === "starting")}
           fallback={
             <button
               type="button"
               class="btn"
-              disabled={busy() || !props.online || !props.device.chromium}
+              disabled={
+                busy() ||
+                !props.online ||
+                busyElsewhere() ||
+                (android()
+                  ? !props.device.android.adb || !props.device.android.scrcpy_server || !serial()
+                  : !props.device.chromium)
+              }
               onClick={() => void start()}
             >
-              Start Chromium
+              {android() ? "Mirror" : "Start Chromium"}
             </button>
           }
         >
@@ -427,7 +507,43 @@ export function BrowserScreen(props: {
           </button>
         </Show>
       </form>
-      <Show when={props.device.error}>
+      <Show when={android() && props.device.android.adb && !running()}>
+        <div class="dv-devices">
+          <label for="dv-device-pick">Device</label>
+          <select
+            id="dv-device-pick"
+            class="mono"
+            value={serial() ?? ""}
+            onChange={(ev) => setSerial(ev.currentTarget.value || null)}
+          >
+            <For each={devices()}>
+              {(d) => (
+                <option value={d.serial} disabled={d.state !== "device"}>
+                  {d.model ?? d.serial} ({d.serial}
+                  {d.state === "device" ? "" : `, ${d.state}`})
+                </option>
+              )}
+            </For>
+            <Show when={devices().length === 0}>
+              <option value="">No device connected</option>
+            </Show>
+          </select>
+          <button type="button" class="btn ghost" onClick={() => void listDevices()}>
+            Refresh
+          </button>
+        </div>
+      </Show>
+      <Show when={busyElsewhere() && props.device.source}>
+        {(other) => (
+          <p class="dv-note" role="status">
+            {NAMES[other()]} shows the app now. Stop it to use {NAMES[props.source]}.{" "}
+            <button type="button" class="btn ghost" onClick={() => void stop()}>
+              Stop {NAMES[other()]}
+            </button>
+          </p>
+        )}
+      </Show>
+      <Show when={mine() && props.device.error}>
         {(message) => (
           <p class="field-error dv-error" role="alert">
             {message()}
@@ -464,29 +580,19 @@ export function BrowserScreen(props: {
               <div class="dv-empty">
                 <div class="glyph" aria-hidden="true" />
                 <Show
-                  when={props.device.chromium}
-                  fallback={
-                    <>
-                      <p>No Chromium found.</p>
-                      <p>
-                        Install one with <code>npx playwright install chromium</code>, or start
-                        Vulna with <code>--chromium</code> and the path to one.
-                      </p>
-                    </>
-                  }
+                  when={android()}
+                  fallback={<ChromiumIntro chromium={props.device.chromium} />}
                 >
-                  <p>Vulna can run your app in a Chromium of its own.</p>
-                  <p>
-                    It records the screen as you use the app, so picking a request shows what the
-                    app looked like right after it. The browser gets a fresh profile each time.
-                  </p>
+                  <AndroidIntro
+                    ready={!!props.device.android.adb && !!props.device.android.scrcpy_server}
+                  />
                 </Show>
               </div>
             }
           >
             <div
               class="dv-device"
-              classList={{ [`dv-${props.preset}`]: true }}
+              classList={{ [`dv-${android() ? "phone" : props.preset}`]: true }}
               style={{
                 width: `${String(fitted().width + fitted().bezel * 2)}px`,
                 height: `${String(fitted().height + fitted().bezel * 2)}px`,
@@ -504,7 +610,7 @@ export function BrowserScreen(props: {
                 aria-roledescription={running() && live() ? "app screen" : undefined}
                 aria-label={
                   live()
-                    ? "Your app's screen. Pointer and keys go to the app; Tab moves on."
+                    ? `Your app's screen on ${NAMES[props.source]}. Pointer and keys go to the app; Tab moves on.`
                     : `Your app's screen at ${formatClock(shownAt() ?? replayAt() ?? 0)}`
                 }
                 style={{
@@ -632,6 +738,57 @@ export function BrowserScreen(props: {
   );
 }
 
+function ChromiumIntro(props: { chromium: string | null }) {
+  return (
+    <Show
+      when={props.chromium}
+      fallback={
+        <>
+          <p>No Chromium found.</p>
+          <p>
+            Install one with <code>npx playwright install chromium</code>, or start Vulna with{" "}
+            <code>--chromium</code> and the path to one.
+          </p>
+        </>
+      }
+    >
+      <p>Vulna can run your app in a Chromium of its own.</p>
+      <p>
+        It records the screen as you use the app, so picking a request shows what the app looked
+        like right after it. The browser gets a fresh profile each time.
+      </p>
+    </Show>
+  );
+}
+
+function AndroidIntro(props: { ready: boolean }) {
+  return (
+    <Show
+      when={props.ready}
+      fallback={
+        <>
+          <p>Android mirroring needs adb and scrcpy.</p>
+          <p>
+            Install them with <code>brew install scrcpy</code> and{" "}
+            <code>brew install --cask android-platform-tools</code>, or start Vulna with{" "}
+            <code>--adb</code> and <code>--scrcpy-server</code>.
+          </p>
+        </>
+      }
+    >
+      <p>Vulna can mirror an Android phone or emulator.</p>
+      <p>
+        It records the screen as you use the app and opens your frontend in the device's browser.
+        The device reaches Vulna's proxy and frontend as its own localhost. A phone needs USB
+        debugging on.
+      </p>
+      <Show when={!canDecodeVideo()}>
+        <p>This browser can't decode the device's screen; use a recent Chrome, Edge or Safari.</p>
+      </Show>
+    </Show>
+  );
+}
+
 function Gallery(props: {
   shots: readonly ScreenshotInfo[];
   onPick: (shot: ScreenshotInfo) => void;
@@ -660,10 +817,9 @@ function Gallery(props: {
                     props.onPick(shot);
                   }}
                 >
-                  <img
+                  <FrameImage
                     src={screenshotUrl(shot.id, shot.run_id)}
                     alt={`The app after ${shot.method} ${shot.path}`}
-                    loading="lazy"
                   />
                   <span class="dv-shot-meta mono">
                     <span>

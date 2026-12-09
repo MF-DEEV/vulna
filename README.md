@@ -28,6 +28,8 @@ listen = "127.0.0.1:8070"      # the default; --frontend-host and --frontend-por
 
 [device]
 chromium = "/path/to/chrome"   # optional, same as --chromium; Playwright's Chromium by default
+adb = "/path/to/adb"           # optional, same as --adb; the Android SDK's or the one on PATH by default
+scrcpy_server = "/path/to/scrcpy-server"  # optional, same as --scrcpy-server; the one beside scrcpy by default
 screenshots = false            # same as --screenshots when true
 
 [[upstream]]
@@ -287,7 +289,7 @@ For panel work, `bun run dev` in `panel/` serves it with hot reload and forwards
 
 The Device tab shows your app next to its traffic: the app's screen on the left, the chart and the request log on the right. Pick a request and its details open next to the screen (over it, on screens narrower than about 1360 px), so you can see what the app did with a 500 while the request is still in front of you. Esc or Close puts them away.
 
-The screen comes from one of two places, picked above it: Frame shows the app in a frame in the panel, and Chromium runs it in a browser of Vulna's own that records the screen, so picking a request shows what the app looked like right after it ([Chromium](#chromium) below).
+The screen comes from one of three places, picked above it: Frame shows the app in a frame in the panel, Chromium runs it in a browser of Vulna's own, and Android mirrors a phone or an emulator. Chromium and Android record the screen, so picking a request shows what the app looked like right after it ([Chromium](#chromium) and [Android](#android) below).
 
 Vulna serves your app's frontend on a port of its own, so it needs the frontend's address, its origin without a path:
 
@@ -313,6 +315,14 @@ Vulna records every frame the browser paints, with the time it was painted, and 
 
 Switch on "Screenshot when a module fires" (or start with `--screenshots`) and Vulna keeps the screen as it stood 0.6 s after every request a module fired on, at most one a second, up to 300 of them or 64 MiB. "Screenshots" shows them as a gallery of what the user saw at each 500, timeout or mangled response. Picking one shows its request and that moment in the recording. Like body capture, the switch is never saved to `vulna.toml`.
 
+### Android
+
+Pick Android above the screen to mirror an Android phone or emulator. Vulna does what scrcpy does, without scrcpy's window: it pushes the `scrcpy-server` that comes with scrcpy to the device, reads the screen as H.264 and sends touches and keys back. It needs adb and scrcpy (`brew install scrcpy` and `brew install --cask android-platform-tools` on macOS). It finds adb in the Android SDK (`ANDROID_HOME`, `ANDROID_SDK_ROOT`, `~/Library/Android/sdk`) or on `PATH`, and the server next to scrcpy (or in `SCRCPY_SERVER_PATH`); `--adb` and `--scrcpy-server` name them instead. The server must come from scrcpy 4 or later. Vulna asks scrcpy for its version, since the server refuses a client that names another. A phone needs USB debugging on.
+
+The view lists the devices adb sees; pick one and press Mirror. Vulna gives the device the proxy's and the frontend's ports as its own `localhost` (an adb reverse), so the app on the device calls `http://localhost:8080` like it does on your machine, and Mirror opens the frontend in the device's browser. Clicks and drags on the screen are a finger, the wheel scrolls, keys type into the device, and Back is the device's Back button. The address bar opens an address in the device's browser; it doesn't follow the device's own navigation. The device keeps its own screen size, so the size buttons are gone here.
+
+The recording keeps the H.264 the device sends, with the time each frame arrived, in the same 128 MiB, and the device sends a key frame every second. Vulna can't decode H.264 itself: a moment of the recording, and each screenshot, is a short clip from the key frame before it, which the panel decodes with the browser's video decoder (WebCodecs, in a recent Chrome, Edge or Safari). Seeking from a request, the gallery and the frame in the request's details work as they do for Chromium. Stop (or quitting Vulna) stops the server on the device and removes the port forwards; the server deletes itself from the device.
+
 The recording, the screenshots and the browser are served by the control API, which has no login. Anyone who can reach it can watch the screen, including what is typed into the app, and point the browser at any `http` or `https` address the machine running Vulna can reach. Keep the panel on `127.0.0.1` unless you trust the network.
 
 ## Control API
@@ -336,7 +346,7 @@ The control API runs next to the proxy, on `http://localhost:8090/api` by defaul
 | POST | `/api/playback/seek` | `{"at_ms": 12000}`, within the current pass |
 | POST | `/api/playback/loop` | `{"loop": false}`, for this run |
 
-The device calls answer 409 when there is no Chromium, when the browser is already running or starting (or isn't running, for a command), and when a start is cancelled; 422 for a viewport out of range or an address that isn't `http` or `https`; and 502 when Chromium fails to start or doesn't answer.
+The device calls answer 409 when there is no Chromium (or no adb and scrcpy), when a device is already running or starting (or none is, for a command), and when a start is cancelled; 422 for a viewport out of range, an address that isn't `http` or `https`, or no Android device connected (or several, and no serial); and 502 when Chromium or the Android device fails to start or doesn't answer.
 
 The playback calls answer with the player's new state. An unknown scenario gets a 404, a position past the end or a scenario with nothing to play a 422, and pause, resume, seek or loop with nothing loaded a 409. `active` holds block indices from 0. Between `playback` messages, which come when the player starts, stops, pauses, moves or crosses a block boundary, a client moves the playhead on by itself.
 | GET | `/api/events?limit=N&after=SEQ` | the newest requests, oldest first; with `after`, the next page after that `seq` (every event carries one) |
@@ -345,11 +355,13 @@ The playback calls answer with the player's new state. An unknown scenario gets 
 | GET | `/api/har?broken=true` | the requests in the log as a HAR 1.2 file to download; `broken=true` keeps only the ones a module fired on or whose body broke off |
 | GET | `/api/device` | the Device view's browser: its state, page, viewport, recording span and screenshot count |
 | POST, DELETE | `/api/device/browser` | `{"viewport": {"width": 390, "height": 844, "scale": 3, "mobile": true}, "url": "http://localhost:8070/"}` starts Chromium and answers once it runs (`url` is optional); DELETE stops it, or cancels a start |
+| POST, DELETE | `/api/device/android` | `{"serial": "emulator-5554", "url": "http://localhost:8070/"}` mirrors an Android device (both optional: the only device connected, and no page) and answers once it streams; DELETE stops it |
+| GET | `/api/device/android/devices` | the devices adb sees: `serial`, `state` (`device` when ready) and `model` |
 | POST | `/api/device/command` | input and navigation: `{"type": "navigate", "url": "..."}`, `reload`, `back`, `forward`, `viewport`, `mouse` and `key` |
-| GET | `/api/device/frame?at=MS&pick=at` | the recorded frame painted at or before Unix time `MS` as a JPEG (`pick=prev` or `next` steps), with its time in `x-vulna-frame-at`; 404 when nothing was recorded then |
+| GET | `/api/device/frame?at=MS&pick=at` | the recorded frame shown at Unix time `MS` (`pick=prev` or `next` steps), with its time in `x-vulna-frame-at`: a JPEG from Chromium, or from Android a clip (`application/x-vulna-clip`: the codec, the size, the SPS and PPS, and the H.264 frames from the last key frame up to that moment; `encode_clip` in `crates/vulna-device/src/video.rs` has the layout); 404 when nothing was recorded then |
 | GET, PUT | `/api/device/screenshots` | list the screenshots; `{"enabled": true}` switches them on |
 | GET | `/api/device/screenshots/{id}?run=RUN_ID` | one screenshot, as a JPEG; `run` is optional, as for request bodies |
-| GET | `/api/device/stream` | WebSocket: live frames as binary messages (the time as a little-endian `u64` of Unix milliseconds, then the JPEG); commands go the other way as text, and a command that fails comes back as `{"error": "..."}` |
+| GET | `/api/device/stream` | WebSocket: the live screen as binary messages, each a kind byte and the time (a little-endian `u64` of Unix milliseconds), then a JPEG (kind 0, Chromium), or the H.264 configuration (kind 1: width and height as `u32`, the codec string, the SPS and PPS) or a frame (kind 2: a key frame byte, then the H.264) from Android; commands go the other way as text, and a command that fails comes back as `{"error": "..."}` |
 | POST | `/api/mutate/preview` | `{"mutations": [...], "rate": 20, "seed": 7, "body": "<JSON text>"}`: the document mutated as a Mutate rule with those settings would, with the changes and the seed used (`seed` is optional) |
 | GET | `/api/ws` | WebSocket feed: a `hello` snapshot, then `event`, `body` (the body of a captured request ended, or a body broke off), `rules`, `scenarios`, `playback`, `armed`, `capture`, `device` and `screenshot` messages; a client that falls behind gets `lagged` followed by a fresh `hello` |
 

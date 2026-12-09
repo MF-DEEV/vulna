@@ -11,7 +11,7 @@ use tokio_util::sync::CancellationToken;
 use tracing_subscriber::EnvFilter;
 use vulna_api::{AppState, DEFAULT_EVENT_CAPACITY, FrontendInfo, ProxyInfo, UpstreamInfo};
 use vulna_core::{Engine, EventSink, Tee};
-use vulna_device::Device;
+use vulna_device::{Device, DeviceOptions};
 use vulna_proxy::{Frontend, Proxy, Upstreams};
 
 use crate::cli::Cli;
@@ -49,7 +49,6 @@ async fn bind(addr: SocketAddr, what: &str) -> anyhow::Result<(TcpListener, Sock
 
 async fn run(cli: Cli) -> anyhow::Result<()> {
     let config = cli.resolve_config()?;
-    let rules = config.rule_set()?;
     let upstreams = Upstreams::new(&config.upstreams).map_err(|e| match e {
         vulna_proxy::UpstreamError::Empty => anyhow::anyhow!(
             "no upstream configured: pass --target <URL> or add an [[upstream]] to vulna.toml"
@@ -57,11 +56,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
         other => other.into(),
     })?;
     let frontend = frontend(&config)?;
-    let device = device(&config)?;
-    let engine = Arc::new(Engine::new(rules, config.seed));
-    engine.set_armed(config.armed);
-    engine.set_capture(config.capture.enabled);
-    engine.set_max_body_bytes(config.capture.max_body_bytes());
+    let engine = engine(&config)?;
     let proxy = Proxy::new(Arc::clone(&engine), upstreams);
 
     let (proxy_listener, proxy_addr) = bind(config.proxy.listen, "proxy").await?;
@@ -74,6 +69,11 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
         None => None,
     };
 
+    let device = device(
+        &config,
+        proxy_addr.port(),
+        frontend.as_ref().map(|(_, _, addr)| addr.port()),
+    );
     let shutdown = CancellationToken::new();
     let state = AppState::new(
         Arc::clone(&engine),
@@ -95,7 +95,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
         panel_ui: panel::available(),
         upstreams: proxy.upstreams(),
         frontend: frontend.as_ref().map(|(f, _, addr)| (f, addr)),
-        chromium: device.status().chromium.as_deref(),
+        device: &device.status(),
         engine: &engine,
         scenarios: config.scenarios.len(),
         config: cli.config_source(),
@@ -168,17 +168,31 @@ fn frontend(config: &vulna_core::Config) -> anyhow::Result<Option<Frontend>> {
     Ok(Some(frontend))
 }
 
-/// The Device view's browser and screenshots. A Chromium named in the config
-/// or on the command line has to exist; otherwise Playwright's is used, if any.
-fn device(config: &vulna_core::Config) -> anyhow::Result<Arc<Device>> {
-    let configured = config.device.chromium.as_deref();
-    let chromium = vulna_device::chromium::find(configured);
-    if let Some(path) = configured
-        && chromium.is_none()
-    {
-        anyhow::bail!("no Chromium at {}", path.display());
-    }
-    Ok(Device::new(chromium, config.device.screenshots))
+/// The rule engine, as the config starts it.
+fn engine(config: &vulna_core::Config) -> anyhow::Result<Arc<Engine>> {
+    let engine = Arc::new(Engine::new(config.rule_set()?, config.seed));
+    engine.set_armed(config.armed);
+    engine.set_capture(config.capture.enabled);
+    engine.set_max_body_bytes(config.capture.max_body_bytes());
+    Ok(engine)
+}
+
+/// The Device view's browser, Android tools and screenshots: what the config
+/// names, else what Playwright, the Android SDK and scrcpy installed. An
+/// Android device reaches the proxy and the frontend as its own localhost,
+/// through adb.
+fn device(config: &vulna_core::Config, proxy: u16, frontend: Option<u16>) -> Arc<Device> {
+    let reverse = std::iter::once(proxy).chain(frontend).collect();
+    let chromium = vulna_device::chromium::find(config.device.chromium.as_deref());
+    let android = vulna_device::android::find_adb(config.device.adb.as_deref()).zip(
+        vulna_device::android::find_server(config.device.scrcpy_server.as_deref()),
+    );
+    Device::new(DeviceOptions {
+        chromium,
+        android: android.map(|(adb, server)| vulna_device::android::Tools { adb, server }),
+        reverse,
+        screenshots: config.device.screenshots,
+    })
 }
 
 /// What the control API reports about the proxy and the frontend.

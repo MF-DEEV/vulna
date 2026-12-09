@@ -17,7 +17,7 @@ use vulna_core::{
     BodyState, Config, Engine, EventSink, ProxyBody, RequestEvent, RuleSet, UpstreamOutcome, body,
     pipeline,
 };
-use vulna_device::Device;
+use vulna_device::{Device, DeviceOptions};
 
 struct Api {
     state: AppState,
@@ -75,7 +75,7 @@ impl Api {
             config.clone(),
             Vec::new(),
             100,
-            Device::new(None, false),
+            Device::new(DeviceOptions::default()),
             shutdown.clone(),
         );
         Self {

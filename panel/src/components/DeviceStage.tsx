@@ -18,7 +18,7 @@ import {
   type Size,
   type Source,
 } from "../lib/device";
-import { BrowserScreen, type Mark, type Seek } from "./BrowserScreen";
+import { DeviceScreen, type Mark, type Seek } from "./DeviceScreen";
 import { Choice } from "./Choice";
 
 function host(url: string): string {
@@ -57,7 +57,8 @@ export function DeviceStage(props: {
     on(
       () => props.seek,
       (seek) => {
-        if (seek && props.device?.recording.from_ms != null) setSource("chromium");
+        const recorded = props.device?.source;
+        if (seek && recorded && props.device?.recording.from_ms != null) setSource(recorded);
       },
     ),
   );
@@ -147,33 +148,36 @@ export function DeviceStage(props: {
           options={[
             { value: "frame", label: "Frame" },
             { value: "chromium", label: "Chromium" },
+            { value: "android", label: "Android" },
           ]}
           value={source()}
           disabled={false}
           onPick={setSource}
         />
-        <Choice
-          label="Screen size"
-          options={PRESETS.map((p) => ({ value: p.id, label: p.label }))}
-          value={preset()}
-          disabled={false}
-          onPick={(picked) => {
-            setPreset(picked);
-            setPicks((n) => n + 1);
-          }}
-        />
-        <button
-          type="button"
-          class="btn ghost dv-rotate"
-          aria-pressed={rotated()}
-          disabled={screen() === null}
-          onClick={() => {
-            setRotated((r) => !r);
-            setPicks((n) => n + 1);
-          }}
-        >
-          Rotate
-        </button>
+        <Show when={source() !== "android"}>
+          <Choice
+            label="Screen size"
+            options={PRESETS.map((p) => ({ value: p.id, label: p.label }))}
+            value={preset()}
+            disabled={false}
+            onPick={(picked) => {
+              setPreset(picked);
+              setPicks((n) => n + 1);
+            }}
+          />
+          <button
+            type="button"
+            class="btn ghost dv-rotate"
+            aria-pressed={rotated()}
+            disabled={screen() === null}
+            onClick={() => {
+              setRotated((r) => !r);
+              setPicks((n) => n + 1);
+            }}
+          >
+            Rotate
+          </button>
+        </Show>
         <Show when={source() === "frame" && load()}>
           <span class="dv-size mono">
             {Math.round(viewport().width)} × {Math.round(viewport().height)}
@@ -186,7 +190,8 @@ export function DeviceStage(props: {
         fallback={
           <Show when={props.device}>
             {(device) => (
-              <BrowserScreen
+              <DeviceScreen
+                source={source() === "android" ? "android" : "chromium"}
                 device={device()}
                 online={props.online}
                 frontendUrl={props.frontend?.url ?? null}

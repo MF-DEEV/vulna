@@ -5,6 +5,7 @@ import { describeThrottleTag, MUTATIONS } from "../lib/rules";
 import type { RequestEvent } from "../bindings/RequestEvent";
 import { formatBytes } from "../lib/diff";
 import { BodyDiff } from "./BodyDiff";
+import { FrameImage } from "./FrameImage";
 import {
   describeRule,
   formatClock,
@@ -262,7 +263,7 @@ export function Drawer(props: {
                 <section class="d-sec">
                   <h3 class="lbl">What the app showed</h3>
                   <figure class="d-screen">
-                    <img
+                    <FrameImage
                       src={screen().src}
                       alt={`The app's screen after ${e().method} ${e().path}`}
                     />
