@@ -49,6 +49,28 @@ jobs:
         run: |
           (cd panel && bun install --frozen-lockfile && bun run build)
           cargo test --locked -p vulna-cli panel
+      # Playwright runs on Node; the client needs its WebSocket and TypeScript support.
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      # The TypeScript packages run against the binary the tests above built.
+      - name: Packages
+        shell: bash
+        working-directory: packages
+        env:
+          VULNA_BIN: ${{ github.workspace }}/target/debug/vulna
+          # The runners' Chrome, so Playwright downloads no browser.
+          PLAYWRIGHT_CHROMIUM_PATH: ${{ runner.os == 'Linux' && '/usr/bin/google-chrome' || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' }}
+        run: |
+          bun install --frozen-lockfile
+          bun run typecheck
+          bun run lint
+          bun run format:check
+          bun run test
+          bun run test:e2e
+          # Again, attached to the Vulna that `vulna run` starts around the tests.
+          "$VULNA_BIN" run -q -c playwright/e2e/vulna.toml -t http://127.0.0.1:19131 \
+            -p 0 --panel-port 0 --expect 'requests>=5' -- bun run test:e2e
       - name: TypeScript bindings are up to date
         shell: bash
         run: |

@@ -11,3 +11,6 @@ node_modules/
 *.log
 .env
 .env.*
+
+/packages/**/test-results/
+/packages/**/playwright-report/
