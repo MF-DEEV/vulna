@@ -106,8 +106,9 @@ vulna/
     vulna-proxy/    HTTP/TCP layer
     vulna-api/      control API (axum, WS)
     vulna-device/   Device view: Chromium over CDP, Android over scrcpy, iOS Simulator screenshots, screen recording
-    vulna-cli/      binary, CLI, embedded panel
+    vulna-cli/      binary, CLI, embedded panel, `vulna run`
   panel/            SolidJS + Vite
+  packages/         TypeScript client, Playwright and Detox helpers (bun workspace)
   examples/         demo app to break
   docs/
 ```
@@ -165,7 +166,7 @@ Risk: scope can easily balloon, especially on iOS. That is why it is a separate 
 | **3. Data and network** | opt-in body capture for the drawer's before/after diff, bodies that break off reported as such, Mutate with a before/after preview, Drop, Timeout, Bandwidth, Offline, HAR export |
 | **4. Scenarios** | `[[scenario]]` in vulna.toml (blocks on network, API and data tracks, inline or referencing Rack rules), a player with pause, seek and loop that arms Vulna and goes ahead of the Rack, read-only presets, the Scenarios screen with a timeline editor, the running scenario and its block changes on the Monitor, ⌘K, import and export with the rules a scenario uses |
 | **5. Device** | iframe for web, Android via scrcpy, sync with the log, auto-screenshots; then the iOS simulator |
-| **6. CI** | `vulna run --scenario preset:subway-tunnel`, helpers for Playwright and Detox, session report |
+| **6. CI** | `vulna run --scenario preset:subway-tunnel -- <tests>`: a scenario played around a test command, a ready line and file, Ctrl-C and SIGTERM passed to the command's process group, documented exit codes and `--expect` checks; the session report (totals, endpoints, rules, the scenario timeline, the slowest and failed requests) as JSON, Markdown and JUnit, also at `/api/report`; a TypeScript client with Playwright and Detox helpers in `packages/`, private and used from source; an example GitHub Actions workflow. The Detox helper is tested against Vulna, not yet with a React Native app |
 | **7. Launch** | landing page (live traffic chart as the hero), documentation, demo app to break, publication |
 | Later | WASM plugins, session recording, physical iPhone, possibly a paid team version |
 
