@@ -169,8 +169,8 @@ export function Drawer(props: {
                 when={e().applied.length > 0}
                 fallback={
                   <p class="applied none">
-                    {e().body?.state === "failed"
-                      ? "None. No module fired on this request."
+                    {e().body?.state === "failed" || e().mutation
+                      ? "None. No module changed this request."
                       : "None. This request went straight through."}
                   </p>
                 }

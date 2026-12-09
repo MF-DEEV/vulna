@@ -18,7 +18,7 @@ pub use capture::{CaptureUpstream, CaptureUpstreamLayer};
 pub use decide::{Decide, DecideLayer};
 pub use error::{InjectError, InjectErrorLayer};
 pub use latency::{Latency, LatencyLayer};
-pub use mutate::{Mutate, MutateLayer};
+pub use mutate::{MUTATE_WAIT, Mutate, MutateLayer};
 pub use observe::{Observe, ObserveLayer};
 
 use crate::{engine::Engine, event::EventSink};

@@ -9,7 +9,7 @@ vulna --target https://api.example.com
 Point your app's API URL at the proxy (`http://localhost:8080` by default) and every request shows up in the terminal. Rules live in `vulna.toml` next to your app, so the whole team breaks things the same way:
 
 ```toml
-seed = 42                 # optional, makes probabilities reproducible
+seed = 42                 # optional, makes probabilities, jitter and mutations reproducible
 armed = false             # same as --arm when true
 
 [proxy]
@@ -72,12 +72,12 @@ A Mutate rule corrupts JSON responses. Each time it fires it changes about `rate
 | `wrong_type` | `42` becomes `"42"`, a string becomes a number, `true` becomes `"true"`, an array becomes an object and the other way round |
 | `missing_key` | the key disappears from its object |
 | `empty_array` | a non-empty array becomes `[]` |
-| `long_string` | a string becomes 10,000 characters long |
+| `long_string` | a string becomes at least 10,000 characters long, and always longer than it was |
 | `odd_chars` | a string gets emoji, a right-to-left override, zero-width spaces, combining marks, quotes and markup, or a NUL mixed in |
 
-Only bodies with a JSON `content-type` (`application/json`, `text/json` or `*+json`) are touched. Everything else passes through as is, and so do bodies over 8 MiB and responses an Error rule replaced. Nothing outside the changed values moves: key order, duplicate keys and numbers are written back exactly as the upstream sent them, only without whitespace. A gzip, deflate or br body is decoded first and sent uncompressed, with a new `content-length`, and without the upstream's `etag`. At most 500 values change per response.
+Only bodies with a JSON `content-type` (`application/json`, `text/json` or `*+json`) are touched. Everything else passes through as is, and so do bodies over 4 MiB, bodies that are not valid JSON or use an encoding Vulna can't decode (zstd), bodies that break off or are still streaming after 10 s, HEAD, 204, 206 and 304 responses, and responses an Error rule replaced. Nothing outside the changed values moves: key order, duplicate keys and numbers are written back exactly as the upstream sent them, only without whitespace. When a key appears twice, only the last one (the one parsers keep) is changed. A gzip, deflate or br body is decoded first and sent uncompressed. A mutated response gets a new `content-length` and `cache-control: no-store`, and loses the upstream's `etag`, `last-modified` and `expires`, so no cache keeps the corrupted copy. At most 500 values change per response, spread over the whole body, and strings stop getting longer once the body has grown by 2 MiB. Documents nested more than 128 levels deep are left alone.
 
-Without a `seed` on the rule, the changes come from the global `seed` (when set), so a run with the same requests in the same order is reproducible. With one, every response changes the same way. The log tags a mutated request `mutated 3`, and the detail drawer lists every changed value by JSON pointer (`/user/name null`). If a Mutate rule matched but had nothing to change (not JSON, say), the drawer says why and the request counts as untouched.
+Without a `seed` on the rule, the changes come from the global `seed` (when set), so a run with the same requests in the same order is reproducible. With one, every response changes the same way. The order of `mutations` doesn't matter. The log tags a mutated request `mutated 3`, and the detail drawer lists the changed values by JSON pointer (`/user/name null`), the first 50 of them. If a Mutate rule matched but had nothing to change (not JSON, say), the drawer says why and the request counts as untouched.
 
 WebSockets and server-sent events are passed through. A request is logged when its response headers go out. If the body then breaks off (the upstream closes the connection halfway, or the app stops reading), a second line says so, with how many bytes got through. An app closing a server-sent event stream is the normal way that stream ends, so it gets no second line. Run `vulna --help` for the rest of the flags.
 

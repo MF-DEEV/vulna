@@ -44,6 +44,9 @@ pub(crate) struct Resume {
     prefix: Option<Bytes>,
     rest: Option<ProxyBody>,
     error: Option<BoxError>,
+    /// The error waits one poll after the prefix: hyper drops the connection
+    /// on a body error, and the prefix must reach the client first.
+    flushed: bool,
 }
 
 impl Resume {
@@ -52,15 +55,18 @@ impl Resume {
             prefix: (!prefix.is_empty()).then_some(prefix),
             rest: Some(rest),
             error: None,
+            flushed: false,
         }
         .boxed_unsync()
     }
 
     pub(crate) fn then_fail(prefix: Bytes, error: BoxError) -> ProxyBody {
+        let flushed = prefix.is_empty();
         Self {
             prefix: (!prefix.is_empty()).then_some(prefix),
             rest: None,
             error: Some(error),
+            flushed,
         }
         .boxed_unsync()
     }
@@ -80,6 +86,12 @@ impl Body for Resume {
         }
         if let Some(rest) = this.rest.as_mut() {
             return Pin::new(rest).poll_frame(cx);
+        }
+        if this.error.is_some() && !this.flushed {
+            this.flushed = true;
+            // Yielding lets the connection write out what it has buffered.
+            cx.waker().wake_by_ref();
+            return Poll::Pending;
         }
         Poll::Ready(this.error.take().map(Err))
     }

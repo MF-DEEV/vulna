@@ -21,7 +21,8 @@ impl Percent {
 
     pub fn new(value: f64) -> Result<Self, RuleError> {
         if (0.0..=100.0).contains(&value) {
-            Ok(Self(value))
+            // `-0.0` is stored as `0.0`.
+            Ok(Self(value + 0.0))
         } else {
             Err(RuleError::Probability(value))
         }
@@ -573,8 +574,12 @@ fn compile_module(id: &str, module: &Module) -> Result<CompiledModule, RuleError
                     seed,
                 });
             }
+            // A seed picks kinds by position, so the order in the file must not
+            // matter.
+            let mut sorted = mutations.clone();
+            sorted.sort_by_key(|m| Mutation::ALL.iter().position(|a| a == m));
             CompiledModule::Mutate {
-                mutations: mutations.as_slice().into(),
+                mutations: sorted.into(),
                 rate: *rate,
                 seed: *seed,
             }

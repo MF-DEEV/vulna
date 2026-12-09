@@ -3,27 +3,31 @@
 //! their key order and duplicate keys. Used by the Mutate module, which must
 //! not change anything it did not mean to.
 
-use std::fmt::Write as _;
+use std::{borrow::Cow, fmt::Write as _};
 
 /// Nesting deeper than this is refused rather than risking the stack.
 pub const MAX_DEPTH: usize = 128;
+/// [`ParseError::reason`] for a document nested deeper than [`MAX_DEPTH`].
+pub const TOO_DEEP: &str = "nested too deeply";
 
+/// Strings and numbers borrow from the input where they can, so a large
+/// document costs little more than its tree.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Json {
+pub enum Json<'a> {
     Null,
     Bool(bool),
     /// The number as written in the source.
-    Number(String),
-    String(String),
-    Array(Vec<Json>),
+    Number(Cow<'a, str>),
+    String(Cow<'a, str>),
+    Array(Vec<Json<'a>>),
     /// Members in source order; duplicates are kept.
-    Object(Vec<(String, Json)>),
+    Object(Vec<(Cow<'a, str>, Json<'a>)>),
     /// An object member that was removed; skipped when writing.
     Removed,
 }
 
-impl Json {
-    pub fn parse(input: &[u8]) -> Result<Self, ParseError> {
+impl<'a> Json<'a> {
+    pub fn parse(input: &'a [u8]) -> Result<Self, ParseError> {
         let mut parser = Parser { input, at: 0 };
         parser.skip_whitespace();
         let value = parser.value(0)?;
@@ -136,7 +140,7 @@ struct Parser<'a> {
     at: usize,
 }
 
-impl Parser<'_> {
+impl<'a> Parser<'a> {
     fn error(&self, reason: &'static str) -> ParseError {
         ParseError {
             reason,
@@ -154,7 +158,7 @@ impl Parser<'_> {
         }
     }
 
-    fn literal(&mut self, word: &'static [u8], value: Json) -> Result<Json, ParseError> {
+    fn literal(&mut self, word: &'static [u8], value: Json<'a>) -> Result<Json<'a>, ParseError> {
         if self.input[self.at..].starts_with(word) {
             self.at += word.len();
             Ok(value)
@@ -163,9 +167,9 @@ impl Parser<'_> {
         }
     }
 
-    fn value(&mut self, depth: usize) -> Result<Json, ParseError> {
+    fn value(&mut self, depth: usize) -> Result<Json<'a>, ParseError> {
         if depth > MAX_DEPTH {
-            return Err(self.error("nested too deeply"));
+            return Err(self.error(TOO_DEEP));
         }
         match self.peek() {
             Some(b'n') => self.literal(b"null", Json::Null),
@@ -188,7 +192,7 @@ impl Parser<'_> {
         self.at - start
     }
 
-    fn number(&mut self) -> Result<Json, ParseError> {
+    fn number(&mut self) -> Result<Json<'a>, ParseError> {
         let start = self.at;
         if self.peek() == Some(b'-') {
             self.at += 1;
@@ -218,10 +222,10 @@ impl Parser<'_> {
         // Only ASCII digits and signs were consumed.
         let text = std::str::from_utf8(&self.input[start..self.at])
             .map_err(|_| self.error("invalid number"))?;
-        Ok(Json::Number(text.to_owned()))
+        Ok(Json::Number(Cow::Borrowed(text)))
     }
 
-    fn string(&mut self) -> Result<String, ParseError> {
+    fn string(&mut self) -> Result<Cow<'a, str>, ParseError> {
         let start = self.at;
         self.at += 1;
         loop {
@@ -237,15 +241,24 @@ impl Parser<'_> {
             .input
             .get(start..self.at)
             .ok_or_else(|| self.error("unterminated string"))?;
-        // serde_json handles escapes, surrogate pairs, control characters and
-        // UTF-8 validation the way the spec wants.
-        serde_json::from_slice(raw).map_err(|_| ParseError {
+        let invalid = ParseError {
             reason: "invalid string",
             at: start,
-        })
+        };
+        let inner = &raw[1..raw.len() - 1];
+        if !inner.iter().any(|&b| b == b'\\' || b < 0x20) {
+            return std::str::from_utf8(inner)
+                .map(Cow::Borrowed)
+                .map_err(|_| invalid);
+        }
+        // serde_json handles escapes, surrogate pairs, control characters and
+        // UTF-8 validation the way the spec wants.
+        serde_json::from_slice::<String>(raw)
+            .map(Cow::Owned)
+            .map_err(|_| invalid)
     }
 
-    fn array(&mut self, depth: usize) -> Result<Json, ParseError> {
+    fn array(&mut self, depth: usize) -> Result<Json<'a>, ParseError> {
         self.at += 1;
         let mut items = Vec::new();
         self.skip_whitespace();
@@ -268,7 +281,7 @@ impl Parser<'_> {
         }
     }
 
-    fn object(&mut self, depth: usize) -> Result<Json, ParseError> {
+    fn object(&mut self, depth: usize) -> Result<Json<'a>, ParseError> {
         self.at += 1;
         let mut members = Vec::new();
         self.skip_whitespace();
@@ -346,6 +359,11 @@ mod tests {
             ("b".into(), Json::Null),
             ("c".into(), Json::Removed),
         ]);
+        assert!(matches!(
+            Json::parse(br#"{"plain":"x","esc":"\n"}"#).unwrap(),
+            Json::Object(m) if matches!(m[0].1, Json::String(Cow::Borrowed("x")))
+                && matches!(&m[1].1, Json::String(Cow::Owned(s)) if s == "\n")
+        ));
         assert_eq!(doc.to_json(), r#"{"b":null}"#);
         assert_eq!(
             Json::Object(vec![("a".into(), Json::Removed)]).to_json_pretty(),

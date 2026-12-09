@@ -54,7 +54,8 @@ pub(crate) struct Cli {
     #[arg(long)]
     pub(crate) no_save: bool,
 
-    /// Seed for rule probabilities, for reproducible runs.
+    /// Seed for rule probabilities, jitter and the values Mutate rules change,
+    /// for reproducible runs.
     #[arg(long, value_name = "N", env = "VULNA_SEED")]
     pub(crate) seed: Option<u64>,
 

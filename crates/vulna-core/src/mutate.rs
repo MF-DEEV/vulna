@@ -16,8 +16,10 @@ use crate::json::Json;
 pub const LONG_STRING_CHARS: usize = 10_000;
 /// At most this many values are changed in one response.
 pub const MAX_CHANGES: usize = 500;
+/// Long strings stop being made once a body has grown by this much.
+pub const MAX_GROWTH_BYTES: usize = 2 * 1024 * 1024;
 /// Larger bodies pass through untouched.
-pub const MAX_MUTATE_BYTES: usize = 8 * 1024 * 1024;
+pub const MAX_MUTATE_BYTES: usize = 4 * 1024 * 1024;
 /// Changes listed in a [`MutationReport`]; the rest are only counted.
 pub const MAX_LISTED_CHANGES: usize = 50;
 
@@ -64,7 +66,7 @@ impl Mutation {
         }
     }
 
-    fn applies_to(self, value: &Json, in_object: bool) -> bool {
+    fn applies_to(self, value: &Json<'_>, in_object: bool) -> bool {
         match self {
             Self::Null => !value.is_null(),
             Self::WrongType => true,
@@ -118,134 +120,274 @@ const ODD: &[&str] = &[
     "👩🏽‍💻👨‍👩‍👧",
 ];
 
-struct Candidate {
-    /// Child indexes from the root; object members count by position.
-    path: Vec<usize>,
-    pointer: String,
-    kinds: Vec<Mutation>,
-}
-
-fn escape(segment: &str) -> String {
-    segment.replace('~', "~0").replace('/', "~1")
-}
-
-/// Every value below the root that at least one enabled mutation applies to,
-/// in document order.
-fn candidates(
-    value: &Json,
-    path: &mut Vec<usize>,
-    pointer: &str,
-    enabled: &[Mutation],
-    out: &mut Vec<Candidate>,
-) {
-    let mut visit = |index: usize, child: &Json, child_pointer: String, in_object: bool| {
-        path.push(index);
-        let kinds: Vec<Mutation> = enabled
-            .iter()
-            .copied()
-            .filter(|k| k.applies_to(child, in_object))
-            .collect();
-        if !kinds.is_empty() {
-            out.push(Candidate {
-                path: path.clone(),
-                pointer: child_pointer.clone(),
-                kinds,
-            });
+/// Mutations that apply to a value, out of the enabled ones, always in
+/// [`Mutation::ALL`] order so a seed picks the same way however they are listed.
+fn applicable(enabled: &[Mutation], value: &Json<'_>, in_object: bool) -> ([Mutation; 6], usize) {
+    let mut kinds = [Mutation::Null; 6];
+    let mut n = 0;
+    for kind in Mutation::ALL {
+        if enabled.contains(&kind) && kind.applies_to(value, in_object) {
+            kinds[n] = kind;
+            n += 1;
         }
-        candidates(child, path, &child_pointer, enabled, out);
-        path.pop();
+    }
+    (kinds, n)
+}
+
+fn children(value: &Json<'_>) -> (usize, bool) {
+    match value {
+        Json::Object(members) => (members.len(), true),
+        Json::Array(items) => (items.len(), false),
+        _ => (0, false),
+    }
+}
+
+fn child_mut<'d, 'a>(value: &'d mut Json<'a>, i: usize) -> Option<&'d mut Json<'a>> {
+    match value {
+        Json::Object(members) => members.get_mut(i).map(|(_, v)| v),
+        Json::Array(items) => items.get_mut(i),
+        _ => None,
+    }
+}
+
+/// For each member, whether a later member has the same key. Parsers keep the
+/// last one, so a change to an earlier one would not be seen.
+fn shadowed(members: &[(std::borrow::Cow<'_, str>, Json<'_>)]) -> Vec<bool> {
+    let mut seen = std::collections::HashSet::new();
+    let mut out = vec![false; members.len()];
+    for (i, (key, _)) in members.iter().enumerate().rev() {
+        out[i] = !seen.insert(key.as_ref());
+    }
+    out
+}
+
+/// Values below `value` that at least one enabled mutation applies to.
+fn count(value: &Json<'_>, enabled: &[Mutation]) -> usize {
+    let visit = |child: &Json<'_>, in_object: bool| {
+        usize::from(applicable(enabled, child, in_object).1 > 0) + count(child, enabled)
     };
     match value {
         Json::Object(members) => {
-            for (i, (key, child)) in members.iter().enumerate() {
-                visit(i, child, format!("{pointer}/{}", escape(key)), true);
-            }
+            let shadowed = shadowed(members);
+            members
+                .iter()
+                .zip(shadowed)
+                .filter(|(_, hidden)| !hidden)
+                .map(|((_, v), _)| visit(v, true))
+                .sum()
         }
-        Json::Array(items) => {
-            for (i, child) in items.iter().enumerate() {
-                visit(i, child, format!("{pointer}/{i}"), false);
-            }
-        }
-        _ => {}
+        Json::Array(items) => items.iter().map(|v| visit(v, false)).sum(),
+        _ => 0,
     }
 }
 
-fn child_mut<'a>(root: &'a mut Json, path: &[usize]) -> Option<&'a mut Json> {
-    path.iter().try_fold(root, |node, &i| match node {
-        Json::Array(items) => items.get_mut(i),
-        Json::Object(members) => members.get_mut(i).map(|(_, v)| v),
-        _ => None,
-    })
+/// The changes made by [`mutate_value`]: the first [`MAX_LISTED_CHANGES`]
+/// with their pointers, and how many there were in all.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Changes {
+    pub listed: Vec<MutationChange>,
+    pub total: usize,
+}
+
+/// Walks the document in the order candidates were counted and changes the
+/// ones whose number was picked.
+struct Walk<'p, R: ?Sized> {
+    enabled: &'p [Mutation],
+    picks: &'p [usize],
+    next_pick: usize,
+    counter: usize,
+    path: Vec<usize>,
+    made: Vec<(Vec<usize>, Mutation)>,
+    /// Bytes the written document has grown by so far.
+    grown: usize,
+    rng: &'p mut R,
+}
+
+/// Length of a string once written as JSON.
+fn written_len(s: &str) -> usize {
+    s.len()
+        + s.bytes()
+            .map(|b| match b {
+                b'"' | b'\\' | b'\n' | b'\r' | b'\t' | 0x08 | 0x0c => 1,
+                0..0x20 => 5,
+                _ => 0,
+            })
+            .sum::<usize>()
+}
+
+impl<R: Rng + ?Sized> Walk<'_, R> {
+    fn walk(&mut self, node: &mut Json<'_>) {
+        let (len, in_object) = children(node);
+        let hidden = match node {
+            Json::Object(members) => shadowed(members),
+            _ => Vec::new(),
+        };
+        for i in 0..len {
+            if self.next_pick >= self.picks.len() {
+                return;
+            }
+            if hidden.get(i).copied().unwrap_or(false) {
+                continue;
+            }
+            let Some(child) = child_mut(node, i) else {
+                return;
+            };
+            self.path.push(i);
+            let (kinds, n) = applicable(self.enabled, child, in_object);
+            if n > 0 {
+                let number = self.counter;
+                self.counter += 1;
+                if self.picks[self.next_pick] == number {
+                    self.next_pick += 1;
+                    // Whatever was inside is replaced, so its candidates go too.
+                    self.counter += count(child, self.enabled);
+                    while self
+                        .picks
+                        .get(self.next_pick)
+                        .is_some_and(|&p| p < self.counter)
+                    {
+                        self.next_pick += 1;
+                    }
+                    // Past the growth budget, strings are not made longer.
+                    let (kinds, n) = if self.grown >= MAX_GROWTH_BYTES {
+                        let mut kept = [Mutation::Null; 6];
+                        let mut m = 0;
+                        for &k in kinds[..n].iter().filter(|&&k| k != Mutation::LongString) {
+                            kept[m] = k;
+                            m += 1;
+                        }
+                        (kept, m)
+                    } else {
+                        (kinds, n)
+                    };
+                    if n > 0 {
+                        let kind = kinds[self.rng.random_range(0..n)];
+                        let before = child.as_str().map_or(0, written_len);
+                        *child = mutated(child, kind, self.rng);
+                        let after = child.as_str().map_or(0, written_len);
+                        self.grown += after.saturating_sub(before);
+                        self.made.push((self.path.clone(), kind));
+                    }
+                    self.path.pop();
+                    continue;
+                }
+            }
+            self.walk(child);
+            self.path.pop();
+        }
+    }
+}
+
+fn mutated<'a, R: Rng + ?Sized>(value: &Json<'a>, kind: Mutation, rng: &mut R) -> Json<'a> {
+    match kind {
+        Mutation::Null => Json::Null,
+        // Removed members are skipped when the document is written.
+        Mutation::MissingKey => Json::Removed,
+        Mutation::WrongType => wrong_type(value),
+        Mutation::EmptyArray => Json::Array(Vec::new()),
+        Mutation::LongString => {
+            Json::String(long_string(value.as_str().unwrap_or_default()).into())
+        }
+        Mutation::OddChars => {
+            Json::String(odd_chars(value.as_str().unwrap_or_default(), rng).into())
+        }
+    }
+}
+
+/// Keys longer than this are shortened in pointers, so a report stays small.
+const MAX_POINTER_KEY_CHARS: usize = 64;
+
+fn pointer(root: &Json<'_>, path: &[usize]) -> String {
+    let mut out = String::new();
+    let mut node = root;
+    for &i in path {
+        out.push('/');
+        match node {
+            Json::Object(members) => {
+                let (key, child) = &members[i];
+                let mut key: String = key.chars().take(MAX_POINTER_KEY_CHARS).collect();
+                if key.len() < members[i].0.len() {
+                    key.push('…');
+                }
+                out.push_str(&key.replace('~', "~0").replace('/', "~1"));
+                node = child;
+            }
+            Json::Array(items) => {
+                out.push_str(&i.to_string());
+                node = &items[i];
+            }
+            _ => break,
+        }
+    }
+    out
 }
 
 /// Changes about `rate` (0.0..=1.0) of the values below the root, and always at
-/// least one when any value qualifies. Returns the changes in document order.
+/// least one when any value qualifies. At most [`MAX_CHANGES`] change, spread
+/// over the whole document.
 pub fn mutate_value<R: Rng + ?Sized>(
-    root: &mut Json,
+    root: &mut Json<'_>,
     enabled: &[Mutation],
     rate: f64,
     rng: &mut R,
-) -> Vec<MutationChange> {
-    let mut found = Vec::new();
-    candidates(root, &mut Vec::new(), "", enabled, &mut found);
-    if found.is_empty() {
-        return Vec::new();
+) -> Changes {
+    let found = count(root, enabled);
+    if found == 0 {
+        return Changes::default();
     }
     let rate = rate.clamp(0.0, 1.0);
-    let mut picked: Vec<usize> = (0..found.len()).filter(|_| rng.random_bool(rate)).collect();
-    if picked.is_empty() {
-        picked.push(rng.random_range(0..found.len()));
+    let mut picks: Vec<usize> = (0..found).filter(|_| rng.random_bool(rate)).collect();
+    if picks.is_empty() {
+        picks.push(rng.random_range(0..found));
+    }
+    if picks.len() > MAX_CHANGES {
+        let mut kept: Vec<usize> = rand::seq::index::sample(rng, picks.len(), MAX_CHANGES)
+            .into_iter()
+            .map(|i| picks[i])
+            .collect();
+        kept.sort_unstable();
+        picks = kept;
     }
 
-    let mut done_paths: Vec<&[usize]> = Vec::new();
-    let mut changes: Vec<MutationChange> = Vec::new();
-    for index in picked {
-        if changes.len() >= MAX_CHANGES {
-            break;
-        }
-        let candidate = &found[index];
-        // A value inside one that was already changed is gone or replaced.
-        if done_paths.iter().any(|p| candidate.path.starts_with(p)) {
-            continue;
-        }
-        let Some(&kind) = candidate.kinds.choose(rng) else {
-            continue;
-        };
-        let Some(value) = child_mut(root, &candidate.path) else {
-            continue;
-        };
-        *value = match kind {
-            Mutation::Null => Json::Null,
-            // Removed members are skipped when the document is written.
-            Mutation::MissingKey => Json::Removed,
-            Mutation::WrongType => wrong_type(value),
-            Mutation::EmptyArray => Json::Array(Vec::new()),
-            Mutation::LongString => Json::String(long_string(value.as_str().unwrap_or_default())),
-            Mutation::OddChars => Json::String(odd_chars(value.as_str().unwrap_or_default(), rng)),
-        };
-        done_paths.push(&candidate.path);
-        changes.push(MutationChange {
-            pointer: candidate.pointer.clone(),
-            kind,
-        });
+    let mut walk = Walk {
+        enabled,
+        picks: &picks,
+        next_pick: 0,
+        counter: 0,
+        path: Vec::new(),
+        made: Vec::new(),
+        grown: 0,
+        rng,
+    };
+    walk.walk(root);
+    let made = walk.made;
+    Changes {
+        total: made.len(),
+        listed: made
+            .iter()
+            .take(MAX_LISTED_CHANGES)
+            .map(|(path, kind)| MutationChange {
+                pointer: pointer(root, path),
+                kind: *kind,
+            })
+            .collect(),
     }
-    changes
 }
 
-fn wrong_type(value: &Json) -> Json {
+fn wrong_type<'a>(value: &Json<'a>) -> Json<'a> {
     match value {
-        Json::Null | Json::Removed => Json::String(String::new()),
-        Json::Bool(b) => Json::String(b.to_string()),
+        Json::Null | Json::Removed => Json::String("".into()),
+        Json::Bool(b) => Json::String(b.to_string().into()),
         Json::Number(n) => Json::String(n.clone()),
         Json::String(s) => match Json::parse(s.trim().as_bytes()) {
-            Ok(number @ Json::Number(_)) => number,
-            _ => Json::Number(s.chars().count().to_string()),
+            Ok(Json::Number(n)) => Json::Number(n.into_owned().into()),
+            _ => Json::Number(s.chars().count().to_string().into()),
         },
         Json::Array(items) => Json::Object(
             items
                 .iter()
                 .enumerate()
-                .map(|(i, v)| (i.to_string(), v.clone()))
+                .map(|(i, v)| (i.to_string().into(), v.clone()))
                 .collect(),
         ),
         Json::Object(members) => Json::Array(
@@ -258,19 +400,22 @@ fn wrong_type(value: &Json) -> Json {
     }
 }
 
+/// At least [`LONG_STRING_CHARS`] long, and always longer than before.
 fn long_string(seed: &str) -> String {
     let unit = if seed.is_empty() { "x" } else { seed };
-    unit.chars().cycle().take(LONG_STRING_CHARS).collect()
+    let target = LONG_STRING_CHARS.max(seed.chars().count() + 1);
+    unit.chars().cycle().take(target).collect()
 }
 
 fn odd_chars<R: Rng + ?Sized>(original: &str, rng: &mut R) -> String {
     let odd = ODD.choose(rng).copied().unwrap_or("🦀");
-    let boundaries: Vec<usize> = original
+    let boundaries = original.char_indices().count() + 1;
+    let at = original
         .char_indices()
         .map(|(i, _)| i)
         .chain(std::iter::once(original.len()))
-        .collect();
-    let at = boundaries.choose(rng).copied().unwrap_or(0);
+        .nth(rng.random_range(0..boundaries))
+        .unwrap_or(0);
     let mut out = String::with_capacity(original.len() + odd.len());
     out.push_str(&original[..at]);
     out.push_str(odd);
@@ -278,18 +423,27 @@ fn odd_chars<R: Rng + ?Sized>(original: &str, rng: &mut R) -> String {
     out
 }
 
-fn report(changes: Vec<MutationChange>) -> MutationReport {
-    let total = u32::try_from(changes.len()).unwrap_or(u32::MAX);
-    let mut listed = changes;
-    listed.truncate(MAX_LISTED_CHANGES);
+fn report(changes: Changes) -> MutationReport {
+    let total = u32::try_from(changes.total).unwrap_or(u32::MAX);
     MutationReport {
         skipped: (total == 0).then(|| NOTHING_APPLIES.to_owned()),
-        changes: listed,
+        changes: changes.listed,
         total,
     }
 }
 
 const NOTHING_APPLIES: &str = "the JSON has no value the chosen mutations apply to";
+
+fn parse_failure(error: &crate::json::ParseError) -> String {
+    if error.reason == crate::json::TOO_DEEP {
+        format!(
+            "the JSON is nested more than {} levels deep",
+            crate::json::MAX_DEPTH
+        )
+    } else {
+        "the body is not valid JSON".to_owned()
+    }
+}
 
 /// A mutated body and what changed.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -306,8 +460,7 @@ pub fn mutate_json<R: Rng + ?Sized>(
     rate: f64,
     rng: &mut R,
 ) -> Result<Mutated, MutationReport> {
-    let mut doc =
-        Json::parse(input).map_err(|_| MutationReport::skipped("the body is not valid JSON"))?;
+    let mut doc = Json::parse(input).map_err(|e| MutationReport::skipped(parse_failure(&e)))?;
     let report = report(mutate_value(&mut doc, enabled, rate, rng));
     if report.skipped.is_some() {
         return Err(report);
@@ -322,6 +475,8 @@ pub fn mutate_json<R: Rng + ?Sized>(
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export)]
 pub struct MutationPreview {
+    /// The sample as parsed, indented the same way as `body`.
+    pub original: String,
     /// The mutated document, indented.
     pub body: String,
     pub report: MutationReport,
@@ -339,10 +494,17 @@ pub fn preview(
 ) -> Result<MutationPreview, String> {
     let seed = seed.unwrap_or_else(|| rand::random::<u64>() & crate::rule::MAX_SEED);
     let mut rng = StdRng::seed_from_u64(seed);
-    let mut doc =
-        Json::parse(input.as_bytes()).map_err(|e| format!("the sample is not valid JSON: {e}"))?;
+    let mut doc = Json::parse(input.as_bytes()).map_err(|e| {
+        if e.reason == crate::json::TOO_DEEP {
+            format!("the sample {}", &parse_failure(&e)["the JSON ".len()..])
+        } else {
+            format!("the sample is not valid JSON: {e}")
+        }
+    })?;
+    let original = doc.to_json_pretty();
     let report = report(mutate_value(&mut doc, enabled, rate, &mut rng));
     Ok(MutationPreview {
+        original,
         body: doc.to_json_pretty(),
         report,
         seed,
@@ -360,11 +522,12 @@ mod tests {
         StdRng::seed_from_u64(seed)
     }
 
-    fn doc(value: &Value) -> Json {
-        Json::parse(value.to_string().as_bytes()).unwrap()
+    fn doc(value: &Value) -> Json<'static> {
+        let text: &'static str = Box::leak(value.to_string().into_boxed_str());
+        Json::parse(text.as_bytes()).unwrap()
     }
 
-    fn val(doc: &Json) -> Value {
+    fn val(doc: &Json<'_>) -> Value {
         serde_json::from_str(&doc.to_json()).unwrap()
     }
 
@@ -374,7 +537,7 @@ mod tests {
         let only = |kind: Mutation, seed: u64| {
             let mut d = doc(&start);
             let changes = mutate_value(&mut d, &[kind], 1.0, &mut rng(seed));
-            assert!(changes.iter().all(|c| c.kind == kind));
+            assert!(changes.listed.iter().all(|c| c.kind == kind));
             val(&d)
         };
 
@@ -413,18 +576,21 @@ mod tests {
         let start = json!({"a": 1, "b": 2});
         let mut d = doc(&start);
         let changes = mutate_value(&mut d, &Mutation::ALL, 0.0, &mut rng(9));
-        assert_eq!(changes.len(), 1);
+        assert_eq!(changes.total, 1);
         assert_ne!(val(&d), start);
     }
 
     #[test]
     fn the_root_and_inapplicable_documents_are_left_alone() {
         let mut d = doc(&json!("just a string"));
-        assert_eq!(mutate_value(&mut d, &Mutation::ALL, 1.0, &mut rng(1)), []);
+        assert_eq!(
+            mutate_value(&mut d, &Mutation::ALL, 1.0, &mut rng(1)),
+            Changes::default()
+        );
         let mut d = doc(&json!({"a": 1}));
         assert_eq!(
             mutate_value(&mut d, &[Mutation::EmptyArray], 1.0, &mut rng(1)),
-            []
+            Changes::default()
         );
         assert_eq!(
             mutate_json(b"<html>", &Mutation::ALL, 0.5, &mut rng(1))
@@ -470,8 +636,83 @@ mod tests {
     fn pointers_escape_slashes_and_tildes() {
         let mut d = doc(&json!({"a/b": {"c~d": 1}}));
         let changes = mutate_value(&mut d, &[Mutation::MissingKey], 0.0, &mut rng(4));
-        assert_eq!(changes.len(), 1);
-        assert!(["/a~1b", "/a~1b/c~0d"].contains(&changes[0].pointer.as_str()));
+        assert_eq!(changes.total, 1);
+        assert!(["/a~1b", "/a~1b/c~0d"].contains(&changes.listed[0].pointer.as_str()));
+
+        let long = "k".repeat(1000);
+        let mut d = doc(&json!({ long.clone(): [1] }));
+        let changes = mutate_value(&mut d, &[Mutation::Null], 1.0, &mut rng(1));
+        assert_eq!(changes.listed[0].pointer, format!("/{}…", "k".repeat(64)));
+    }
+
+    #[test]
+    fn only_the_last_of_duplicate_keys_changes() {
+        for seed in 0..20 {
+            let out =
+                mutate_json(br#"{"k":1,"k":2}"#, &[Mutation::Null], 0.0, &mut rng(seed)).unwrap();
+            assert_eq!(String::from_utf8(out.body).unwrap(), r#"{"k":1,"k":null}"#);
+        }
+    }
+
+    #[test]
+    fn listing_order_does_not_change_seeded_results() {
+        let input = br#"{"a":"x","b":"y","c":"z","d":"w"}"#;
+        let a = mutate_json(
+            input,
+            &[Mutation::OddChars, Mutation::Null],
+            0.5,
+            &mut rng(7),
+        )
+        .unwrap();
+        let b = mutate_json(
+            input,
+            &[Mutation::Null, Mutation::OddChars],
+            0.5,
+            &mut rng(7),
+        )
+        .unwrap();
+        assert_eq!(a, b);
+    }
+
+    #[test]
+    fn growth_is_capped() {
+        let input = serde_json::to_vec(&vec!["🦀"; 2000]).unwrap();
+        let out = mutate_json(&input, &[Mutation::LongString], 1.0, &mut rng(1)).unwrap();
+        assert!(
+            out.body.len() < MAX_GROWTH_BYTES + 200_000,
+            "{}",
+            out.body.len()
+        );
+        assert!(out.report.total >= 1);
+        assert_eq!(written_len("a\"\u{1}"), 9);
+    }
+
+    #[test]
+    fn too_deep_is_named() {
+        let deep = "[".repeat(200) + &"]".repeat(200);
+        let report = mutate_json(deep.as_bytes(), &Mutation::ALL, 1.0, &mut rng(1)).unwrap_err();
+        assert!(report.skipped.unwrap().contains("nested more than 128"));
+        let p = preview(&deep, &Mutation::ALL, 1.0, Some(1)).unwrap_err();
+        assert!(p.contains("nested more than"), "{p}");
+        let ok = preview(r#"{"a":1.0}"#, &Mutation::ALL, 1.0, Some(1)).unwrap();
+        assert_eq!(ok.original, "{\n  \"a\": 1.0\n}");
+    }
+
+    #[test]
+    fn long_strings_always_grow() {
+        let ten_k = "ab".repeat(LONG_STRING_CHARS / 2);
+        assert!(long_string(&ten_k).chars().count() > LONG_STRING_CHARS);
+        assert_eq!(long_string("").chars().count(), LONG_STRING_CHARS);
+        assert!(long_string("Ola").starts_with("OlaOla"));
+    }
+
+    #[test]
+    fn nested_picks_inside_a_replaced_value_are_dropped() {
+        // Every value is picked; the outer ones replace the inner ones.
+        let mut d = doc(&json!({"a": {"b": {"c": 1}}, "d": [1, [2, 3]]}));
+        let changes = mutate_value(&mut d, &[Mutation::Null], 1.0, &mut rng(1));
+        assert_eq!(changes.total, 2);
+        assert_eq!(val(&d), json!({"a": null, "d": null}));
     }
 
     #[test]
@@ -495,7 +736,17 @@ mod tests {
     fn changes_are_capped() {
         let mut d = doc(&Value::Array((0..5000).map(|i| json!(i)).collect()));
         let changes = mutate_value(&mut d, &[Mutation::Null], 1.0, &mut rng(1));
-        assert_eq!(changes.len(), MAX_CHANGES);
+        assert_eq!(changes.total, MAX_CHANGES);
+        // Spread over the whole array, not bunched at the start.
+        let last: usize = changes.listed.last().unwrap().pointer[1..].parse().unwrap();
+        assert!(last > 100, "{last}");
+        let nulls = val(&d)
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|v| v.is_null())
+            .count();
+        assert_eq!(nulls, MAX_CHANGES);
         let input = serde_json::to_vec(&(0..100).collect::<Vec<_>>()).unwrap();
         let out = mutate_json(&input, &[Mutation::Null], 1.0, &mut rng(1)).unwrap();
         assert_eq!(out.report.total, 100);

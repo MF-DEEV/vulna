@@ -1,7 +1,7 @@
 import { createMemo, createSignal, For, onMount, Show } from "solid-js";
 import type { MutationPreview } from "../bindings/MutationPreview";
 import { api } from "../lib/api";
-import { diffLines, textLines } from "../lib/diff";
+import { diffLines } from "../lib/diff";
 import { MUTATIONS, type MutateRule } from "../lib/rules";
 import { Pane } from "./BodyDiff";
 
@@ -27,21 +27,23 @@ export function MutatePreview(props: {
   let dialog!: HTMLDialogElement;
   let input!: HTMLTextAreaElement;
   const [sample, setSample] = createSignal(SAMPLE);
-  const [result, setResult] = createSignal<MutationPreview | null>(null);
+  /** The last preview, with the sample it was made from. */
+  const [result, setResult] = createSignal<(MutationPreview & { sample: string }) | null>(null);
   const [error, setError] = createSignal<string | null>(null);
   const [busy, setBusy] = createSignal(false);
   const id = () => props.rule.id;
 
   const run = async () => {
     setBusy(true);
+    const sent = sample();
     const res = await api.previewMutation({
       mutations: props.rule.mutations,
       rate: props.rule.rate,
       ...(props.rule.seed === undefined ? {} : { seed: props.rule.seed }),
-      body: sample(),
+      body: sent,
     });
     setBusy(false);
-    setResult(res.ok ? res.value : null);
+    setResult(res.ok ? { ...res.value, sample: sent } : null);
     setError(res.ok ? null : res.message);
   };
 
@@ -56,7 +58,8 @@ export function MutatePreview(props: {
 
   const diff = createMemo(() => {
     const r = result();
-    return r ? diffLines(textLines(sample()), textLines(r.body)) : null;
+    // Both sides come indented by Vulna, so only real changes differ.
+    return r ? diffLines(r.original.split("\n"), r.body.split("\n")) : null;
   });
 
   return (
@@ -93,7 +96,13 @@ export function MutatePreview(props: {
         spellcheck={false}
         value={sample()}
         onInput={(ev) => setSample(ev.currentTarget.value)}
+        aria-describedby={result() && result()?.sample !== sample() ? `${id()}-stale` : undefined}
       />
+      <Show when={result() && result()?.sample !== sample()}>
+        <p class="hint" id={`${id()}-stale`}>
+          The sample changed; press Mutate to see it mutated.
+        </p>
+      </Show>
       <div class="preview-actions">
         <button
           type="button"

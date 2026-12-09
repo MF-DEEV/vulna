@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
-use vulna_core::{BodyOutcome, CaptureSettings, Mutation, Percent, RequestEvent, RuleConfig};
+use vulna_core::{BodyOutcome, CaptureSettings, Mutation, RequestEvent, RuleConfig};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export)]
@@ -48,7 +48,8 @@ pub struct CaptureRequest {
 #[ts(export)]
 pub struct MutatePreviewRequest {
     pub mutations: Vec<Mutation>,
-    pub rate: Percent,
+    /// Percent of the values to change, `0..=100`.
+    pub rate: f64,
     /// A fresh seed is picked when absent; the response says which.
     #[serde(default)]
     #[ts(optional)]

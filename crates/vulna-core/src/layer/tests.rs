@@ -786,3 +786,137 @@ fn chunked_owned(chunks: Vec<Vec<u8>>) -> ProxyBody {
 
     Owned(chunks.into()).boxed_unsync()
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_mutated_response_is_not_cached() {
+    let (engine, _) = setup(vec![rule("m", mutate(&[Mutation::Null], Some(1)))]);
+    let sink = Arc::new(Recorder::default());
+    let upstream = service_fn(|_: Request<ProxyBody>| async {
+        let mut res = typed(br#"{"a":1}"#, "application/json", false);
+        let h = res.headers_mut();
+        h.insert("cache-control", "public, max-age=3600".parse().unwrap());
+        h.insert(
+            "last-modified",
+            "Wed, 21 Oct 2026 07:28:00 GMT".parse().unwrap(),
+        );
+        h.insert("expires", "Thu, 22 Oct 2026 07:28:00 GMT".parse().unwrap());
+        Ok::<_, Infallible>(res)
+    });
+    let svc = pipeline(engine, Arc::clone(&sink) as Arc<dyn EventSink>).service(upstream);
+    let res = svc
+        .oneshot(Request::get("/api/x").body(body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(res.headers()["cache-control"], "no-store");
+    for gone in ["last-modified", "expires", "etag"] {
+        assert!(!res.headers().contains_key(gone), "{gone}");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn partial_content_is_left_alone() {
+    let (engine, _) = setup(vec![rule("m", mutate(&Mutation::ALL, None))]);
+    let sink = Arc::new(Recorder::default());
+    let upstream = service_fn(|_: Request<ProxyBody>| async {
+        let mut res = typed(br#"{"a":1}"#, "application/json", false);
+        *res.status_mut() = StatusCode::PARTIAL_CONTENT;
+        Ok::<_, Infallible>(res)
+    });
+    let svc = pipeline(engine, Arc::clone(&sink) as Arc<dyn EventSink>).service(upstream);
+    let res = svc
+        .oneshot(Request::get("/api/x").body(body::empty()).unwrap())
+        .await
+        .unwrap();
+    let bytes = res.into_body().collect().await.unwrap().to_bytes();
+    assert_eq!(&bytes[..], br#"{"a":1}"#);
+    let event = sink.recorded.lock().unwrap()[0].clone();
+    assert!(event.mutation.unwrap().skipped.unwrap().contains("206"));
+    assert_eq!(event.applied, []);
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_open_json_stream_is_passed_on_after_the_wait() {
+    struct Pending(bool);
+
+    impl http_body::Body for Pending {
+        type Data = bytes::Bytes;
+        type Error = BoxError;
+
+        fn poll_frame(
+            mut self: std::pin::Pin<&mut Self>,
+            _: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<Option<Result<http_body::Frame<bytes::Bytes>, BoxError>>> {
+            if self.0 {
+                std::task::Poll::Pending
+            } else {
+                self.0 = true;
+                std::task::Poll::Ready(Some(Ok(http_body::Frame::data(bytes::Bytes::from_static(
+                    b"{\"event\":1}\n",
+                )))))
+            }
+        }
+    }
+
+    let (engine, _) = setup(vec![rule("m", mutate(&Mutation::ALL, None))]);
+    let sink = Arc::new(Recorder::default());
+    let upstream = service_fn(|_: Request<ProxyBody>| async {
+        let mut res = Response::new(Pending(false).boxed_unsync());
+        res.headers_mut()
+            .insert("content-type", "application/json".parse().unwrap());
+        Ok::<_, Infallible>(res)
+    });
+    let svc = pipeline(engine, Arc::clone(&sink) as Arc<dyn EventSink>).service(upstream);
+    let started = tokio::time::Instant::now();
+    let res = svc
+        .oneshot(Request::get("/api/watch").body(body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(started.elapsed(), crate::layer::MUTATE_WAIT);
+    let mut body = res.into_body();
+    let first = body.frame().await.unwrap().unwrap().into_data().unwrap();
+    assert_eq!(&first[..], b"{\"event\":1}\n");
+    let event = sink.recorded.lock().unwrap()[0].clone();
+    assert!(
+        event
+            .mutation
+            .unwrap()
+            .skipped
+            .unwrap()
+            .contains("still streaming")
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn latency_and_mutate_combine() {
+    let (res, event) = mutated(
+        vec![
+            rule(
+                "slow",
+                Module::Latency {
+                    delay_ms: 200,
+                    jitter_ms: 0,
+                },
+            ),
+            rule("m", mutate(&[Mutation::EmptyArray], None)),
+        ],
+        "GET",
+        "/api/user",
+    )
+    .await;
+    assert!(
+        std::str::from_utf8(res.body())
+            .unwrap()
+            .contains(r#""tags":[]"#)
+    );
+    let tags: Vec<&str> = event.applied.iter().map(|a| a.tag.as_str()).collect();
+    assert_eq!(tags, ["+200ms", "mutated 1"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_global_seed_reproduces_unseeded_mutations() {
+    // `setup` seeds every engine with 9, so two runs see the same choices.
+    let rules = || vec![rule("m", mutate(&Mutation::ALL, None))];
+    let (a, _) = mutated(rules(), "GET", "/api/user").await;
+    let (b, _) = mutated(rules(), "GET", "/api/user").await;
+    assert_eq!(a.body(), b.body());
+}

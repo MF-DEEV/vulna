@@ -67,12 +67,14 @@ export function ModuleCard(props: {
   const grow = (current: number, value: number) => Math.max(current, value);
   const name = () => MODULE_NAME[props.rule.module];
   let openPreview: () => void = () => undefined;
+  const [seedError, setSeedError] = createSignal<string | null>(null);
 
   /** An empty seed means random; anything but digits within range is refused. */
   const commitSeed = (input: HTMLInputElement) => {
     if (props.rule.module !== "mutate") return;
     const text = input.value.trim();
     const current = props.rule.seed;
+    setSeedError(null);
     if (text === "") {
       if (current !== undefined)
         props.rack.edit(
@@ -90,8 +92,11 @@ export function ModuleCard(props: {
     const seed = /^\d+$/.test(text) ? Number(text) : NaN;
     if (!Number.isSafeInteger(seed) || seed > MAX_SEED) {
       input.value = current === undefined ? "" : String(current);
+      setSeedError(`A seed is a whole number from 0 to ${String(MAX_SEED)}.`);
       return;
     }
+    // `007` is stored as 7; show it that way.
+    input.value = String(seed);
     if (seed !== current) {
       props.rack.edit(id(), "seed", (r) => (r.module === "mutate" ? { ...r, seed } : r), true);
     }
@@ -407,8 +412,8 @@ export function ModuleCard(props: {
                 placeholder="random"
                 value={r().seed ?? ""}
                 aria-label={`${id()} seed`}
-                aria-describedby={`${id()}-seed-hint ${errorId("seed") ?? ""}`.trim()}
-                aria-invalid={errorId("seed") ? "true" : undefined}
+                aria-describedby={`${id()}-seed-hint ${errorId("seed") ?? ""} ${seedError() ? `${id()}-seed-local` : ""}`.trim()}
+                aria-invalid={errorId("seed") || seedError() ? "true" : undefined}
                 disabled={!props.online}
                 onChange={(ev) => {
                   commitSeed(ev.currentTarget);
@@ -421,6 +426,13 @@ export function ModuleCard(props: {
                 A seed makes every response change the same way.
               </p>
               <FieldError rack={props.rack} rule={props.rule} field="seed" />
+              <Show when={seedError()}>
+                {(message) => (
+                  <p class="field-error" role="alert" id={`${id()}-seed-local`}>
+                    {message()}
+                  </p>
+                )}
+              </Show>
             </>
           )}
         </Show>

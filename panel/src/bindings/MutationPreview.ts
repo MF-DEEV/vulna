@@ -6,6 +6,10 @@ import type { MutationReport } from "./MutationReport";
  */
 export type MutationPreview = { 
 /**
+ * The sample as parsed, indented the same way as `body`.
+ */
+original: string, 
+/**
  * The mutated document, indented.
  */
 body: string, report: MutationReport, 

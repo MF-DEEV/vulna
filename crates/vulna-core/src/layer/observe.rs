@@ -152,8 +152,10 @@ where
                 event.upstream_ms = millis(outcome.elapsed);
                 event.error.clone_from(&outcome.error);
             }
-            if let Some(report) = res.extensions().get::<MutationReport>() {
-                note_mutation(&mut event, report.clone());
+            match res.extensions().get::<MutationReport>() {
+                Some(report) => note_mutation(&mut event, report.clone()),
+                // Nothing reached the Mutate layer's verdict, so nothing changed.
+                None => event.applied.retain(|a| a.module != ModuleKind::Mutate),
             }
             if let Some(exchange) = &exchange {
                 exchange.respond(Side::Delivered, res.status().as_u16(), res.headers());
@@ -304,8 +306,10 @@ impl Drop for Pending {
     fn drop(&mut self) {
         if let Some(mut event) = self.event.take() {
             event.total_ms = millis(self.started.elapsed());
-            // Only part of a planned delay can have elapsed.
+            // Only part of a planned delay can have elapsed, and no body was
+            // mutated, since no response went out.
             event.injected_ms = event.injected_ms.min(event.total_ms);
+            event.applied.retain(|a| a.module != ModuleKind::Mutate);
             event.error = Some(if std::thread::panicking() {
                 "the proxy failed while handling the request".to_owned()
             } else {

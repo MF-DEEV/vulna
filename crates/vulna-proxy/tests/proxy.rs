@@ -923,3 +923,52 @@ async fn mutates_compressed_json_end_to_end() {
         std::str::from_utf8(&body).ok()
     );
 }
+
+#[tokio::test]
+async fn a_body_cut_under_a_mutate_rule_still_delivers_what_arrived() {
+    let up = spawn_truncating_upstream(59).await;
+    let h = Harness::start(
+        vec![upstream("api", up, "/")],
+        vec![rule(
+            "mangle",
+            "**",
+            100.0,
+            Module::Mutate {
+                mutations: vec![vulna_core::Mutation::Null],
+                rate: Percent::ALWAYS,
+                seed: None,
+            },
+        )],
+        0,
+    )
+    .await;
+    let req = Request::get(h.url("/api/feed"))
+        .body(Full::default())
+        .unwrap();
+    let (res, _) = h.request(req).await;
+    assert_eq!(res.status(), StatusCode::OK);
+    let mut body = res.into_body();
+    let mut received = 0;
+    let mut failed = false;
+    while let Some(frame) = body.frame().await {
+        if let Ok(frame) = frame {
+            received += frame.into_data().map_or(0, |d| d.len());
+        } else {
+            failed = true;
+            break;
+        }
+    }
+    assert!(failed, "the cut must reach the client");
+    assert_eq!(received, 59);
+    let events = h
+        .wait_for(|e| {
+            e.first()
+                .and_then(|e| e.body.as_ref())
+                .is_some_and(|b| b.state != BodyState::Streaming)
+        })
+        .await;
+    let report = events[0].mutation.clone().unwrap();
+    assert!(report.skipped.unwrap().contains("broke off"));
+    assert_eq!(events[0].body.as_ref().unwrap().state, BodyState::Failed);
+    assert_eq!(events[0].applied, []);
+}

@@ -216,6 +216,8 @@ pub(crate) async fn event_body(
 pub(crate) async fn mutate_preview(
     ApiJson(request): ApiJson<MutatePreviewRequest>,
 ) -> Result<Json<MutationPreview>, ApiError> {
+    let rate = vulna_core::Percent::new(request.rate)
+        .map_err(|_| ApiError::invalid("`rate` must be within 0..=100"))?;
     // Checked the same way as a rule, so the preview refuses what a save would.
     let probe = RuleConfig {
         id: "preview".to_owned(),
@@ -226,7 +228,7 @@ pub(crate) async fn mutate_preview(
         probability: vulna_core::Percent::ALWAYS,
         module: Module::Mutate {
             mutations: request.mutations.clone(),
-            rate: request.rate,
+            rate,
             seed: request.seed,
         },
     };
@@ -236,7 +238,7 @@ pub(crate) async fn mutate_preview(
         mutate::preview(
             &request.body,
             &request.mutations,
-            request.rate.fraction(),
+            rate.fraction(),
             request.seed,
         )
     })

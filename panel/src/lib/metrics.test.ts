@@ -87,6 +87,8 @@ describe("labels", () => {
     expect(chaosLabel(event({ upstream_status: null, status: 502 }))).toBe("upstream down");
     const cut = { state: "failed" as const, bytes: 10, ms: 1, error: "eof" };
     expect(chaosLabel(event({ body: cut }))).toBe("body cut off");
+    const mutate = { ...slow, module: "mutate" as const, tag: "mutated 3" };
+    expect(chaosLabel(event({ applied: [slow, mutate] }))).toBe("+1200ms · mutated 3");
     expect(isFaulty(event({ body: cut }))).toBe(true);
     expect(isBroken(event({ body: cut }))).toBe(false);
     expect(isFaulty(event({ body: { ...cut, state: "abandoned" } }))).toBe(false);
