@@ -1,7 +1,24 @@
 /*
  * Latin woff2 only: every browser that runs this bundle supports woff2 and the
  * UI text is English. Other characters fall back to the system fonts in tokens.css.
+ * Geist Sans 200 and 300 draw the large numerals and the headings.
  */
+@font-face {
+  font-family: "Geist Sans";
+  font-style: normal;
+  font-display: swap;
+  font-weight: 200;
+  src: url("../../node_modules/@fontsource/geist-sans/files/geist-sans-latin-200-normal.woff2")
+    format("woff2");
+}
+@font-face {
+  font-family: "Geist Sans";
+  font-style: normal;
+  font-display: swap;
+  font-weight: 300;
+  src: url("../../node_modules/@fontsource/geist-sans/files/geist-sans-latin-300-normal.woff2")
+    format("woff2");
+}
 @font-face {
   font-family: "Geist Sans";
   font-style: normal;
@@ -19,14 +36,6 @@
     format("woff2");
 }
 @font-face {
-  font-family: "Geist Sans";
-  font-style: normal;
-  font-display: swap;
-  font-weight: 600;
-  src: url("../../node_modules/@fontsource/geist-sans/files/geist-sans-latin-600-normal.woff2")
-    format("woff2");
-}
-@font-face {
   font-family: "Geist Mono";
   font-style: normal;
   font-display: swap;
@@ -40,13 +49,5 @@
   font-display: swap;
   font-weight: 500;
   src: url("../../node_modules/@fontsource/geist-mono/files/geist-mono-latin-500-normal.woff2")
-    format("woff2");
-}
-@font-face {
-  font-family: "Departure Mono";
-  font-style: normal;
-  font-display: swap;
-  font-weight: 400;
-  src: url("../../node_modules/@fontsource/departure-mono/files/departure-mono-latin-400-normal.woff2")
     format("woff2");
 }

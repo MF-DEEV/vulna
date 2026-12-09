@@ -1,27 +1,224 @@
 /*
- * Design tokens. The visual style is not final; everything the panel draws reads
- * from these, so restyling means editing this file.
+ * Design tokens: every colour, glow, radius, size, font, duration and easing the
+ * panel uses lives here. The style is a dark instrument panel: near-black
+ * charcoal, hairline frames with corner nodes, one cyan accent with a soft glow,
+ * lime for what is picked or happening now, red-orange for failures. The canvas
+ * charts and the WebGL scenes read their colours and timings from here too
+ * (see lib/tokens.ts), so restyling means editing this file.
  */
 :root {
   color-scheme: dark;
-  --bg: #0a0a0a;
-  --panel: #101010;
-  --panel-2: #151515;
-  --row-line: #181818;
-  --row-sel: #1d1d1d;
-  --line: #222;
-  --line-2: #333;
-  --fg: #ededed;
-  --muted: #8f8f8f;
-  --dim: #6b6b6b;
-  --chart-pass: #6b6b6b;
-  --hatch: repeating-linear-gradient(-45deg, var(--fg) 0 1px, transparent 1px 4px);
-  --hatch-soft: repeating-linear-gradient(-45deg, #3a3a3a 0 1px, transparent 1px 4px);
 
-  --f-display: "Departure Mono", ui-monospace, monospace;
-  --f-mono: "Geist Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  /* Surfaces */
+  --bg: #131419;
+  --bg-raise: #17181e;
+  --panel: #15161b;
+  --panel-2: #1b1c23;
+  --panel-3: #22232b;
+  --row-line: #1c1d23;
+  --row-sel: #1e2127;
+
+  /* Hairlines and the nodes where frames meet */
+  --line: #24252c;
+  --line-2: #30313a;
+  --line-3: #3e3f49;
+  --node: #474955;
+  --node-size: 5px;
+
+  /* Text. --dim is for decoration only: it is under 4.5:1 on --bg. */
+  --fg: #e6e7ec;
+  --fg-2: #b9bbc4;
+  --muted: #9093a0;
+  --dim: #5b5d68;
+
+  /* Accent: cyan for live traffic and what is on */
+  --accent: #72e6ee;
+  --accent-ink: #062428;
+  --accent-mid: #3f8c98;
+  --accent-deep: #1d4851;
+  --accent-soft: rgb(114 230 238 / 0.12);
+  --accent-line: rgb(114 230 238 / 0.36);
+
+  /* Lime: the picked item, the newest trace entry, the highlighted point */
+  --lime: #e6f86a;
+  --lime-text: #dbe98e;
+  --lime-ink: #1c2105;
+  --lime-soft: rgb(230 248 106 / 0.1);
+  --lime-line: rgb(230 248 106 / 0.45);
+
+  /* Red-orange: requests a module broke, failures, lost connection */
+  --danger: #ff6d58;
+  --danger-text: #ff907f;
+  --danger-soft: rgb(255 109 88 / 0.1);
+  --danger-line: rgb(255 109 88 / 0.5);
+
+  /* Charts */
+  --chart-pass: var(--accent-mid);
+  --chart-broken: var(--danger);
+  --chart-pick: var(--lime);
+  --chart-grid: #202128;
+  --chart-mark: #7c7f8b;
+
+  /* Patterns. Broken things are hatched, so colour is never the only cue. */
+  --hatch: repeating-linear-gradient(-45deg, var(--danger) 0 1px, transparent 1px 4px);
+  --hatch-soft: repeating-linear-gradient(-45deg, #2c2d35 0 1px, transparent 1px 4px);
+  --dots: radial-gradient(circle, rgb(255 255 255 / 0.075) 1px, transparent 1.3px) 0 0 / 14px 14px;
+
+  /* Glows */
+  --glow-accent: 0 0 18px rgb(114 230 238 / 0.32), 0 0 2px rgb(114 230 238 / 0.6);
+  --glow-accent-soft: 0 0 32px rgb(114 230 238 / 0.14);
+  --glow-text: 0 0 22px rgb(114 230 238 / 0.38);
+  --glow-lime: 0 0 14px rgb(230 248 106 / 0.45);
+  --glow-danger: 0 0 16px rgb(255 109 88 / 0.35);
+  --hero-line: rgb(114 230 238 / 0.34);
+  --hero-fill:
+    radial-gradient(90% 75% at 22% 105%, rgb(64 178 196 / 0.2), transparent 62%),
+    linear-gradient(180deg, transparent 40%, rgb(52 150 168 / 0.1) 78%, rgb(60 170 190 / 0.18));
+  --glow-mark: drop-shadow(0 0 6px rgb(114 230 238 / 0.45));
+  --glow-numeral: drop-shadow(0 0 14px rgb(114 230 238 / 0.35));
+  --glow-bar: 0 0 6px rgb(114 230 238 / 0.55);
+  --glow-bar-danger: 0 0 6px rgb(255 109 88 / 0.55);
+  --glow-inner: inset 0 0 60px rgb(114 230 238 / 0.05);
+  --tab-light: radial-gradient(50% 100% at 50% 100%, rgb(114 230 238 / 0.16), transparent 72%);
+  --shadow-float: 0 24px 60px rgb(4 5 8 / 0.6);
+  --shadow-side: -16px 0 40px rgb(4 5 8 / 0.55);
+  --shadow-up: 0 -16px 40px rgb(4 5 8 / 0.55);
+  --scrim: rgb(6 7 10 / 0.72);
+  --top-bg: rgb(19 20 25 / 0.88);
+  --tip-bg: rgb(19 20 25 / 0.92);
+
+  /* Instruments */
+  --gauge-off: #34363f;
+  --lime-tag-bg: #2a2c1c;
+  --lime-edge: rgb(230 248 106 / 0.16);
+  --file-top: #2c6670;
+  --file-fold: #4a95a0;
+
+  /* Shape: sharp frames, 2px on controls */
+  --r-0: 0;
+  --r-1: 2px;
+  --r-2: 3px;
+
+  /* Spacing */
+  --s-1: 4px;
+  --s-2: 8px;
+  --s-3: 12px;
+  --s-4: 16px;
+  --s-5: 20px;
+  --s-6: 24px;
+  --s-8: 32px;
+  --s-10: 40px;
+  --gutter: 24px;
+  --top-h: 64px;
+  --touch: 44px;
+  --side-w: 400px;
+
+  /* Type */
   --f-sans: "Geist Sans", system-ui, sans-serif;
+  --f-display: "Geist Sans", system-ui, sans-serif;
+  --f-mono: "Geist Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  --fw-numeral: 200;
+  --fw-heading: 300;
+  --fw-body: 400;
+  --fw-strong: 500;
+  --fs-numeral: 64px;
+  --fs-numeral-s: 36px;
+  --fs-h1: 30px;
+  --fs-title: 25px;
+  --fs-stat: 24px;
+  --fs-unit: 18px;
+  --fs-nav: 15px;
+  --fs-h2: 21px;
+  --fs-h3: 17px;
+  --fs-body: 14px;
+  --fs-small: 13px;
+  --fs-mono: 12px;
+  --fs-label: 11px;
+  --ls-label: 0.08em;
 
-  --ease-out: cubic-bezier(0.2, 0.8, 0.2, 1);
-  --gutter: 20px;
+  /* Motion */
+  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --ease-spring: linear(
+    0,
+    0.023,
+    0.083,
+    0.169,
+    0.271,
+    0.38,
+    0.49,
+    0.595,
+    0.693,
+    0.78,
+    0.856,
+    0.919,
+    0.971,
+    1.012,
+    1.042,
+    1.062,
+    1.076,
+    1.082,
+    1.083,
+    1.081,
+    1.075,
+    1.068,
+    1.059,
+    1.05,
+    1.041,
+    1.032,
+    1.024,
+    1.017,
+    1.011,
+    1.006,
+    1.002,
+    0.998,
+    0.996,
+    0.995,
+    0.996,
+    0.997,
+    0.998,
+    0.999,
+    1
+  );
+  --t-press: 90ms;
+  --t-fast: 140ms;
+  --t-base: 220ms;
+  --t-slow: 420ms;
+  --t-enter: 560ms;
+  --t-roll: 380ms;
+  --t-stagger: 60ms;
+  --t-burst: 700ms;
+  --t-spin: 1.6s;
+  --t-sweep: 5s;
+  /* Springs for motion's animate(), read by lib/tokens.ts */
+  --spring-stiffness: 380;
+  --spring-damping: 32;
+
+  /* WebGL: frame caps and pixel density */
+  --gl-fps: 60;
+  --gl-fps-mini: 30;
+  --gl-fps-floor: 22;
+  --gl-dpr-max: 1.75;
+  /* The colours the particle scenes draw with */
+  --gl-pass: #8ff0f5;
+  --gl-shell: #5fd3df;
+  --gl-safe: #9aa0ad;
+  --gl-latency: #4fb6d6;
+  --gl-broken: #ff6d58;
+  --gl-mutate: #e6f86a;
+  --gl-core: #d8fbff;
+
+  /* Layers */
+  --z-drawer: 5;
+  --z-top: 10;
+  --z-toast: 20;
+  --z-skip: 30;
+}
+
+@media (max-width: 720px) {
+  :root {
+    --gutter: 16px;
+    --fs-numeral: 48px;
+    --fs-numeral-s: 28px;
+    --fs-h1: 26px;
+  }
 }

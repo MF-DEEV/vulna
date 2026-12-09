@@ -12,9 +12,14 @@ const BUNDLED = [
   "@tanstack/solid-virtual",
   "@tanstack/virtual-core",
   "uplot",
+  "motion",
+  "framer-motion",
+  "motion-dom",
+  "motion-utils",
+  "ogl",
+  "@tabler/icons-solidjs",
   "@fontsource/geist-sans",
   "@fontsource/geist-mono",
-  "@fontsource/departure-mono",
 ];
 
 /** Runtime dependencies that never reach the bundle, and why. */
@@ -22,6 +27,25 @@ const LEFT_OUT: Record<string, string> = {
   csstype: "type definitions only",
   seroval: "used by solid-js for server rendering only",
   "seroval-plugins": "used by solid-js for server rendering only",
+  tslib: "declared by motion and framer-motion, whose ES builds use none of its helpers",
+  "@tabler/icons": "the SVG sources; @tabler/icons-solidjs carries its own copy of each icon",
+};
+
+/**
+ * Build tools that put code of their own into the bundle, with the part of
+ * their licence file that covers it. Vite adds a helper that loads the WebGL
+ * chunks the Monitor imports on demand.
+ */
+const INJECTED: Record<string, { from: string; to: string }> = {
+  vite: { from: "# Vite core license", to: "# Licenses of bundled dependencies" },
+};
+
+/**
+ * Packages that ship no licence file but print their licence in the README,
+ * from this heading to the end.
+ */
+const LICENCE_IN_README: Record<string, string> = {
+  ogl: "## Unlicense",
 };
 
 interface Manifest {
@@ -70,8 +94,18 @@ for (const name of BUNDLED) {
   const file = readdirSync(join(modules, name))
     .sort()
     .find((f) => /^licen[cs]e/i.test(f));
-  if (file === undefined) throw new Error(`${name} has no licence file`);
-  const text = (await Bun.file(join(modules, name, file)).text()).trim();
+  const heading = LICENCE_IN_README[name];
+  let text: string;
+  if (file !== undefined) {
+    text = (await Bun.file(join(modules, name, file)).text()).trim();
+  } else if (heading !== undefined) {
+    const readme = await Bun.file(join(modules, name, "README.md")).text();
+    const at = readme.indexOf(heading);
+    if (at === -1) throw new Error(`${name}'s README has no "${heading}" section`);
+    text = readme.slice(at + heading.length).trim();
+  } else {
+    throw new Error(`${name} has no licence file`);
+  }
   out.push(
     `### ${pkg.name} ${pkg.version}`,
     "",
@@ -79,6 +113,27 @@ for (const name of BUNDLED) {
     "",
     "```",
     text,
+    "```",
+    "",
+  );
+}
+for (const [name, part] of Object.entries(INJECTED)) {
+  const pkg = await manifest(name);
+  const file = readdirSync(join(modules, name))
+    .sort()
+    .find((f) => /^licen[cs]e/i.test(f));
+  if (file === undefined) throw new Error(`${name} has no licence file`);
+  const full = await Bun.file(join(modules, name, file)).text();
+  const start = full.indexOf(part.from);
+  const end = full.indexOf(part.to, start);
+  if (start === -1 || end === -1) throw new Error(`${name}'s licence file has changed its layout`);
+  out.push(
+    `### ${pkg.name} ${pkg.version}`,
+    "",
+    `${pkg.license ?? "see below"}, <https://www.npmjs.com/package/${pkg.name}>, for the code it adds to the bundle`,
+    "",
+    "```",
+    full.slice(start + part.from.length, end).trim(),
     "```",
     "",
   );

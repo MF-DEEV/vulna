@@ -116,13 +116,13 @@ vulna/
 
 ## 7. Panel: layout
 
-The layout is accepted based on the mockup `docs/mockup/index.html` (open it in a browser; the traffic is simulated). **The visual style is not settled yet.** The mockup is monochrome, styled like a lab instrument, but colours, fonts and details will be decided along the way. From the mockup we take the layout and behaviour, not the final look.
+The layout is accepted based on the mockup `docs/mockup/index.html` (open it in a browser; the traffic is simulated). From the mockup we take the layout and behaviour, not the final look. The visual style is settled (see section 10): a dark instrument panel with hairline frames, a cyan accent and live particle visuals, defined in `panel/src/styles/tokens.css`.
 
 Screens:
 
-- **Top bar:** logo, proxy and upstream address, tabs, a large main `ARM` switch (SAFE/ARMED).
+- **Top bar:** logo, proxy and upstream address, tabs, "Add module", the `⌘K` palette, a large main `ARM` switch (SAFE/ARMED).
 - **Monitor:**
-  - readouts: req/s, % hit by chaos, p95, number of 5xx in the last 60 s, what is currently running,
+  - a hero card with the ARM state, a particle sphere of the live traffic, what is running, % hit by chaos and p95; cards for the modules that are on; req/s, disturbed requests and 5xx answers with trends; an activity list of what Vulna did; endpoint health,
   - a 60 s traffic chart (the "seismograph"): each request is a line, height means time, and broken ones are highlighted,
   - a request log with filters (all, broken only, freeze),
   - a detail drawer: status (original and replaced), a timing bar (upstream and added by chaos), which module fired, a body diff "Upstream sent" vs "App received", "Break this endpoint" and "Replay" buttons.
@@ -183,7 +183,7 @@ To settle before creating the repo:
 - [x] **Panel package manager:** bun.
 
 To decide along the way:
-- [ ] the panel's visual style (colours, fonts, details),
+- [x] **Panel's visual style:** a near-black charcoal instrument panel with hairline frames and corner nodes, one cyan accent with a soft glow, lime for what is picked, red-orange for failures, thin Geist Sans numerals with Geist Mono labels, and live particle spheres driven by the traffic (decided 2026-12-09; tokens in `panel/src/styles/tokens.css`).
 - [ ] business model (pure open source or open core).
 
 ## 11. Working agreement

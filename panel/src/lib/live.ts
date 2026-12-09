@@ -15,6 +15,15 @@ const FLUSH_MS = 100;
 
 export type Connection = "connecting" | "open" | "closed";
 
+/**
+ * Where the history the last `hello` brought ends: events up to `upTo` on run
+ * `run` happened before the panel was watching, later ones are live.
+ */
+export interface History {
+  run: number | null;
+  upTo: number;
+}
+
 export interface Live {
   status: Accessor<Status | null>;
   rules: Accessor<RuleConfig[]>;
@@ -28,6 +37,8 @@ export interface Live {
   samples: Accessor<readonly Sample[]>;
   /** Screenshots taken when modules fired, oldest first. */
   screenshots: Accessor<readonly ScreenshotInfo[]>;
+  /** The newest event each `hello` brought, to tell history from live traffic. */
+  history: Accessor<History>;
   dispose: () => void;
 }
 
@@ -39,6 +50,7 @@ export function createLive(base: URL = new URL(window.location.href)): Live {
   const [connection, setConnection] = createSignal<Connection>("connecting");
   const [version, setVersion] = createSignal(0);
   const [screenshots, setScreenshots] = createSignal<readonly ScreenshotInfo[]>([]);
+  const [history, setHistory] = createSignal<History>({ run: null, upTo: 0 });
   /** The screenshots Vulna holds; it keeps 300 at most. */
   const loadScreenshots = async () => {
     try {
@@ -98,7 +110,11 @@ export function createLive(base: URL = new URL(window.location.href)): Live {
           setPlaybackAt(performance.now());
         });
         void loadScreenshots();
-        const gap = buffer.hello(message.status.run_id, message.events);
+        const run = message.status.run_id;
+        const newest = message.events.at(-1)?.seq ?? 0;
+        // A reconnect to the same run keeps what was history already.
+        setHistory((h) => ({ run, upTo: Math.max(newest, h.run === run ? h.upTo : 0) }));
+        const gap = buffer.hello(run, message.events);
         scheduleFlush();
         if (gap) void backfill(gap);
         break;
@@ -190,6 +206,7 @@ export function createLive(base: URL = new URL(window.location.href)): Live {
       return buffer.samples;
     },
     screenshots,
+    history,
     dispose: () => {
       disposed = true;
       clearTimeout(retry);

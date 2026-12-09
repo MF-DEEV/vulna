@@ -1,14 +1,23 @@
 # The panel
 
-Open `http://localhost:8090` while Vulna runs. The panel is built into the binary, served on the same port as the [control API](control-api.md), and has four tabs: Monitor, Device, Rack and Scenarios. The ARM switch in the top bar turns rule application on and off, and ⌘K (Ctrl K) opens a command palette for the common actions.
+Open `http://localhost:8090` while Vulna runs. The panel is built into the binary, served on the same port as the [control API](control-api.md), and has four tabs: Monitor, Device, Rack and Scenarios. The top bar shows where the proxy listens and the upstream it forwards to, with a button that copies the proxy's address. Its ARM switch turns rule application on and off, ⌘K (Ctrl K) opens a command palette for the common actions, and "Add module" opens the palette on the commands that add a module to the Rack.
 
 ## Monitor
 
-- Readouts: the request rate, the share of requests a module hit ("Hit by chaos", over the last 10 s), p95, and the 5xx answers of the last minute.
-- A 60-second chart where every request is a stick, as tall as it took. Requests a module touched are hatched, and a dashed line with a label marks each change in a playing scenario's blocks.
-- What is running: the scenario, where its playhead is and which blocks are on, or the Rack's modules.
+The top of the Monitor is a dashboard:
+
+- The hero card. Its chip says ARMED, SAFE, OFFLINE (the panel lost Vulna) or CONNECTING. A sphere of particles shows the live traffic: each request flows along a filament into the core, a request a module broke turns red-orange and flares or snaps off, a slow one drifts in, and a mutated one glitches. Hover a particle to see its request, click it to open the request's details, and drag to turn the sphere. Next to it: what is running (the scenario, where its playhead is and which blocks are on, or the Rack's modules), the share of requests a module hit ("Hit by chaos", over the last 10 s, with the change against the 10 s before), the p95, and a live waveform of the traffic. The button under it arms or disarms Vulna, or pauses, resumes and stops the playing scenario.
+- A card for each module that is on, with a small sphere that moves the way the module breaks traffic and flares when its rule fires, how often it fired in the last 10 s, a switch, and a button that opens it in the Rack. Its chip says FIRING, or BREAKING for a module that keeps requests from a proper answer (Error, Drop, Timeout, Offline), IDLE when it hasn't fired in the last 10 s, and SAFE while Vulna is. A rule that only a playing scenario turned on says so instead of showing the switch. Up to four are shown; the rest are counted.
+- A 60-second chart where every request is a stick, as tall as it took. Requests a module touched are hatched in red-orange, the picked request is marked in lime, and a dashed line with a label marks each change in a playing scenario's blocks.
+- Throughput: the requests a second over the last minute in 5-second steps (the arrow keys move the highlighted step), and the request rate, the requests a module disturbed in the last 10 s and the 5xx answers of the last minute, each with an arrow for which way it went against the 10 s before.
+- Activity: what Vulna just did, newest first: rules firing (counted per rule over 5 s), scenario blocks changing, ARM and body capture switching, and the connection dropping and coming back. An entry for a rule opens its newest request.
+- Export: the request log as a [HAR file](#har-export) and the [session report](ci.md#session-report) as Markdown.
+
+Below the dashboard:
+
 - A request log you can filter to broken requests only, and freeze.
 - A detail drawer for the request you pick: the original and the delivered status, the upstream's time next to the delay Vulna added, the rule that fired, and, with [body capture](#body-capture) on, the body the upstream sent next to the body the app received, with changed lines marked `-` and `+`.
+- Endpoints: each endpoint's requests in the last 60 s, the last 5 minutes or the whole log, with how many reached the app whole (as a ring of ticks), how many a module broke, the p95, and "Inspect", which opens its newest broken request. Paths are grouped the way rules write them: a place that holds ids, or many slugs or file names, becomes `*`.
 
 Broken requests always carry a text tag (`500 injected`, `+1200ms`, `mutated 3`, `cut after 512 B`), so nothing depends on colour. A body that broke off is tagged `body cut off` even when no module fired.
 
@@ -33,9 +42,10 @@ The panel works from about 400 px wide and with the keyboard alone.
 
 - The arrow keys move through the log.
 - Knobs and faders take the arrows, Page Up/Down, Home and End, as well as dragging and the scroll wheel.
-- ⌘K opens a palette that arms and disarms Vulna, switches tabs, adds modules, turns rules on and off, moves a Bandwidth module to another profile, turns body capture on and off, exports the log as HAR, plays, pauses, resumes and stops scenarios, and opens the scenario import.
+- ⌘K opens a palette that arms and disarms Vulna, switches tabs, adds modules, turns rules on and off, moves a Bandwidth module to another profile, turns body capture on and off, exports the log as HAR, plays, pauses, resumes and stops scenarios, opens the scenario import, and pauses the panel's motion.
+- The Activity list holds still while focus is in it, as the request log does.
 
-`prefers-reduced-motion` turns the panel's motion off.
+`prefers-reduced-motion`, or "Pause the panel's motion" in ⌘K, turns the panel's motion off: the particle spheres hold still and redraw only when the traffic they show changes, and the waveform stops. Without WebGL, or on a GPU too slow to animate them, the spheres are a still picture. They stop drawing while they are scrolled out of view or the tab is hidden.
 
 ## Body capture
 
@@ -68,7 +78,7 @@ The file is written a request at a time as it downloads. A second export waits f
 
 ## Working on the panel
 
-The layout started from a static mockup, [docs/mockup/index.html](mockup/index.html), which you can open in a browser.
+The layout started from a static mockup, [docs/mockup/index.html](mockup/index.html), which you can open in a browser. The look (colours, glows, fonts, spacing, durations and easing) lives in one file, `panel/src/styles/tokens.css`, which the canvas chart and the WebGL scenes read too. The particle scenes use [OGL](https://github.com/oframe/ogl) and load as separate chunks when the Monitor shows them.
 
 The panel is a SolidJS app in `panel/`. Build it before you build Vulna, or the binary serves only the API (and says so at `/`):
 
