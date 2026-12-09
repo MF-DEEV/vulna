@@ -40,25 +40,28 @@ export function Choice<T extends string | number>(props: {
         props.onPick(next.value);
         // Captured now: with delegated events `currentTarget` changes later.
         const group = ev.currentTarget as HTMLElement;
-        const at = props.options.indexOf(next);
+        const key = String(next.value);
         requestAnimationFrame(() => {
-          group.querySelectorAll<HTMLElement>("[role=radio]")[at]?.focus();
+          group.querySelector<HTMLElement>(`[data-value="${CSS.escape(key)}"]`)?.focus();
         });
       }}
     >
-      <For each={props.options}>
-        {(option) => (
+      {/* Keyed by value, not by option object: callers may rebuild the list on
+          every read, and the buttons (and focus) must survive that. */}
+      <For each={props.options.map((o) => o.value)}>
+        {(value) => (
           <button
             type="button"
             role="radio"
-            aria-checked={props.value === option.value}
-            tabIndex={props.value === option.value ? 0 : -1}
+            data-value={String(value)}
+            aria-checked={props.value === value}
+            tabIndex={props.value === value ? 0 : -1}
             disabled={props.disabled}
             onClick={() => {
-              props.onPick(option.value);
+              props.onPick(value);
             }}
           >
-            {option.label}
+            {props.options.find((o) => o.value === value)?.label ?? String(value)}
           </button>
         )}
       </For>

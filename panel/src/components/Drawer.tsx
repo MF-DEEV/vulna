@@ -58,11 +58,17 @@ function Note(props: { event: RequestEvent }) {
     }
     const parts: string[] = [];
     if (timeout) {
+      const limit = timeout.tag.replace("timeout ", "");
+      const slow = e.error?.startsWith("the upstream had not answered") ?? false;
       parts.push(
-        e.upstream_status === null
-          ? `The upstream had not answered by the ${timeout.tag.replace("timeout ", "")} limit, so Vulna gave up on it and answered ${statusText(e)}.`
-          : `The upstream answered ${String(e.upstream_status)} in ${formatMs(e.upstream_ms)}. Vulna held it until the ${timeout.tag.replace("timeout ", "")} limit and answered ${statusText(e)} instead.`,
+        e.upstream_status !== null
+          ? `The upstream answered ${String(e.upstream_status)} in ${formatMs(e.upstream_ms)}. Vulna held it until the ${limit} limit and answered ${statusText(e)} instead.`
+          : slow
+            ? `The upstream had not answered by the ${limit} limit, so Vulna gave up on it and answered ${statusText(e)}.`
+            : `Vulna could not reach the upstream (${e.error ?? "unknown error"}) and answered ${statusText(e)} at the ${limit} limit.`,
       );
+      const delay = e.applied.find((a) => a.module === "latency");
+      if (delay) parts.push(`A Latency rule added ${delay.tag.replace("+", "")} on top.`);
     } else if (e.upstream_status === null) {
       parts.push(`Vulna could not reach the upstream: ${e.error ?? "unknown error"}.`);
     }

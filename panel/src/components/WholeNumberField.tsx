@@ -13,7 +13,7 @@ export function WholeNumberField(props: {
   name: string;
   placeholder: string;
   hint: string;
-  /** What a valid value is, for the error, e.g. "a seed". */
+  /** What the value is, starting the error sentence, e.g. "A seed". */
   noun: string;
   max: number;
   value: number | undefined;

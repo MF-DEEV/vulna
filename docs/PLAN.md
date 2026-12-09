@@ -41,7 +41,7 @@ Mobile:
 | **Latency** | adds a delay with jitter |
 | **Bandwidth** | throttles transfer according to a profile (EDGE, 3G, 4G, Wi-Fi) |
 | **Error** | replaces the response with a 500/502/503/429/401 |
-| **Timeout** | holds the response forever or until a limit |
+| **Timeout** | holds the response until a limit, then answers 504 |
 | **Drop** | cuts the connection in the middle of the body, before the headers, or hangs the socket |
 | **Mutate** | corrupts JSON: null instead of a value, wrong type, missing key, empty array, very long strings, odd characters |
 | **Offline** | rejects all connections |

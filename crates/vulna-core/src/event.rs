@@ -10,9 +10,11 @@ use crate::{capture::Exchange, mutate::MutationReport, rule::ModuleKind};
 /// What the upstream did, attached to the response extensions by the transport.
 #[derive(Clone, Debug)]
 pub struct UpstreamOutcome {
-    /// Name of the upstream the request was routed to, if any matched.
+    /// Name of the upstream the request was routed to, if any matched. Empty
+    /// too when a Timeout rule gave up before the upstream answered.
     pub upstream: Option<Arc<str>>,
-    /// Status returned by the upstream, `None` when it could not be reached.
+    /// Status returned by the upstream; `None` when it could not be reached or
+    /// a Timeout rule stopped waiting for it.
     pub status: Option<u16>,
     /// Time until the upstream returned response headers.
     pub elapsed: Duration,
@@ -50,8 +52,9 @@ pub struct RequestEvent {
     pub path: String,
     pub upstream: Option<String>,
     pub upstream_status: Option<u16>,
-    /// Status the client actually received; empty when the client went away
-    /// before a response was sent.
+    /// Status the client actually received; empty when no response was sent,
+    /// because the client went away first or a Drop rule closed or held the
+    /// connection.
     pub status: Option<u16>,
     pub upstream_ms: f64,
     pub injected_ms: f64,

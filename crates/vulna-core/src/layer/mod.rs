@@ -18,7 +18,7 @@ use tower::{
 
 pub use capture::{CaptureUpstream, CaptureUpstreamLayer};
 pub use decide::{Decide, DecideLayer};
-pub use drop::{DropConnection, DropLayer};
+pub use drop::{CutAt, DropConnection, DropLayer};
 pub use error::{InjectError, InjectErrorLayer};
 pub use latency::{Latency, LatencyLayer};
 pub use mutate::{MUTATE_WAIT, Mutate, MutateLayer};

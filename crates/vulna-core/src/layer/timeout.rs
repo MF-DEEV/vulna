@@ -7,7 +7,7 @@ use std::{
 use bytes::Bytes;
 use http::{
     HeaderMap, HeaderValue, Request, Response,
-    header::{ACCESS_CONTROL_ALLOW_ORIGIN, ORIGIN, VARY},
+    header::{ACCESS_CONTROL_ALLOW_CREDENTIALS, ACCESS_CONTROL_ALLOW_ORIGIN, ORIGIN, VARY},
 };
 use tokio::time::Instant;
 use tower::{Layer, Service};
@@ -36,8 +36,9 @@ pub struct TimedOut {
 ///
 /// The request is forwarded as usual. If the upstream answers in time, its
 /// response is discarded at the limit (its CORS headers are kept); if not, the
-/// upstream request is abandoned. The answer echoes the request's `Origin` in
-/// that case, so a browser app sees the status and not a CORS error.
+/// upstream request is abandoned. When there are no CORS headers to keep, the
+/// answer allows the request's `Origin` (with credentials), so a browser app
+/// sees the status and not a CORS error.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct TimeoutLayer;
 
@@ -108,7 +109,13 @@ where
             }
             let answered_after = started.elapsed();
             tokio::time::sleep_until(deadline).await;
-            let mut res = replacement_response(status, body, &parts.headers, parts.extensions);
+            // Vulna's own 502 (upstream down) has no CORS headers to keep.
+            let cors = if parts.headers.contains_key(ACCESS_CONTROL_ALLOW_ORIGIN) {
+                parts.headers
+            } else {
+                cors_for(origin)
+            };
+            let mut res = replacement_response(status, body, &cors, parts.extensions);
             res.extensions_mut().insert(TimedOut {
                 held: after.saturating_sub(answered_after),
                 answered: true,
@@ -118,10 +125,16 @@ where
     }
 }
 
+/// CORS headers that let the request's origin read the answer, credentials
+/// included, for when the upstream sent none.
 fn cors_for(origin: Option<HeaderValue>) -> HeaderMap {
     let mut headers = HeaderMap::new();
     if let Some(origin) = origin {
         headers.insert(ACCESS_CONTROL_ALLOW_ORIGIN, origin);
+        headers.insert(
+            ACCESS_CONTROL_ALLOW_CREDENTIALS,
+            HeaderValue::from_static("true"),
+        );
         headers.insert(VARY, HeaderValue::from_static("origin"));
     }
     headers

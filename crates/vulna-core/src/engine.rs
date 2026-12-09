@@ -68,12 +68,13 @@ impl Applied {
             Effect::Delay(d) => format!("+{}ms", d.as_millis()),
             Effect::Replace { status, .. } => status.as_str().to_owned(),
             Effect::Mutate { .. } => "mutated".to_owned(),
-            Effect::Drop { mode, after_bytes } => match (mode, after_bytes) {
-                (DropMode::BeforeHeaders, _) => "dropped".to_owned(),
-                (DropMode::MidBody, None) => "cut mid-body".to_owned(),
-                (DropMode::MidBody, Some(n)) => format!("cut after {n} B"),
-                (DropMode::Hang, _) => "hung".to_owned(),
-            },
+            // The observer replaces these with what actually happened.
+            Effect::Drop { mode, .. } => match mode {
+                DropMode::BeforeHeaders => "dropped",
+                DropMode::MidBody => "cut mid-body",
+                DropMode::Hang => "hung",
+            }
+            .to_owned(),
             Effect::Timeout { after, .. } => format!("timeout {}ms", after.as_millis()),
         }
     }

@@ -15,7 +15,7 @@ use http_body_util::BodyExt;
 use tokio::time::Instant;
 use tower::{Layer, Service};
 
-use super::{BoxFuture, TimedOut, capture::PartTap};
+use super::{BoxFuture, CutAt, TimedOut, capture::PartTap};
 use crate::{
     body::{self, BoxError, End, ProxyBody, Tap, TapBody},
     capture::{Exchange, Side},
@@ -146,41 +146,10 @@ where
                     return Err(err);
                 }
             };
-            event.status = Some(res.status().as_u16());
-            if let Some(outcome) = res.extensions().get::<UpstreamOutcome>() {
-                event.upstream = outcome.upstream.as_deref().map(str::to_owned);
-                event.upstream_status = outcome.status;
-                event.upstream_ms = millis(outcome.elapsed);
-                event.error.clone_from(&outcome.error);
-            }
-            if let Some(timed_out) = res.extensions().get::<TimedOut>() {
-                event.injected_ms += millis(timed_out.held);
-                if !timed_out.answered {
-                    // The wait is all Vulna's; the upstream's time is unknown.
-                    event.upstream_ms = 0.0;
-                }
-            }
-            if let Some(fate) = res.extensions().get::<ConnectionFate>() {
+            if note_response(&mut event, &res) {
                 // No response goes out: the server closes or holds the connection.
-                event.status = None;
-                event.error = Some(
-                    match fate {
-                        ConnectionFate::Close => "Vulna closed the connection without a response",
-                        ConnectionFate::Hang => {
-                            "Vulna is holding the connection open and will not answer"
-                        }
-                    }
-                    .to_owned(),
-                );
-                // Whatever Mutate did never reached the app.
-                event.applied.retain(|a| a.module != ModuleKind::Mutate);
                 record(&*sink, event, exchange);
                 return Ok(res);
-            }
-            match res.extensions().get::<MutationReport>() {
-                Some(report) => note_mutation(&mut event, report.clone()),
-                // Nothing reached the Mutate layer's verdict, so nothing changed.
-                None => event.applied.retain(|a| a.module != ModuleKind::Mutate),
             }
             if let Some(exchange) = &exchange {
                 exchange.respond(Side::Delivered, res.status().as_u16(), res.headers());
@@ -201,6 +170,67 @@ where
             Ok(res.map(|b| TapBody::new(b, tap).boxed_unsync()))
         })
     }
+}
+
+/// Fills in what the response tells about the request: the upstream's part,
+/// what each module actually did, and the tags for it. Returns whether the
+/// server will close or hold the connection instead of sending the response.
+fn note_response(event: &mut RequestEvent, res: &Response<ProxyBody>) -> bool {
+    let set_drop_tag = |event: &mut RequestEvent, tag: String| {
+        if let Some(drop) = event
+            .applied
+            .iter_mut()
+            .find(|a| a.module == ModuleKind::Drop)
+        {
+            drop.tag = tag;
+        }
+    };
+    event.status = Some(res.status().as_u16());
+    if let Some(outcome) = res.extensions().get::<UpstreamOutcome>() {
+        event.upstream = outcome.upstream.as_deref().map(str::to_owned);
+        event.upstream_status = outcome.status;
+        event.upstream_ms = millis(outcome.elapsed);
+        event.error.clone_from(&outcome.error);
+    }
+    if let Some(timed_out) = res.extensions().get::<TimedOut>() {
+        // Its answer replaced whatever an Error rule would have sent.
+        event.applied.retain(|a| a.module != ModuleKind::Error);
+        event.injected_ms += millis(timed_out.held);
+        if !timed_out.answered {
+            // The wait is all Vulna's; the upstream's time is unknown.
+            event.upstream_ms = 0.0;
+        }
+    }
+    if let Some(fate) = res.extensions().get::<ConnectionFate>() {
+        event.status = None;
+        let (error, tag) = match fate {
+            ConnectionFate::Close => ("Vulna closed the connection without a response", "dropped"),
+            ConnectionFate::Hang => (
+                "Vulna is holding the connection open and will not answer",
+                "hung",
+            ),
+        };
+        event.error = Some(error.to_owned());
+        // Only the delay and the drop itself reached the app.
+        event
+            .applied
+            .retain(|a| matches!(a.module, ModuleKind::Latency | ModuleKind::Drop));
+        set_drop_tag(event, tag.to_owned());
+        return true;
+    }
+    match res.extensions().get::<MutationReport>() {
+        Some(report) => note_mutation(event, report.clone()),
+        // Nothing reached the Mutate layer's verdict, so nothing changed.
+        None => event.applied.retain(|a| a.module != ModuleKind::Mutate),
+    }
+    if let Some(CutAt(at)) = res.extensions().get::<CutAt>() {
+        let tag = at.map_or_else(
+            || "cut before the end".to_owned(),
+            |n| format!("cut after {n} B"),
+        );
+        set_drop_tag(event, tag);
+    }
+    false
 }
 
 /// The event as known when the request starts.
@@ -334,7 +364,7 @@ impl Drop for Pending {
             // Only part of a planned delay can have elapsed, and no body was
             // mutated, since no response went out.
             event.injected_ms = event.injected_ms.min(event.total_ms);
-            event.applied.retain(|a| a.module != ModuleKind::Mutate);
+            event.applied.retain(|a| a.module == ModuleKind::Latency);
             event.error = Some(if std::thread::panicking() {
                 "the proxy failed while handling the request".to_owned()
             } else {

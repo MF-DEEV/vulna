@@ -1032,7 +1032,7 @@ async fn drop_mid_body_cuts_halfway_or_after_the_given_bytes() {
     assert_eq!(bytes, b"01234567");
     assert_eq!(
         error.as_deref(),
-        Some("Vulna cut the connection after 8 bytes")
+        Some("Vulna cut the connection after sending 8 bytes")
     );
 
     let (res, sink) = send(
@@ -1057,10 +1057,14 @@ async fn drop_mid_body_cuts_halfway_or_after_the_given_bytes() {
     assert_eq!(drain(res.into_body()).await.0.len(), 15);
 
     // Without a length, everything but the end goes out.
-    let (res, _) = send(vec![drop_rule(DropMode::MidBody, None)], "GET", move || {
+    let (res, sink) = send(vec![drop_rule(DropMode::MidBody, None)], "GET", move || {
         sized(200, body, false)
     })
     .await;
+    assert_eq!(
+        sink.recorded.lock().unwrap()[0].applied[0].tag,
+        "cut before the end"
+    );
     let (bytes, error) = drain(res.into_body()).await;
     assert_eq!(bytes, body.as_bytes());
     assert!(error.is_some());
@@ -1178,4 +1182,103 @@ async fn timeout_wins_over_error_and_latency_adds_to_it() {
     assert_eq!(status, StatusCode::REQUEST_TIMEOUT);
     assert_eq!(started.elapsed(), Duration::from_millis(300));
     assert_eq!(events.lock().unwrap()[0].injected_ms, 295.0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_cut_on_http_1_0_without_a_length_closes_before_the_headers() {
+    use crate::{connection::ConnectionFate, rule::DropMode};
+
+    let (engine, _) = setup(vec![drop_rule(DropMode::MidBody, None)]);
+    let sink = Arc::new(Recorder::default());
+    let svc = pipeline(engine, Arc::clone(&sink) as Arc<dyn EventSink>).service(service_fn(
+        |_: Request<ProxyBody>| async { Ok::<_, Infallible>(sized(200, "abcdefgh", false)) },
+    ));
+    let res = svc
+        .oneshot(
+            Request::get("/api/x")
+                .version(http::Version::HTTP_10)
+                .body(body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        res.extensions().get::<ConnectionFate>(),
+        Some(&ConnectionFate::Close)
+    );
+    assert_eq!(sink.recorded.lock().unwrap()[0].applied[0].tag, "dropped");
+}
+
+#[tokio::test(start_paused = true)]
+async fn tags_only_list_what_reached_the_app() {
+    use crate::rule::DropMode;
+
+    let error = || {
+        rule(
+            "boom",
+            Module::Error {
+                status: 500,
+                body: None,
+            },
+        )
+    };
+    let timeout = || {
+        rule(
+            "gw",
+            Module::Timeout {
+                after_ms: 100,
+                status: 408,
+            },
+        )
+    };
+    let tags = |sink: &Arc<Recorder>| -> Vec<String> {
+        sink.recorded.lock().unwrap()[0]
+            .applied
+            .iter()
+            .map(|a| a.tag.clone())
+            .collect()
+    };
+
+    // A timeout answers instead of the error, and the mutation never shows.
+    let (res, sink) = send(
+        vec![
+            timeout(),
+            error(),
+            rule("m", mutate(&[Mutation::Null], None)),
+        ],
+        "GET",
+        || sized(200, r#"{"a":1}"#, true),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::REQUEST_TIMEOUT);
+    assert_eq!(tags(&sink), ["timeout 100ms"]);
+    let report = sink.recorded.lock().unwrap()[0].mutation.clone().unwrap();
+    assert!(report.skipped.unwrap().contains("Timeout"));
+
+    // A dropped connection hides everything but the drop (and a delay).
+    let (_, sink) = send(
+        vec![
+            drop_rule(DropMode::BeforeHeaders, None),
+            error(),
+            timeout(),
+            rule(
+                "slow",
+                Module::Latency {
+                    delay_ms: 10,
+                    jitter_ms: 0,
+                },
+            ),
+        ],
+        "GET",
+        || sized(200, "x", true),
+    )
+    .await;
+    assert_eq!(tags(&sink), ["dropped", "+10ms"]);
+
+    // A mid-body drop on a response without a body says it dropped it.
+    let (_, sink) = send(vec![drop_rule(DropMode::MidBody, None)], "GET", || {
+        sized(204, "", false)
+    })
+    .await;
+    assert_eq!(tags(&sink), ["dropped"]);
 }

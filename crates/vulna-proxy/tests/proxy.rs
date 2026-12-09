@@ -59,6 +59,18 @@ async fn upstream_handler(req: Request<Incoming>) -> Result<Response<TestBody>, 
         return Ok(res);
     }
 
+    if req.uri().path() == "/slow" {
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        return Ok(Response::new(full("late")));
+    }
+
+    if req.uri().path() == "/big" {
+        return Ok(Response::builder()
+            .header("content-length", 256 * 1024)
+            .body(full(vec![b'x'; 256 * 1024]))
+            .unwrap());
+    }
+
     if req.uri().path() == "/count" {
         let mut body = req.into_body();
         let (mut bytes, mut frames) = (0usize, 0usize);
@@ -1047,7 +1059,7 @@ async fn drop_mid_body_cuts_the_body_on_the_wire() {
     assert_eq!(body.bytes, 10);
     assert_eq!(
         body.error.as_deref(),
-        Some("Vulna cut the connection after 10 bytes")
+        Some("Vulna cut the connection after sending 10 bytes")
     );
 }
 
@@ -1069,7 +1081,7 @@ async fn drop_hang_holds_the_connection_and_logs_right_away() {
 }
 
 #[tokio::test]
-async fn timeout_gives_up_on_a_slow_upstream() {
+async fn timeout_holds_a_fast_answer_until_the_limit() {
     let h = Harness::with_http_upstream(
         vec![rule(
             "gw",
@@ -1092,4 +1104,88 @@ async fn timeout_gives_up_on_a_slow_upstream() {
     let e = &h.events()[0];
     assert_eq!(e.upstream_status, Some(200));
     assert_eq!(e.applied[0].tag, "timeout 300ms");
+}
+
+#[tokio::test]
+async fn timeout_abandons_a_slow_upstream_and_lets_the_page_read_it() {
+    let h = Harness::with_http_upstream(
+        vec![rule(
+            "gw",
+            "/slow",
+            100.0,
+            Module::Timeout {
+                after_ms: 300,
+                status: 504,
+            },
+        )],
+        0,
+    )
+    .await;
+    let req = Request::get(h.url("/slow"))
+        .header("origin", "http://localhost:5173")
+        .body(Full::default())
+        .unwrap();
+    let (res, took) = h.request(req).await;
+    assert_eq!(res.status(), StatusCode::GATEWAY_TIMEOUT);
+    assert!(took < Duration::from_millis(1500), "{took:?}");
+    assert_eq!(
+        res.headers()["access-control-allow-origin"],
+        "http://localhost:5173"
+    );
+    assert_eq!(res.headers()["access-control-allow-credentials"], "true");
+    let e = &h.events()[0];
+    assert_eq!(e.upstream_status, None);
+    assert!(e.error.as_deref().unwrap().contains("had not answered"));
+}
+
+#[tokio::test]
+async fn a_large_cut_delivers_every_byte_up_to_the_cut() {
+    let cut = rule(
+        "cut",
+        "/big",
+        100.0,
+        Module::Drop {
+            mode: vulna_core::DropMode::MidBody,
+            after_bytes: None,
+        },
+    );
+    let h = Harness::with_http_upstream(vec![cut], 0).await;
+    for http2 in [false, true] {
+        let client = Client::builder(TokioExecutor::new())
+            .http2_only(http2)
+            .build_http::<Full<Bytes>>();
+        let res = client
+            .request(Request::get(h.url("/big")).body(Full::default()).unwrap())
+            .await
+            .unwrap();
+        let mut body = res.into_body();
+        let mut received = 0;
+        // A slow reader, so the proxy still holds bytes when it reaches the cut.
+        while let Some(Ok(frame)) = body.frame().await {
+            received += frame.into_data().map_or(0, |d| d.len());
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+        assert_eq!(received, 128 * 1024, "http2: {http2}");
+    }
+}
+
+#[tokio::test]
+async fn shutdown_lets_go_of_held_connections() {
+    let h = Harness::with_http_upstream(vec![drop_rule(vulna_core::DropMode::Hang, None)], 0).await;
+    let addr = h.addr;
+    let held = tokio::spawn(async move { raw_get(addr, "/api/x", Duration::from_secs(10)).await });
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let started = Instant::now();
+    drop(h);
+    let written = held.await.unwrap();
+    assert_eq!(
+        written.as_deref(),
+        Some(&b""[..]),
+        "closed without an answer"
+    );
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "{:?}",
+        started.elapsed()
+    );
 }
