@@ -6,27 +6,31 @@ const HOLD_MS = 2500;
 const WINDOW_MS = 3000;
 
 interface Palette {
-  ink: string;
-  ink3: string;
-  line: string;
+  pass: string;
+  slowed: string;
   broken: string;
+  text: string;
+  grid: string;
+  block: string;
+  blockLine: string;
+  playhead: string;
   font: string;
-  untouched: number;
-  block: number;
 }
 
-/** The chart's colours and sizes, from the tokens in tokens.css. */
+/** The chart's colours, the panel's own (tokens.css), so it reads like the Monitor's chart. */
 function palette(el: Element): Palette {
   const css = getComputedStyle(el);
   const get = (name: string) => css.getPropertyValue(name).trim();
   return {
-    ink: get("--ink"),
-    ink3: get("--ink-3"),
-    line: get("--line"),
-    broken: get("--broken"),
+    pass: get("--chart-pass"),
+    slowed: get("--accent"),
+    broken: get("--chart-broken"),
+    text: get("--muted"),
+    grid: get("--chart-grid"),
+    block: get("--accent-soft"),
+    blockLine: get("--chart-mark"),
+    playhead: get("--accent"),
     font: `${get("--chart-text")} ${get("--font-mono")}`,
-    untouched: Number(get("--chart-untouched")) || 0.6,
-    block: Number(get("--chart-block")) || 0.5,
   };
 }
 
@@ -53,7 +57,7 @@ export function mountChart(session: Session, el: ChartElements): void {
   let held = 0;
   let last: number | null = null;
   let frame = 0;
-  let colors = palette(el.canvas);
+  const colors = palette(el.canvas);
   let loops = 0;
   let asked = false;
   let announced: string | null = null;
@@ -84,22 +88,27 @@ export function mountChart(session: Session, el: ChartElements): void {
     ctx.font = colors.font;
     ctx.textBaseline = "middle";
 
+    // A scenario block: a faint band, and a dashed line with its name where
+    // it starts, as the Monitor marks a playing scenario's changes.
     for (const block of session.blocks) {
       if (block.start > at) continue;
       const x0 = x(block.start);
       const x1 = x(Math.min(block.end, at));
-      ctx.fillStyle = colors.line;
-      ctx.globalAlpha = colors.block;
+      ctx.fillStyle = colors.block;
       ctx.fillRect(x0, top, x1 - x0, plot);
-      ctx.globalAlpha = 1;
-      ctx.fillStyle = colors.ink;
-      ctx.fillRect(x0, 4, x1 - x0, 3);
-      ctx.fillRect(Math.round(x0), 4, 1, top + plot - 4);
-      ctx.fillText(block.name, x0 + 5, 16);
+      ctx.strokeStyle = colors.blockLine;
+      ctx.setLineDash([3, 3]);
+      ctx.beginPath();
+      ctx.moveTo(Math.round(x0) + 0.5, 4);
+      ctx.lineTo(Math.round(x0) + 0.5, top + plot);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.fillStyle = colors.text;
+      ctx.fillText(block.name, x0 + 5, 12);
     }
 
-    ctx.strokeStyle = colors.line;
-    ctx.fillStyle = colors.ink3;
+    ctx.strokeStyle = colors.grid;
+    ctx.fillStyle = colors.text;
     ctx.lineWidth = 1;
     for (const [ms, text] of [
       [1, "1ms"],
@@ -135,21 +144,26 @@ export function mountChart(session: Session, el: ChartElements): void {
         continue;
       }
       const top = baseline - stickHeight(e.ms, plot);
-      ctx.strokeStyle = kind === "broken" ? colors.broken : colors.ink;
-      ctx.globalAlpha = kind === "ok" ? colors.untouched : 1;
+      if (kind === "broken") {
+        // Wider and capped, so a broken request differs by shape as well as colour.
+        ctx.fillStyle = colors.broken;
+        ctx.globalAlpha = 0.28;
+        ctx.fillRect(ex - 1.5, top, 3, baseline - top);
+        ctx.globalAlpha = 1;
+        ctx.fillRect(ex - 2.5, top - 2, 5, 3);
+        continue;
+      }
+      // Slowed requests are drawn thicker as well as brighter.
+      ctx.strokeStyle = kind === "slowed" ? colors.slowed : colors.pass;
+      ctx.lineWidth = kind === "slowed" ? 2 : 1;
       ctx.beginPath();
       ctx.moveTo(ex, baseline);
       ctx.lineTo(ex, top);
       ctx.stroke();
-      if (kind === "broken") {
-        // A cap, so a broken request differs by shape as well as colour.
-        ctx.fillStyle = colors.broken;
-        ctx.fillRect(ex - 2.5, top - 2, 5, 3);
-      }
     }
-    ctx.globalAlpha = 1;
 
-    ctx.strokeStyle = colors.ink;
+    ctx.lineWidth = 1;
+    ctx.strokeStyle = colors.grid;
     ctx.beginPath();
     ctx.moveTo(left, baseline + 0.5);
     ctx.lineTo(width - right, baseline + 0.5);
@@ -157,6 +171,7 @@ export function mountChart(session: Session, el: ChartElements): void {
 
     if (at < session.lengthMs) {
       const px = Math.round(x(at)) + 0.5;
+      ctx.strokeStyle = colors.playhead;
       ctx.beginPath();
       ctx.moveTo(px, top - 4);
       ctx.lineTo(px, baseline + resetZone);
@@ -251,10 +266,6 @@ export function mountChart(session: Session, el: ChartElements): void {
   }).observe(el.canvas);
   document.addEventListener("visibilitychange", sync);
   void document.fonts.ready.then(() => {
-    draw();
-  });
-  matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => {
-    colors = palette(el.canvas);
     draw();
   });
   reduced.addEventListener("change", () => {

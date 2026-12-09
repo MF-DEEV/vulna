@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 
 import presets from "../src/data/presets.json";
-import { escape, renderPage, renderPresets, renderReport } from "../src/render.ts";
+import { escape, mediaNamedIn, renderPage, renderPresets, renderReport } from "../src/render.ts";
 import { decode, type StoredSession } from "../src/session.ts";
 import stored from "../src/data/session.json";
 
@@ -42,5 +42,39 @@ describe("render", () => {
         report,
       }),
     ).toThrow(/unknown placeholder/);
+  });
+
+  test("names every recording and poster the page shows, once", () => {
+    const html = `<img src="./media/a.jpg"><video data-src="./media/a.mp4"></video><img src="./media/a.jpg"><img src="./assets/x.svg">`;
+    expect(mediaNamedIn(html)).toEqual(["a.jpg", "a.mp4"]);
+  });
+
+  test("shows only recordings the README has, each with its poster and a description", async () => {
+    const names = mediaNamedIn(page);
+    expect(names.length).toBeGreaterThan(10);
+    for (const name of names) {
+      const file = Bun.file(new URL(`../../docs/media/${name}`, import.meta.url));
+      expect(await file.exists()).toBe(true);
+    }
+    for (const video of names.filter((n) => n.endsWith(".mp4"))) {
+      expect(names).toContain(video.replace(/\.mp4$/, ".jpg"));
+    }
+    // Every poster stands in for its recording, so it carries the description.
+    for (const img of page.matchAll(/<img src="\.\/media\/[^"]+"[^>]*>/g)) {
+      expect(img[0]).toMatch(/alt="[^"]{20,}"/);
+    }
+  });
+
+  test("every recording loads only when asked, muted and inline", () => {
+    const videos = [...page.matchAll(/<video[^>]*>/g)].map((m) => m[0]);
+    expect(videos.length).toBeGreaterThan(10);
+    for (const video of videos) {
+      expect(video).toContain("muted");
+      expect(video).toContain("playsinline");
+      expect(video).toContain("loop");
+      expect(video).toContain('preload="none"');
+      expect(video).not.toContain(" src=");
+      expect(video).not.toContain("autoplay");
+    }
   });
 });

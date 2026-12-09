@@ -83,6 +83,15 @@ export function renderReport(markdown: string): string {
     .join("")}</tr></tbody></table></div>`;
 }
 
+/** The files under media/ the page uses: each recording and its poster. */
+export function mediaNamedIn(html: string): string[] {
+  const names = new Set<string>();
+  for (const m of html.matchAll(/(?:src|data-src|poster)="\.\/media\/([\w.-]+)"/g)) {
+    if (m[1] !== undefined) names.add(m[1]);
+  }
+  return [...names].sort();
+}
+
 export function renderPage(template: string, data: PageData): string {
   const n = counts(data.session);
   const replacements: Record<string, string> = {
