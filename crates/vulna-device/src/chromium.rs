@@ -22,6 +22,13 @@ use crate::types::Viewport;
 const LAUNCH_TIMEOUT: Duration = Duration::from_secs(20);
 /// How long Chromium gets to exit after `Browser.close` before it is killed.
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(3);
+/// What every profile directory Vulna creates starts with.
+const PROFILE_PREFIX: &str = "vulna-chromium-";
+/// How long a profile with no browser is left alone, so one that another
+/// Vulna is creating right now isn't removed from under it.
+const STALE_AFTER: Duration = Duration::from_secs(5 * 60);
+/// How long an orphaned browser gets to exit after SIGTERM.
+const ORPHAN_TIMEOUT: Duration = Duration::from_secs(2);
 
 #[derive(Debug, thiserror::Error)]
 pub enum LaunchError {
@@ -140,8 +147,9 @@ impl Chromium {
     /// Starts headless Chromium on `about:blank` and returns it with its
     /// devtools WebSocket address.
     pub async fn launch(path: &Path, viewport: &Viewport) -> Result<(Self, String), LaunchError> {
+        let _ = tokio::task::spawn_blocking(sweep_orphans).await;
         let profile = tempfile::Builder::new()
-            .prefix("vulna-chromium-")
+            .prefix(PROFILE_PREFIX)
             .tempdir()
             .map_err(LaunchError::Profile)?;
         let mut child = Command::new(path)
@@ -245,9 +253,220 @@ impl Chromium {
     }
 }
 
+/// Cleans up after a Vulna that was killed (SIGKILL, a crash) while its
+/// browser ran. That browser was adopted by init when Vulna died, so it is
+/// stopped, and profiles that no browser uses any more are removed. A browser
+/// whose parent still runs (another Vulna, a test) is left alone. Blocking;
+/// returns how many profiles were removed.
+#[must_use]
+pub fn sweep_orphans() -> usize {
+    sweep_in(&std::env::temp_dir(), &Ps)
+}
+
+/// What [`sweep_in`] needs to know about, and do to, other processes.
+trait Processes {
+    /// The parent of `pid` and its command line, if `pid` runs.
+    fn inspect(&self, pid: u32) -> Option<(u32, String)>;
+    fn signal(&self, pid: u32, signal: &str);
+}
+
+/// Asks `ps` and `kill`, which macOS and Linux both have.
+struct Ps;
+
+impl Processes for Ps {
+    fn inspect(&self, pid: u32) -> Option<(u32, String)> {
+        let out = std::process::Command::new("ps")
+            .args(["-ww", "-o", "ppid=", "-o", "args=", "-p", &pid.to_string()])
+            .stderr(Stdio::null())
+            .output()
+            .ok()?;
+        if !out.status.success() {
+            return None;
+        }
+        let text = String::from_utf8_lossy(&out.stdout);
+        let (parent, command) = text.trim().split_once(char::is_whitespace)?;
+        Some((parent.parse().ok()?, command.trim().to_owned()))
+    }
+
+    fn signal(&self, pid: u32, signal: &str) {
+        let _ = std::process::Command::new("kill")
+            .args([signal, &pid.to_string()])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+}
+
+fn sweep_in(dir: &Path, processes: &impl Processes) -> usize {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return 0;
+    };
+    let mut removed = 0;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let is_profile = entry
+            .file_name()
+            .to_str()
+            .is_some_and(|name| name.starts_with(PROFILE_PREFIX))
+            && entry.file_type().is_ok_and(|kind| kind.is_dir());
+        if !is_profile {
+            continue;
+        }
+        let stale = match lock_pid(&path) {
+            // The pid in the lock is this profile's browser only if its
+            // command line names the profile; a reused pid is someone else's.
+            Some(pid) => match processes.inspect(pid) {
+                Some((parent, command)) if command.contains(&path.display().to_string()) => {
+                    if parent != 1 {
+                        continue;
+                    }
+                    stop_orphan(pid, processes);
+                    true
+                }
+                _ => true,
+            },
+            None => entry
+                .metadata()
+                .and_then(|meta| meta.modified())
+                .ok()
+                .and_then(|at| at.elapsed().ok())
+                .is_some_and(|age| age >= STALE_AFTER),
+        };
+        if stale && std::fs::remove_dir_all(&path).is_ok() {
+            debug!(target: "vulna_device::chromium", "removed {}", path.display());
+            removed += 1;
+        }
+    }
+    removed
+}
+
+/// The browser's pid from the profile's `SingletonLock`, a symlink to
+/// `<hostname>-<pid>` that Chromium keeps while it runs.
+fn lock_pid(profile: &Path) -> Option<u32> {
+    let target = std::fs::read_link(profile.join("SingletonLock")).ok()?;
+    target.to_str()?.rsplit('-').next()?.parse().ok()
+}
+
+fn stop_orphan(pid: u32, processes: &impl Processes) {
+    processes.signal(pid, "-TERM");
+    let deadline = std::time::Instant::now() + ORPHAN_TIMEOUT;
+    while processes.inspect(pid).is_some() {
+        if std::time::Instant::now() >= deadline {
+            processes.signal(pid, "-KILL");
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use std::{cell::RefCell, collections::HashMap};
+
+    /// Processes by pid: parent and command line. `signal` ends one.
+    #[derive(Default)]
+    struct Fake {
+        running: RefCell<HashMap<u32, (u32, String)>>,
+        signals: RefCell<Vec<(u32, String)>>,
+    }
+
+    impl Processes for Fake {
+        fn inspect(&self, pid: u32) -> Option<(u32, String)> {
+            self.running.borrow().get(&pid).cloned()
+        }
+
+        fn signal(&self, pid: u32, signal: &str) {
+            self.signals.borrow_mut().push((pid, signal.to_owned()));
+            self.running.borrow_mut().remove(&pid);
+        }
+    }
+
+    #[cfg(unix)]
+    fn profile(root: &Path, name: &str, lock_pid: Option<u32>) -> PathBuf {
+        let dir = root.join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        if let Some(pid) = lock_pid {
+            std::os::unix::fs::symlink(format!("host.local-{pid}"), dir.join("SingletonLock"))
+                .unwrap();
+        }
+        dir
+    }
+
+    fn browser(dir: &Path) -> String {
+        format!("chrome --headless=new --user-data-dir={}", dir.display())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stops_an_orphaned_browser_and_removes_its_profile() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = profile(root.path(), "vulna-chromium-a", Some(41));
+        let fake = Fake::default();
+        fake.running.borrow_mut().insert(41, (1, browser(&dir)));
+        assert_eq!(sweep_in(root.path(), &fake), 1);
+        assert!(!dir.exists());
+        assert_eq!(*fake.signals.borrow(), vec![(41, "-TERM".to_owned())]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn leaves_a_browser_whose_parent_still_runs() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = profile(root.path(), "vulna-chromium-b", Some(42));
+        let fake = Fake::default();
+        fake.running.borrow_mut().insert(42, (7000, browser(&dir)));
+        assert_eq!(sweep_in(root.path(), &fake), 0);
+        assert!(dir.exists());
+        assert!(fake.signals.borrow().is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn never_signals_a_reused_pid() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = profile(root.path(), "vulna-chromium-c", Some(43));
+        let fake = Fake::default();
+        fake.running
+            .borrow_mut()
+            .insert(43, (1, "/usr/sbin/somed --daemon".to_owned()));
+        assert_eq!(sweep_in(root.path(), &fake), 1);
+        assert!(!dir.exists());
+        assert!(fake.signals.borrow().is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn removes_a_profile_whose_browser_is_gone() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = profile(root.path(), "vulna-chromium-d", Some(44));
+        assert_eq!(sweep_in(root.path(), &Fake::default()), 1);
+        assert!(!dir.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn keeps_a_fresh_profile_without_a_lock_and_other_folders() {
+        let root = tempfile::tempdir().unwrap();
+        let fresh = profile(root.path(), "vulna-chromium-e", None);
+        let other = profile(root.path(), "someone-else", Some(45));
+        assert_eq!(sweep_in(root.path(), &Fake::default()), 0);
+        assert!(fresh.exists());
+        assert!(other.exists());
+    }
+
+    #[test]
+    fn reads_the_pid_from_the_lock() {
+        let root = tempfile::tempdir().unwrap();
+        assert_eq!(lock_pid(root.path()), None);
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink("my-host.local-9876", root.path().join("SingletonLock"))
+                .unwrap();
+            assert_eq!(lock_pid(root.path()), Some(9876));
+        }
+    }
 
     fn touch(path: &Path) {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
