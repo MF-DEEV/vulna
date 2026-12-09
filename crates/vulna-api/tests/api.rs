@@ -136,6 +136,7 @@ fn event(id: u64) -> RequestEvent {
         upgrade: false,
         body: None,
         captured: false,
+        mutation: None,
     }
 }
 
@@ -693,4 +694,77 @@ async fn captures_still_streaming_are_not_let_go() {
     );
     assert!(log.exchange(3).is_ok());
     drop(held);
+}
+
+#[tokio::test]
+async fn previews_mutations_on_a_sample() {
+    let api = Api::new("preview");
+    let sample = r#"{"user":{"name":"Ola"},"tags":["a"]}"#;
+    let (status, body) = api
+        .call(
+            "POST",
+            "/api/mutate/preview",
+            Some(json!({ "mutations": ["empty_array"], "rate": 100, "seed": 5, "body": sample })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["seed"], 5);
+    assert_eq!(body["report"]["total"], 1);
+    assert_eq!(body["report"]["changes"][0]["pointer"], "/tags");
+    let out: Value = serde_json::from_str(body["body"].as_str().unwrap()).unwrap();
+    assert_eq!(out["tags"], json!([]));
+    assert_eq!(out["user"]["name"], "Ola");
+
+    let (_, again) = api
+        .call(
+            "POST",
+            "/api/mutate/preview",
+            Some(json!({ "mutations": ["null", "odd_chars"], "rate": 50, "body": sample })),
+        )
+        .await;
+    assert!(again["seed"].as_u64().unwrap() < (1 << 53));
+
+    for (request, expected) in [
+        (
+            json!({ "mutations": [], "rate": 10, "body": sample }),
+            "at least one mutation",
+        ),
+        (
+            json!({ "mutations": ["null"], "rate": 10, "body": "<html>" }),
+            "not valid JSON",
+        ),
+        (
+            json!({ "mutations": ["null"], "rate": 10, "seed": 1u64 << 60, "body": sample }),
+            "seed must be at most",
+        ),
+    ] {
+        let (status, body) = api.call("POST", "/api/mutate/preview", Some(request)).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert!(body["error"].as_str().unwrap().contains(expected), "{body}");
+    }
+    let (status, _) = api
+        .call(
+            "POST",
+            "/api/mutate/preview",
+            Some(json!({ "mutations": ["teleport"], "rate": 10, "body": sample })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+}
+
+#[tokio::test]
+async fn mutate_rules_go_through_the_api_and_the_file() {
+    let api = Api::new("mutate-rule");
+    let rule = json!({ "id": "MUT-01", "module": "mutate", "enabled": false, "mutations": ["null", "missing_key"], "rate": 25 });
+    let (status, body) = api.call("POST", "/api/rules", Some(rule)).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    assert_eq!(body["mutations"], json!(["null", "missing_key"]));
+    assert_eq!(body["rate"], 25.0);
+    let saved = api.saved();
+    assert_eq!(saved.rules[0].module.kind(), vulna_core::ModuleKind::Mutate);
+    let text = std::fs::read_to_string(api.config.as_ref().unwrap()).unwrap();
+    assert!(
+        text.contains("mutations = [\"null\", \"missing_key\"]"),
+        "{text}"
+    );
 }

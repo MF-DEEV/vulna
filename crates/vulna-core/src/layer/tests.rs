@@ -14,6 +14,7 @@ use crate::{
     capture::Exchange,
     engine::Engine,
     event::{BodyState, EventSink, RequestEvent, UpstreamOutcome},
+    mutate::Mutation,
     rule::{Module, ModuleKind, Percent, RuleConfig, RuleSet},
 };
 
@@ -550,4 +551,238 @@ async fn a_head_response_dropped_unread_is_complete() {
         finished[1].body.as_ref().unwrap().state,
         BodyState::Abandoned
     );
+}
+
+fn mutate(mutations: &[Mutation], seed: Option<u64>) -> Module {
+    Module::Mutate {
+        mutations: mutations.to_vec(),
+        rate: Percent::ALWAYS,
+        seed,
+    }
+}
+
+/// Answers with `body` and `content-type`, optionally gzipped, like a real
+/// upstream: with a `content-length` and an `etag`.
+fn typed(body: &'static [u8], content_type: &'static str, gzip: bool) -> Response<ProxyBody> {
+    use std::io::Write as _;
+
+    let bytes = if gzip {
+        let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        gz.write_all(body).unwrap();
+        gz.finish().unwrap()
+    } else {
+        body.to_vec()
+    };
+    let mut res = Response::builder()
+        .header("content-type", content_type)
+        .header("content-length", bytes.len())
+        .header("etag", "\"v1\"");
+    if gzip {
+        res = res.header("content-encoding", "gzip");
+    }
+    let mut res = res.body(body::full(bytes)).unwrap();
+    res.extensions_mut().insert(UpstreamOutcome {
+        upstream: Some("api".into()),
+        status: Some(200),
+        elapsed: Duration::from_millis(1),
+        error: None,
+    });
+    res
+}
+
+async fn json_upstream(req: Request<ProxyBody>) -> Result<Response<ProxyBody>, Infallible> {
+    const DOC: &[u8] = br#"{"user":{"id":7,"name":"Ola"},"tags":["a","b"]}"#;
+    Ok(match req.uri().path() {
+        "/api/gz" => typed(DOC, "application/json; charset=utf-8", true),
+        "/api/html" => typed(b"<p>hi</p>", "text/html", false),
+        "/api/problem" => typed(br#"{"title":"x"}"#, "application/problem+json", false),
+        "/api/bad" => typed(b"{not json", "application/json", false),
+        _ => typed(DOC, "application/json", false),
+    })
+}
+
+async fn mutated(
+    rules: Vec<RuleConfig>,
+    method: &str,
+    path: &str,
+) -> (Response<bytes::Bytes>, RequestEvent) {
+    let (engine, _) = setup(rules);
+    let sink = Arc::new(Recorder::default());
+    let svc = pipeline(engine, Arc::clone(&sink) as Arc<dyn EventSink>)
+        .service(service_fn(json_upstream));
+    let res = svc
+        .oneshot(
+            Request::builder()
+                .method(method)
+                .uri(path)
+                .body(body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let (parts, body) = res.into_parts();
+    let bytes = body.collect().await.unwrap().to_bytes();
+    let event = sink.recorded.lock().unwrap()[0].clone();
+    (Response::from_parts(parts, bytes), event)
+}
+
+#[tokio::test(start_paused = true)]
+async fn mutate_corrupts_json_and_fixes_the_headers() {
+    let (res, event) = mutated(
+        vec![rule("m", mutate(&[Mutation::Null], Some(1)))],
+        "GET",
+        "/api/user",
+    )
+    .await;
+    let value: serde_json::Value = serde_json::from_slice(res.body()).unwrap();
+    assert!(value.to_string().contains("null"), "{value}");
+    assert_eq!(
+        res.headers()["content-length"],
+        res.body().len().to_string().as_str()
+    );
+    assert!(!res.headers().contains_key("etag"));
+    let report = event.mutation.unwrap();
+    assert!(report.total >= 1);
+    assert_eq!(report.skipped, None);
+    assert_eq!(event.applied[0].tag, format!("mutated {}", report.total));
+}
+
+#[tokio::test(start_paused = true)]
+async fn mutate_decodes_compressed_json_and_sends_it_plain() {
+    let (res, event) = mutated(
+        vec![rule("m", mutate(&[Mutation::EmptyArray], None))],
+        "GET",
+        "/api/gz",
+    )
+    .await;
+    assert!(!res.headers().contains_key("content-encoding"));
+    assert_eq!(
+        std::str::from_utf8(res.body()).unwrap(),
+        r#"{"user":{"id":7,"name":"Ola"},"tags":[]}"#
+    );
+    assert_eq!(event.mutation.unwrap().changes[0].pointer, "/tags");
+}
+
+#[tokio::test(start_paused = true)]
+async fn mutate_leaves_other_bodies_alone_and_says_why() {
+    let rules = || vec![rule("m", mutate(&Mutation::ALL, None))];
+    for (method, path, reason) in [
+        ("GET", "/api/html", "not JSON (`text/html`)"),
+        ("GET", "/api/bad", "not valid JSON"),
+        ("HEAD", "/api/user", "no body"),
+    ] {
+        let (res, event) = mutated(rules(), method, path).await;
+        let report = event.mutation.unwrap();
+        assert!(report.skipped.unwrap().contains(reason), "{path}");
+        assert!(
+            event.applied.is_empty(),
+            "{path}: a skipped mutation is not a disturbance"
+        );
+        assert!(res.headers().contains_key("etag"), "{path}");
+        if path == "/api/html" {
+            assert_eq!(&res.body()[..], b"<p>hi</p>");
+        }
+    }
+    let (res, event) = mutated(rules(), "GET", "/api/problem").await;
+    assert!(event.mutation.unwrap().skipped.is_none());
+    assert!(serde_json::from_slice::<serde_json::Value>(res.body()).is_ok());
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_injected_error_wins_over_mutate() {
+    let (res, event) = mutated(
+        vec![
+            rule("m", mutate(&Mutation::ALL, None)),
+            rule(
+                "boom",
+                Module::Error {
+                    status: 503,
+                    body: None,
+                },
+            ),
+        ],
+        "GET",
+        "/api/user",
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert!(
+        event
+            .mutation
+            .unwrap()
+            .skipped
+            .unwrap()
+            .contains("Error rule")
+    );
+    assert_eq!(event.applied.len(), 1);
+    assert_eq!(event.applied[0].module, ModuleKind::Error);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_seeded_mutate_rule_changes_every_response_the_same_way() {
+    let rules = || vec![rule("m", mutate(&Mutation::ALL, Some(99)))];
+    let (a, _) = mutated(rules(), "GET", "/api/user").await;
+    let (b, _) = mutated(rules(), "GET", "/api/user").await;
+    assert_eq!(a.body(), b.body());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_body_too_large_to_mutate_still_streams_through() {
+    let (engine, _) = setup(vec![rule("m", mutate(&Mutation::ALL, None))]);
+    let sink = Arc::new(Recorder::default());
+    let big = vec![b' '; crate::mutate::MAX_MUTATE_BYTES + 10];
+    let upstream = service_fn(move |_: Request<ProxyBody>| {
+        let big = big.clone();
+        async move {
+            // No content-length, so the size shows only while reading.
+            let half = big.len() / 2;
+            let mut res = Response::new(chunked_owned(vec![
+                big[..half].to_vec(),
+                big[half..].to_vec(),
+            ]));
+            res.headers_mut().insert(
+                "content-type",
+                http::HeaderValue::from_static("application/json"),
+            );
+            Ok::<_, Infallible>(res)
+        }
+    });
+    let svc = pipeline(engine, Arc::clone(&sink) as Arc<dyn EventSink>).service(upstream);
+    let res = svc
+        .oneshot(Request::get("/api/big").body(body::empty()).unwrap())
+        .await
+        .unwrap();
+    let bytes = res.into_body().collect().await.unwrap().to_bytes();
+    assert_eq!(bytes.len(), crate::mutate::MAX_MUTATE_BYTES + 10);
+    let event = sink.recorded.lock().unwrap()[0].clone();
+    assert!(
+        event
+            .mutation
+            .unwrap()
+            .skipped
+            .unwrap()
+            .contains("larger than")
+    );
+}
+
+fn chunked_owned(chunks: Vec<Vec<u8>>) -> ProxyBody {
+    struct Owned(std::collections::VecDeque<Vec<u8>>);
+
+    impl http_body::Body for Owned {
+        type Data = bytes::Bytes;
+        type Error = BoxError;
+
+        fn poll_frame(
+            mut self: std::pin::Pin<&mut Self>,
+            _: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<Option<Result<http_body::Frame<bytes::Bytes>, BoxError>>> {
+            std::task::Poll::Ready(
+                self.0
+                    .pop_front()
+                    .map(|c| Ok(http_body::Frame::data(bytes::Bytes::from(c)))),
+            )
+        }
+    }
+
+    Owned(chunks.into()).boxed_unsync()
 }

@@ -5,13 +5,15 @@ use axum::{
     response::IntoResponse,
 };
 use serde::Deserialize;
-use vulna_core::{CapturedExchange, RequestEvent, RuleConfig};
+use vulna_core::{
+    CapturedExchange, Module, MutationPreview, RequestEvent, RuleConfig, RuleSet, mutate,
+};
 
 use crate::{
     AppState,
     error::ApiError,
     events::MissingExchange,
-    types::{ArmRequest, CaptureRequest, ServerMessage, Status},
+    types::{ArmRequest, CaptureRequest, MutatePreviewRequest, ServerMessage, Status},
 };
 
 /// `Json` with errors in the API's own `{"error": ...}` shape.
@@ -207,6 +209,41 @@ pub(crate) async fn event_body(
         .await
         .map(Json)
         .map_err(|e| ApiError::internal(format!("failed to read the captured bodies: {e}")))
+}
+
+/// Runs a Mutate rule's settings on a sample, so the Rack can show before and
+/// after without sending traffic.
+pub(crate) async fn mutate_preview(
+    ApiJson(request): ApiJson<MutatePreviewRequest>,
+) -> Result<Json<MutationPreview>, ApiError> {
+    // Checked the same way as a rule, so the preview refuses what a save would.
+    let probe = RuleConfig {
+        id: "preview".to_owned(),
+        enabled: true,
+        method: None,
+        path: "**".to_owned(),
+        header: None,
+        probability: vulna_core::Percent::ALWAYS,
+        module: Module::Mutate {
+            mutations: request.mutations.clone(),
+            rate: request.rate,
+            seed: request.seed,
+        },
+    };
+    RuleSet::new(vec![probe])
+        .map_err(|e| ApiError::invalid(e.to_string().replace("rule `preview`: ", "")))?;
+    tokio::task::spawn_blocking(move || {
+        mutate::preview(
+            &request.body,
+            &request.mutations,
+            request.rate.fraction(),
+            request.seed,
+        )
+    })
+    .await
+    .map_err(|e| ApiError::internal(format!("the preview failed: {e}")))?
+    .map(Json)
+    .map_err(ApiError::invalid)
 }
 
 pub(crate) async fn not_found() -> ApiError {

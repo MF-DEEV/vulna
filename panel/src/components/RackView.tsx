@@ -135,6 +135,15 @@ export function RackView(props: {
               >
                 Error
               </button>
+              <button
+                type="button"
+                class="btn"
+                id="add-kind-mutate"
+                disabled={busy() || !props.online}
+                onClick={() => void add("mutate")}
+              >
+                Mutate
+              </button>
               <button type="button" class="btn ghost" onClick={closeChooser}>
                 Cancel
               </button>

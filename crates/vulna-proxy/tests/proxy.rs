@@ -852,3 +852,74 @@ async fn captures_compressed_bodies_end_to_end() {
         assert_eq!(message.body.state, BodyState::Complete);
     }
 }
+
+#[tokio::test]
+async fn mutates_compressed_json_end_to_end() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let up = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        loop {
+            let (stream, _) = listener.accept().await.unwrap();
+            tokio::spawn(hyper::server::conn::http1::Builder::new().serve_connection(
+                TokioIo::new(stream),
+                hyper::service::service_fn(gzip_handler),
+            ));
+        }
+    });
+    let h = Harness::start(
+        vec![upstream("api", up, "/")],
+        vec![rule(
+            "mangle",
+            "/api/**",
+            100.0,
+            Module::Mutate {
+                mutations: vec![vulna_core::Mutation::Null],
+                rate: Percent::ALWAYS,
+                seed: Some(3),
+            },
+        )],
+        0,
+    )
+    .await;
+    h.engine.set_capture(true);
+
+    let req = Request::post(h.url("/api/orders"))
+        .body(Full::new(Bytes::from_static(b"\"qty\"")))
+        .unwrap();
+    let (res, _) = h.request(req).await;
+    assert!(!res.headers().contains_key("content-encoding"));
+    let length: usize = res.headers()["content-length"]
+        .to_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    let body = res.into_body().collect().await.unwrap().to_bytes();
+    assert_eq!(body.len(), length);
+    let value: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(value["echo"], serde_json::Value::Null);
+
+    let events = h
+        .wait_for(|e| {
+            e.first()
+                .and_then(|e| e.body.as_ref())
+                .is_some_and(|b| b.state == BodyState::Complete)
+        })
+        .await;
+    let report = events[0].mutation.clone().unwrap();
+    assert!(report.total >= 1);
+    assert_eq!(
+        events[0].applied[0].tag,
+        format!("mutated {}", report.total)
+    );
+    let snap = h.exchange(events[0].id).snapshot();
+    assert_eq!(
+        snap.upstream.unwrap().body.text.as_deref(),
+        Some(r#"{"echo":"qty","items":[1,2,3]}"#)
+    );
+    let delivered = snap.delivered.unwrap();
+    assert_eq!(delivered.body.encoding, None);
+    assert_eq!(
+        delivered.body.text.as_deref(),
+        std::str::from_utf8(&body).ok()
+    );
+}

@@ -2,9 +2,17 @@ import { createSignal, For, Show } from "solid-js";
 import type { RuleConfig } from "../bindings/RuleConfig";
 import { formatMs, formatPercent } from "../lib/events";
 import type { Field, Rack } from "../lib/rack";
-import { ERROR_STATUSES, patchLabel } from "../lib/rules";
+import {
+  ERROR_STATUSES,
+  MAX_SEED,
+  MODULE_NAME,
+  MUTATIONS,
+  patchLabel,
+  toggleMutation,
+} from "../lib/rules";
 import { Fader } from "./Fader";
 import { Knob } from "./Knob";
+import { MutatePreview } from "./MutatePreview";
 
 const METHODS = ["", "GET", "POST", "PUT", "PATCH", "DELETE"];
 
@@ -57,7 +65,37 @@ export function ModuleCard(props: {
   let delayMax = 5000;
   let jitterMax = 1000;
   const grow = (current: number, value: number) => Math.max(current, value);
-  const name = () => (props.rule.module === "latency" ? "Latency" : "Error");
+  const name = () => MODULE_NAME[props.rule.module];
+  let openPreview: () => void = () => undefined;
+
+  /** An empty seed means random; anything but digits within range is refused. */
+  const commitSeed = (input: HTMLInputElement) => {
+    if (props.rule.module !== "mutate") return;
+    const text = input.value.trim();
+    const current = props.rule.seed;
+    if (text === "") {
+      if (current !== undefined)
+        props.rack.edit(
+          id(),
+          "seed",
+          (r) => {
+            const next = { ...r };
+            if (next.module === "mutate") delete next.seed;
+            return next;
+          },
+          true,
+        );
+      return;
+    }
+    const seed = /^\d+$/.test(text) ? Number(text) : NaN;
+    if (!Number.isSafeInteger(seed) || seed > MAX_SEED) {
+      input.value = current === undefined ? "" : String(current);
+      return;
+    }
+    if (seed !== current) {
+      props.rack.edit(id(), "seed", (r) => (r.module === "mutate" ? { ...r, seed } : r), true);
+    }
+  };
 
   const commitPath = (input: HTMLInputElement) => {
     const path = input.value.trim() || "**";
@@ -181,6 +219,71 @@ export function ModuleCard(props: {
             </div>
           )}
         </Show>
+        <Show when={props.rule.module === "mutate" ? props.rule : null}>
+          {(r) => (
+            <>
+              <div class="ctl muts">
+                <div
+                  class="chips"
+                  role="group"
+                  aria-label={`${id()} mutations`}
+                  aria-describedby={errorId("mutations")}
+                >
+                  <For each={MUTATIONS}>
+                    {(m) => {
+                      const on = () => r().mutations.includes(m.kind);
+                      const last = () => on() && r().mutations.length === 1;
+                      return (
+                        <button
+                          type="button"
+                          class="chip"
+                          aria-pressed={on()}
+                          aria-disabled={last() ? "true" : undefined}
+                          title={last() ? "At least one mutation stays on" : undefined}
+                          disabled={!props.online}
+                          onClick={() => {
+                            if (last()) return;
+                            props.rack.edit(
+                              id(),
+                              "mutations",
+                              (x) =>
+                                x.module === "mutate"
+                                  ? { ...x, mutations: toggleMutation(x.mutations, m.kind) }
+                                  : x,
+                              true,
+                            );
+                          }}
+                        >
+                          {m.label}
+                        </button>
+                      );
+                    }}
+                  </For>
+                </div>
+                <span class="lbl" aria-hidden="true">
+                  Mutations
+                </span>
+              </div>
+              <Knob
+                label="Values"
+                name={`${id()} share of values changed`}
+                disabled={!props.online}
+                value={r().rate}
+                min={0}
+                max={100}
+                step={1}
+                bigStep={10}
+                format={(v) => formatPercent(v)}
+                describedBy={errorId("rate")}
+                onChange={(v) => {
+                  props.rack.edit(id(), "rate", (x) =>
+                    x.module === "mutate" ? { ...x, rate: v } : x,
+                  );
+                }}
+              />
+            </>
+          )}
+        </Show>
         <Knob
           label="Fires"
           name={`${id()} fires`}
@@ -201,7 +304,40 @@ export function ModuleCard(props: {
           <FieldError rack={props.rack} rule={props.rule} field="jitter" />
           <FieldError rack={props.rack} rule={props.rule} field="status" />
           <FieldError rack={props.rack} rule={props.rule} field="probability" />
+          <FieldError rack={props.rack} rule={props.rule} field="mutations" />
+          <FieldError rack={props.rack} rule={props.rule} field="rate" />
         </div>
+        <Show when={props.rule.module === "mutate" ? props.rule : null}>
+          {(r) => (
+            <>
+              <button
+                type="button"
+                class="btn small preview-open"
+                disabled={!props.online}
+                onClick={() => {
+                  openPreview();
+                }}
+              >
+                Preview on a sample<span class="sr-only"> for {id()}</span>
+              </button>
+              <MutatePreview
+                rule={r()}
+                online={props.online}
+                bindOpen={(open) => {
+                  openPreview = open;
+                }}
+                onKeepSeed={(seed) => {
+                  props.rack.edit(
+                    id(),
+                    "seed",
+                    (x) => (x.module === "mutate" ? { ...x, seed } : x),
+                    true,
+                  );
+                }}
+              />
+            </>
+          )}
+        </Show>
       </div>
 
       <div class="mod-patch">
@@ -257,6 +393,37 @@ export function ModuleCard(props: {
         <p class="hint" id={`${id()}-path-hint`}>
           Glob: * stays in one segment, ** crosses them.
         </p>
+        <Show when={props.rule.module === "mutate" ? props.rule : null}>
+          {(r) => (
+            <>
+              <label class="lbl seed-l" for={`${id()}-seed`}>
+                Seed
+              </label>
+              <input
+                id={`${id()}-seed`}
+                class="mono"
+                inputmode="numeric"
+                autocomplete="off"
+                placeholder="random"
+                value={r().seed ?? ""}
+                aria-label={`${id()} seed`}
+                aria-describedby={`${id()}-seed-hint ${errorId("seed") ?? ""}`.trim()}
+                aria-invalid={errorId("seed") ? "true" : undefined}
+                disabled={!props.online}
+                onChange={(ev) => {
+                  commitSeed(ev.currentTarget);
+                }}
+                onKeyDown={(ev) => {
+                  if (ev.key === "Enter") commitSeed(ev.currentTarget);
+                }}
+              />
+              <p class="hint" id={`${id()}-seed-hint`}>
+                A seed makes every response change the same way.
+              </p>
+              <FieldError rack={props.rack} rule={props.rule} field="seed" />
+            </>
+          )}
+        </Show>
         <FieldError rack={props.rack} rule={props.rule} field="method" />
         <FieldError rack={props.rack} rule={props.rule} field="path" />
       </div>

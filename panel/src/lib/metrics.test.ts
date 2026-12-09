@@ -29,6 +29,7 @@ function event(over: Partial<RequestEvent> = {}): RequestEvent {
     upgrade: false,
     body: null,
     captured: false,
+    mutation: null,
     ...over,
   };
 }

@@ -5,7 +5,7 @@ use std::{sync::Arc, time::Duration};
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-use crate::{capture::Exchange, rule::ModuleKind};
+use crate::{capture::Exchange, mutate::MutationReport, rule::ModuleKind};
 
 /// What the upstream did, attached to the response extensions by the transport.
 #[derive(Clone, Debug)]
@@ -65,6 +65,8 @@ pub struct RequestEvent {
     pub body: Option<BodyOutcome>,
     /// Headers and bodies were captured and can be fetched by `seq`.
     pub captured: bool,
+    /// What a Mutate rule changed, or why it left the response alone.
+    pub mutation: Option<MutationReport>,
 }
 
 /// How far a body got.

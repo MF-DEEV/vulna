@@ -16,14 +16,25 @@ use rand::{Rng, RngExt, SeedableRng, rngs::StdRng};
 
 use crate::{
     capture::{CaptureSettings, CaptureUsage, DEFAULT_MAX_BODY_BYTES, MAX_BODY_BYTES},
+    mutate::Mutation,
     rule::{CompiledModule, ModuleKind, Percent, RuleSet},
 };
 
 /// The concrete effect of a fired rule, with randomness already resolved.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Effect {
     Delay(Duration),
-    Replace { status: StatusCode, body: Bytes },
+    Replace {
+        status: StatusCode,
+        body: Bytes,
+    },
+    /// Corrupt a JSON body, changing about `rate` (0.0..=1.0) of its values,
+    /// with randomness from `seed`.
+    Mutate {
+        mutations: Arc<[Mutation]>,
+        rate: f64,
+        seed: u64,
+    },
 }
 
 /// A rule that fired for a request.
@@ -46,6 +57,7 @@ impl Applied {
         match &self.effect {
             Effect::Delay(d) => format!("+{}ms", d.as_millis()),
             Effect::Replace { status, .. } => status.as_str().to_owned(),
+            Effect::Mutate { .. } => "mutated".to_owned(),
         }
     }
 }
@@ -83,7 +95,7 @@ impl Decision {
     pub fn delay(&self) -> Option<Duration> {
         self.applied.iter().find_map(|a| match a.effect {
             Effect::Delay(d) => Some(d),
-            Effect::Replace { .. } => None,
+            _ => None,
         })
     }
 
@@ -91,7 +103,20 @@ impl Decision {
     pub fn replacement(&self) -> Option<(StatusCode, &Bytes)> {
         self.applied.iter().find_map(|a| match &a.effect {
             Effect::Replace { status, body } => Some((*status, body)),
-            Effect::Delay(_) => None,
+            _ => None,
+        })
+    }
+
+    /// The mutations to apply, how much of the body to change, and the seed.
+    #[must_use]
+    pub fn mutation(&self) -> Option<(&Arc<[Mutation]>, f64, u64)> {
+        self.applied.iter().find_map(|a| match &a.effect {
+            Effect::Mutate {
+                mutations,
+                rate,
+                seed,
+            } => Some((mutations, *rate, *seed)),
+            _ => None,
         })
     }
 }
@@ -221,6 +246,15 @@ impl Engine {
                 CompiledModule::Error { status, body } => Effect::Replace {
                     status: *status,
                     body: Bytes::copy_from_slice(body.as_bytes()),
+                },
+                CompiledModule::Mutate {
+                    mutations,
+                    rate,
+                    seed,
+                } => Effect::Mutate {
+                    mutations: Arc::clone(mutations),
+                    rate: rate.fraction(),
+                    seed: seed.unwrap_or_else(|| rng.random()),
                 },
             };
             applied.push(Applied {

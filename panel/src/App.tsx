@@ -155,6 +155,18 @@ export function App() {
         });
       },
     },
+    {
+      id: "add-mutate",
+      label: "Add a Mutate module",
+      hint: "rack",
+      disabled: !online(),
+      run: () => {
+        showView("rack");
+        void rack.add("mutate").then((id) => {
+          if (id) focusModule(id);
+        });
+      },
+    },
     ...rack.rules().map((rule) => ({
       id: `toggle-${rule.id}`,
       label: `Turn ${rule.id} ${rule.enabled ? "off" : "on"}`,

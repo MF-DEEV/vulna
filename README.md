@@ -1,6 +1,6 @@
 # Vulna
 
-Vulna is a local reverse proxy for breaking your app's API traffic on purpose. You put it between your app and its API, add latency or return 500s, and watch how the app copes. A web panel shows the traffic live. Dropped connections, mangled JSON and offline mode are planned; see the roadmap in [docs/PLAN.md](docs/PLAN.md).
+Vulna is a local reverse proxy for breaking your app's API traffic on purpose. You put it between your app and its API, add latency, return 500s or mangle the JSON it sends back, and watch how the app copes. A web panel shows the traffic live. Dropped connections, slow networks and offline mode are planned; see the roadmap in [docs/PLAN.md](docs/PLAN.md).
 
 ```
 vulna --target https://api.example.com
@@ -49,9 +49,35 @@ status = 500              # any 4xx or 5xx
 body = '{"error":"boom"}'   # optional, defaults to a small JSON error
 header = { name = "x-beta", value = "1" }  # optional
 enabled = true            # the default
+
+[[rule]]
+id = "profile-junk"
+module = "mutate"
+path = "/api/user/*"
+probability = 50
+mutations = ["null", "wrong_type", "missing_key"]  # all six by default
+rate = 20                 # percent of the values in a body, default 10
+seed = 7                  # optional: change every response the same way
 ```
 
 Vulna starts in SAFE mode and passes traffic through untouched. Start it with `--arm` (or set `armed = true`) to apply the rules. Each rule rolls its own probability, and at most one rule per module fires on a request, so a request can be both slow and failing. The injected error still goes to the upstream first, so the log shows what the upstream answered next to what your app got. CORS headers from the upstream are kept on injected errors, and rules without a `method` leave CORS preflights alone, so a browser app sees the real status instead of a network error. Unknown or misspelled keys in `vulna.toml` are an error.
+
+## Mutate
+
+A Mutate rule corrupts JSON responses. Each time it fires it changes about `rate` percent of the values in the body, and always at least one. For each value it picks one of the mutations you listed:
+
+| Mutation | What happens |
+|---|---|
+| `null` | the value becomes `null` |
+| `wrong_type` | `42` becomes `"42"`, a string becomes a number, `true` becomes `"true"`, an array becomes an object and the other way round |
+| `missing_key` | the key disappears from its object |
+| `empty_array` | a non-empty array becomes `[]` |
+| `long_string` | a string becomes 10,000 characters long |
+| `odd_chars` | a string gets emoji, a right-to-left override, zero-width spaces, combining marks, quotes and markup, or a NUL mixed in |
+
+Only bodies with a JSON `content-type` (`application/json`, `text/json` or `*+json`) are touched. Everything else passes through as is, and so do bodies over 8 MiB and responses an Error rule replaced. Nothing outside the changed values moves: key order, duplicate keys and numbers are written back exactly as the upstream sent them, only without whitespace. A gzip, deflate or br body is decoded first and sent uncompressed, with a new `content-length`, and without the upstream's `etag`. At most 500 values change per response.
+
+Without a `seed` on the rule, the changes come from the global `seed` (when set), so a run with the same requests in the same order is reproducible. With one, every response changes the same way. The log tags a mutated request `mutated 3`, and the detail drawer lists every changed value by JSON pointer (`/user/name null`). If a Mutate rule matched but had nothing to change (not JSON, say), the drawer says why and the request counts as untouched.
 
 WebSockets and server-sent events are passed through. A request is logged when its response headers go out. If the body then breaks off (the upstream closes the connection halfway, or the app stops reading), a second line says so, with how many bytes got through. An app closing a server-sent event stream is the normal way that stream ends, so it gets no second line. Run `vulna --help` for the rest of the flags.
 
@@ -67,7 +93,7 @@ Open `http://localhost:8090` while Vulna runs. The Monitor view shows:
 - a log you can filter and freeze
 - a detail drawer with the original and delivered status, upstream time next to the delay Vulna added, the rule that fired, and, with body capture on, the body the upstream sent next to the body the app received, with changed lines marked `-` and `+`
 
-The Rack view edits the rules live: every rule is a module with a fader, knobs, a status picker, a method and path, an on/off switch and a remove button. "Add module" adds a Latency or Error module. Changes apply to the running proxy right away and are saved to the config file (unless you pass `--no-save`). If a change is refused (an invalid path, or a file edited by hand), the reason shows next to the control and the module goes back to what Vulna actually runs. The ARM switch in the top bar turns rule application on and off, and ⌘K (Ctrl K) opens a command palette for the common actions.
+The Rack view edits the rules live: every rule is a module with a fader, knobs, a status picker, a method and path, an on/off switch and a remove button. A Mutate module has a switch per mutation, a knob for the share of values it changes, a seed field, and "Preview on a sample", which runs the module's settings on a JSON document you can edit and shows it before and after; a seed you like can be kept on the module from there. "Add module" adds a Latency, Error or Mutate module. Changes apply to the running proxy right away and are saved to the config file (unless you pass `--no-save`). If a change is refused (an invalid path, or a file edited by hand), the reason shows next to the control and the module goes back to what Vulna actually runs. The ARM switch in the top bar turns rule application on and off, and ⌘K (Ctrl K) opens a command palette for the common actions.
 
 Broken requests always carry a text tag, so nothing depends on colour. A body that broke off is tagged `body cut off` in the log even when no module fired. ⌘K also turns body capture on and off. The panel works from about 400 px wide and with the keyboard alone: arrow keys move through the log, and knobs and faders take arrows, Page Up/Down, Home and End as well as dragging and the scroll wheel.
 
@@ -93,6 +119,7 @@ The control API runs next to the proxy, on `http://localhost:8090/api` by defaul
 | GET | `/api/events?limit=N&after=SEQ` | the newest requests, oldest first; with `after`, the next page after that `seq` (every event carries one) |
 | GET | `/api/events/{seq}/body?run=RUN_ID` | captured headers and bodies of one request, decoded for display; 404 when there are none. `run` is optional: pass the `run_id` from `/api/status` to get a 404 instead of another request's bodies after Vulna restarted |
 | PUT | `/api/capture` | `{"enabled": true}` or `false` |
+| POST | `/api/mutate/preview` | `{"mutations": [...], "rate": 20, "seed": 7, "body": "<JSON text>"}`: the document mutated as a Mutate rule with those settings would, with the changes and the seed used (`seed` is optional) |
 | GET | `/api/ws` | WebSocket feed: a `hello` snapshot, then `event`, `body` (the body of a captured request ended, or a body broke off), `rules`, `armed` and `capture` messages; a client that falls behind gets `lagged` followed by a fresh `hello` |
 
 ```

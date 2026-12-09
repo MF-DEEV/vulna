@@ -3,6 +3,8 @@
 use std::{fmt, sync::Arc, time::Duration};
 
 use globset::{GlobBuilder, GlobMatcher};
+
+use crate::mutate::Mutation;
 use http::{HeaderMap, HeaderName, HeaderValue, Method, Request, StatusCode};
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
@@ -69,7 +71,7 @@ pub struct HeaderMatch {
 }
 
 /// What a rule does once it fires.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[serde(tag = "module", rename_all = "snake_case")]
 #[ts(export)]
 pub enum Module {
@@ -86,6 +88,29 @@ pub enum Module {
         #[ts(optional)]
         body: Option<String>,
     },
+    /// Corrupts JSON response bodies. Other bodies pass through untouched.
+    Mutate {
+        /// Which corruptions to pick from; all of them by default.
+        #[serde(default = "all_mutations")]
+        mutations: Vec<Mutation>,
+        /// Share of the values in a body that change, in percent. At least one
+        /// value changes whenever the rule fires.
+        #[serde(default = "default_rate")]
+        rate: Percent,
+        /// Makes every response change the same way. Without it, the changes
+        /// follow the global seed (if any).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        seed: Option<u64>,
+    },
+}
+
+fn all_mutations() -> Vec<Mutation> {
+    Mutation::ALL.to_vec()
+}
+
+fn default_rate() -> Percent {
+    Percent(10.0)
 }
 
 impl Module {
@@ -94,6 +119,7 @@ impl Module {
         match self {
             Self::Latency { .. } => ModuleKind::Latency,
             Self::Error { .. } => ModuleKind::Error,
+            Self::Mutate { .. } => ModuleKind::Mutate,
         }
     }
 }
@@ -104,6 +130,7 @@ impl Module {
 pub enum ModuleKind {
     Latency,
     Error,
+    Mutate,
 }
 
 impl ModuleKind {
@@ -112,6 +139,7 @@ impl ModuleKind {
         match self {
             Self::Latency => "latency",
             Self::Error => "error",
+            Self::Mutate => "mutate",
         }
     }
 }
@@ -171,6 +199,11 @@ struct RawRule {
     jitter_ms: Option<u64>,
     status: Option<u16>,
     body: Option<String>,
+    mutations: Option<Vec<Mutation>>,
+    /// Plain number here, so a bad value is reported as `rate`, not as a
+    /// probability.
+    rate: Option<f64>,
+    seed: Option<u64>,
 }
 
 impl TryFrom<RawRule> for RuleConfig {
@@ -183,31 +216,46 @@ impl TryFrom<RawRule> for RuleConfig {
             |field: &str| format!("rule `{id}`: `{field}` does not apply to {kind} rules");
         let missing = |field: &str| format!("rule `{id}`: `{field}` is required for {kind} rules");
 
+        let set: [(&str, bool); 7] = [
+            ("delay_ms", raw.delay_ms.is_some()),
+            ("jitter_ms", raw.jitter_ms.is_some()),
+            ("status", raw.status.is_some()),
+            ("body", raw.body.is_some()),
+            ("mutations", raw.mutations.is_some()),
+            ("rate", raw.rate.is_some()),
+            ("seed", raw.seed.is_some()),
+        ];
+        let allowed: &[&str] = match kind {
+            ModuleKind::Latency => &["delay_ms", "jitter_ms"],
+            ModuleKind::Error => &["status", "body"],
+            ModuleKind::Mutate => &["mutations", "rate", "seed"],
+        };
+        if let Some((field, _)) = set
+            .iter()
+            .find(|(field, present)| *present && !allowed.contains(field))
+        {
+            return Err(unexpected(field));
+        }
+
         let module = match kind {
-            ModuleKind::Latency => {
-                if raw.status.is_some() {
-                    return Err(unexpected("status"));
-                }
-                if raw.body.is_some() {
-                    return Err(unexpected("body"));
-                }
-                Module::Latency {
-                    delay_ms: raw.delay_ms.ok_or_else(|| missing("delay_ms"))?,
-                    jitter_ms: raw.jitter_ms.unwrap_or(0),
-                }
-            }
-            ModuleKind::Error => {
-                if raw.delay_ms.is_some() {
-                    return Err(unexpected("delay_ms"));
-                }
-                if raw.jitter_ms.is_some() {
-                    return Err(unexpected("jitter_ms"));
-                }
-                Module::Error {
-                    status: raw.status.ok_or_else(|| missing("status"))?,
-                    body: raw.body,
-                }
-            }
+            ModuleKind::Latency => Module::Latency {
+                delay_ms: raw.delay_ms.ok_or_else(|| missing("delay_ms"))?,
+                jitter_ms: raw.jitter_ms.unwrap_or(0),
+            },
+            ModuleKind::Error => Module::Error {
+                status: raw.status.ok_or_else(|| missing("status"))?,
+                body: raw.body,
+            },
+            ModuleKind::Mutate => Module::Mutate {
+                mutations: raw.mutations.unwrap_or_else(all_mutations),
+                rate: raw
+                    .rate
+                    .map(Percent::new)
+                    .transpose()
+                    .map_err(|_| format!("rule `{id}`: `rate` must be within 0..=100"))?
+                    .unwrap_or_else(default_rate),
+                seed: raw.seed,
+            },
         };
 
         Ok(Self {
@@ -221,6 +269,10 @@ impl TryFrom<RawRule> for RuleConfig {
         })
     }
 }
+
+/// Upper bound for a Mutate rule's `seed`, so it stays exact as a JavaScript
+/// number in the panel.
+pub const MAX_SEED: u64 = (1 << 53) - 1;
 
 /// Upper bound for `delay_ms` and `jitter_ms`. Longer holds belong to a timeout
 /// module, and the bound keeps values exact as JavaScript numbers in the panel.
@@ -262,6 +314,10 @@ pub enum RuleError {
     },
     #[error("rule `{id}`: error status must be within 400..=599, got {status}")]
     Status { id: String, status: u16 },
+    #[error("rule `{id}`: mutations must list at least one mutation, each once")]
+    Mutations { id: String },
+    #[error("rule `{id}`: seed must be at most {MAX_SEED}, got {seed}")]
+    Seed { id: String, seed: u64 },
 }
 
 #[derive(Clone, Debug)]
@@ -313,8 +369,19 @@ pub struct Rule {
 
 #[derive(Clone, Debug)]
 pub(crate) enum CompiledModule {
-    Latency { delay: Duration, jitter: Duration },
-    Error { status: StatusCode, body: Arc<str> },
+    Latency {
+        delay: Duration,
+        jitter: Duration,
+    },
+    Error {
+        status: StatusCode,
+        body: Arc<str>,
+    },
+    Mutate {
+        mutations: Arc<[Mutation]>,
+        rate: Percent,
+        seed: Option<u64>,
+    },
 }
 
 impl Rule {
@@ -420,6 +487,7 @@ impl Rule {
         match self.module {
             CompiledModule::Latency { .. } => ModuleKind::Latency,
             CompiledModule::Error { .. } => ModuleKind::Error,
+            CompiledModule::Mutate { .. } => ModuleKind::Mutate,
         }
     }
 
@@ -487,6 +555,30 @@ fn compile_module(id: &str, module: &Module) -> Result<CompiledModule, RuleError
                 body: body.into(),
             }
         }
+        Module::Mutate {
+            mutations,
+            rate,
+            seed,
+        } => {
+            let unique = mutations
+                .iter()
+                .enumerate()
+                .all(|(i, m)| !mutations[..i].contains(m));
+            if mutations.is_empty() || !unique {
+                return Err(RuleError::Mutations { id: id.to_owned() });
+            }
+            if let Some(seed) = seed.filter(|s| *s > MAX_SEED) {
+                return Err(RuleError::Seed {
+                    id: id.to_owned(),
+                    seed,
+                });
+            }
+            CompiledModule::Mutate {
+                mutations: mutations.as_slice().into(),
+                rate: *rate,
+                seed: *seed,
+            }
+        }
     })
 }
 
@@ -541,6 +633,7 @@ impl RuleSet {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::mutate::Mutation;
 
     fn rule(path: &str) -> RuleConfig {
         RuleConfig {
@@ -749,6 +842,78 @@ mod tests {
                 .unwrap_err()
                 .contains("`status` is required for error rules")
         );
+    }
+
+    #[test]
+    fn mutate_rules_parse_with_defaults_and_validate() {
+        let parse =
+            |toml_src: &str| toml::from_str::<RuleConfig>(toml_src).map_err(|e| e.to_string());
+        let rule = parse("id = \"m\"\nmodule = \"mutate\"\n").unwrap();
+        assert_eq!(
+            rule.module,
+            Module::Mutate {
+                mutations: Mutation::ALL.to_vec(),
+                rate: Percent::new(10.0).unwrap(),
+                seed: None
+            }
+        );
+        let rule = parse(
+            "id = \"m\"\nmodule = \"mutate\"\nmutations = [\"null\", \"odd_chars\"]\nrate = 50\nseed = 7\n",
+        )
+        .unwrap();
+        assert_eq!(
+            rule.module,
+            Module::Mutate {
+                mutations: vec![Mutation::Null, Mutation::OddChars],
+                rate: Percent::new(50.0).unwrap(),
+                seed: Some(7)
+            }
+        );
+        let text = toml::to_string(&rule).unwrap();
+        assert_eq!(parse(&text).unwrap(), rule);
+
+        assert!(
+            parse("id = \"m\"\nmodule = \"mutate\"\nstatus = 500\n")
+                .unwrap_err()
+                .contains("`status` does not apply to mutate rules")
+        );
+        assert!(
+            parse("id = \"m\"\nmodule = \"error\"\nstatus = 500\nrate = 5\n")
+                .unwrap_err()
+                .contains("`rate` does not apply to error rules")
+        );
+        assert!(parse("id = \"m\"\nmodule = \"mutate\"\nmutations = [\"explode\"]\n").is_err());
+        assert!(
+            parse("id = \"m\"\nmodule = \"mutate\"\nrate = 101\n")
+                .unwrap_err()
+                .contains("`rate` must be within 0..=100")
+        );
+
+        let mut cfg = rule.clone();
+        cfg.module = Module::Mutate {
+            mutations: vec![],
+            rate: Percent::ALWAYS,
+            seed: None,
+        };
+        assert!(matches!(
+            Rule::compile(&cfg),
+            Err(RuleError::Mutations { .. })
+        ));
+        cfg.module = Module::Mutate {
+            mutations: vec![Mutation::Null, Mutation::Null],
+            rate: Percent::ALWAYS,
+            seed: None,
+        };
+        assert!(matches!(
+            Rule::compile(&cfg),
+            Err(RuleError::Mutations { .. })
+        ));
+        cfg.module = Module::Mutate {
+            mutations: vec![Mutation::Null],
+            rate: Percent::ALWAYS,
+            seed: Some(MAX_SEED + 1),
+        };
+        assert!(matches!(Rule::compile(&cfg), Err(RuleError::Seed { .. })));
     }
 
     #[test]

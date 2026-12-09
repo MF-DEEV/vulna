@@ -1,5 +1,7 @@
 import { For, Show } from "solid-js";
 import type { CaptureSettings } from "../bindings/CaptureSettings";
+import type { MutationReport } from "../bindings/MutationReport";
+import { MUTATIONS } from "../lib/rules";
 import type { RequestEvent } from "../bindings/RequestEvent";
 import { formatBytes } from "../lib/diff";
 import { BodyDiff } from "./BodyDiff";
@@ -72,6 +74,37 @@ function Note(props: { event: RequestEvent }) {
   return (
     <Show when={text()}>
       <p class="note">{text()}</p>
+    </Show>
+  );
+}
+
+const MUTATION_LABEL = Object.fromEntries(MUTATIONS.map((m) => [m.kind, m.label]));
+
+function Mutations(props: { report: MutationReport }) {
+  const more = () => props.report.total - props.report.changes.length;
+  return (
+    <Show
+      when={props.report.skipped === null}
+      fallback={
+        <p class="note">
+          A Mutate module matched but left the response alone: {props.report.skipped}.
+        </p>
+      }
+    >
+      <ul class="changes" aria-label="Values the Mutate module changed">
+        <For each={props.report.changes}>
+          {(c) => (
+            <li>
+              <code>{c.pointer}</code> <span>{MUTATION_LABEL[c.kind]}</span>
+            </li>
+          )}
+        </For>
+        <Show when={more() > 0}>
+          <li>
+            <span>and {more()} more</span>
+          </li>
+        </Show>
+      </ul>
     </Show>
   );
 }
@@ -156,6 +189,7 @@ export function Drawer(props: {
                   </For>
                 </ul>
               </Show>
+              <Show when={e().mutation}>{(m) => <Mutations report={m()} />}</Show>
               <Note event={e()} />
             </section>
             <BodyDiff

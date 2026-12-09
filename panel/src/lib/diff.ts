@@ -100,19 +100,25 @@ export function bodyLines(body: CapturedBody): string[] {
     return lines;
   }
   if (body.text === "") return [];
-  if (!body.partial) {
-    try {
-      const parsed: unknown = JSON.parse(body.text);
-      // Re-indent only when nothing changes on the way through JavaScript:
-      // big integers, `1.0`, `1e400` or duplicate keys would.
-      if (JSON.stringify(parsed) === stripJsonWhitespace(body.text)) {
-        return JSON.stringify(parsed, null, 2).split("\n");
-      }
-    } catch {
-      // Not JSON; shown as sent.
+  return body.partial ? body.text.split(/\r?\n/) : textLines(body.text);
+}
+
+/**
+ * Lines of a complete text: JSON is re-indented so a change shows up on its own
+ * line, anything else is split as is.
+ */
+export function textLines(text: string): string[] {
+  try {
+    const parsed: unknown = JSON.parse(text);
+    // Re-indent only when nothing changes on the way through JavaScript:
+    // big integers, `1.0`, `1e400` or duplicate keys would.
+    if (JSON.stringify(parsed) === stripJsonWhitespace(text)) {
+      return JSON.stringify(parsed, null, 2).split("\n");
     }
+  } catch {
+    // Not JSON; shown as sent.
   }
-  return body.text.split(/\r?\n/);
+  return text.split(/\r?\n/);
 }
 
 /** JSON text without the whitespace between tokens. */

@@ -22,6 +22,8 @@ use crate::{
     engine::Decision,
     event::{AppliedModule, BodyOutcome, BodyState, EventSink, RequestEvent, UpstreamOutcome},
     headers::upgrade_protocol,
+    mutate::MutationReport,
+    rule::ModuleKind,
 };
 
 /// Records a [`RequestEvent`] for every response that leaves the pipeline, and
@@ -150,6 +152,9 @@ where
                 event.upstream_ms = millis(outcome.elapsed);
                 event.error.clone_from(&outcome.error);
             }
+            if let Some(report) = res.extensions().get::<MutationReport>() {
+                note_mutation(&mut event, report.clone());
+            }
             if let Some(exchange) = &exchange {
                 exchange.respond(Side::Delivered, res.status().as_u16(), res.headers());
             }
@@ -206,7 +211,23 @@ fn new_event<B>(id: u64, req: &Request<B>, decision: &Decision) -> RequestEvent 
         upgrade: upgrade_protocol(req.headers()).is_some(),
         body: None,
         captured: false,
+        mutation: None,
     }
+}
+
+/// A mutation that changed nothing is not a disturbance: the rule's entry goes,
+/// and the report keeps the reason. Otherwise the tag counts the changes.
+fn note_mutation(event: &mut RequestEvent, report: MutationReport) {
+    if report.skipped.is_some() {
+        event.applied.retain(|a| a.module != ModuleKind::Mutate);
+    } else if let Some(applied) = event
+        .applied
+        .iter_mut()
+        .find(|a| a.module == ModuleKind::Mutate)
+    {
+        applied.tag = format!("mutated {}", report.total);
+    }
+    event.mutation = Some(report);
 }
 
 fn is_event_stream(headers: &http::HeaderMap) -> bool {

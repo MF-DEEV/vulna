@@ -9,6 +9,7 @@
 //! | GET | `/api/events?limit=N&after=SEQ` | newest requests, or the page after `SEQ` |
 //! | GET | `/api/events/{seq}/body?run=RUN_ID` | captured headers and bodies of one request |
 //! | PUT | `/api/capture` | `{"enabled": bool}` |
+//! | POST | `/api/mutate/preview` | a Mutate rule's settings applied to a sample document |
 //! | GET | `/api/ws` | [`ServerMessage`] stream |
 //!
 //! Rule changes are validated, written to `vulna.toml` and then applied to the
@@ -26,7 +27,7 @@ use std::{future::Future, io, path::PathBuf, sync::Arc};
 
 use axum::{
     Router, middleware,
-    routing::{get, put},
+    routing::{get, post, put},
 };
 use tokio::{net::TcpListener, sync::broadcast};
 use tokio_util::sync::CancellationToken;
@@ -35,7 +36,7 @@ use vulna_core::{Engine, EventSink};
 pub use error::ApiError;
 pub use events::{CAPTURE_BUDGET_BYTES, EventLog, MissingExchange};
 pub use store::{PersistError, RuleStore, persist};
-pub use types::{CaptureRequest, ServerMessage, Status, UpstreamInfo};
+pub use types::{CaptureRequest, MutatePreviewRequest, ServerMessage, Status, UpstreamInfo};
 
 /// Default number of events kept for panels that connect later.
 pub const DEFAULT_EVENT_CAPACITY: usize = 5000;
@@ -132,6 +133,7 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/events", get(routes::list_events))
         .route("/events/{seq}/body", get(routes::event_body))
+        .route("/mutate/preview", post(routes::mutate_preview))
         .route("/ws", get(ws::upgrade))
         .fallback(routes::not_found)
         .with_state(state);

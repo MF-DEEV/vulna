@@ -4,6 +4,7 @@ mod capture;
 mod decide;
 mod error;
 mod latency;
+mod mutate;
 mod observe;
 
 use std::{future::Future, pin::Pin, sync::Arc};
@@ -17,6 +18,7 @@ pub use capture::{CaptureUpstream, CaptureUpstreamLayer};
 pub use decide::{Decide, DecideLayer};
 pub use error::{InjectError, InjectErrorLayer};
 pub use latency::{Latency, LatencyLayer};
+pub use mutate::{Mutate, MutateLayer};
 pub use observe::{Observe, ObserveLayer};
 
 use crate::{engine::Engine, event::EventSink};
@@ -28,8 +30,11 @@ pub type Pipeline = ServiceBuilder<
     Stack<
         CaptureUpstreamLayer,
         Stack<
-            InjectErrorLayer,
-            Stack<LatencyLayer, Stack<ObserveLayer, Stack<DecideLayer, Identity>>>,
+            MutateLayer,
+            Stack<
+                InjectErrorLayer,
+                Stack<LatencyLayer, Stack<ObserveLayer, Stack<DecideLayer, Identity>>>,
+            >,
         >,
     >,
 >;
@@ -39,8 +44,9 @@ pub type Pipeline = ServiceBuilder<
 /// Order matters: the decision is made first, the observer sees the final response
 /// including injected delay, latency wraps error injection so an injected error can
 /// also be slow, error injection sits right on top of the upstream call so the
-/// original status is still known, and capture of what the upstream sent comes
-/// before anything else touches the response.
+/// original status is still known, mutation works on the upstream's body (and
+/// steps aside when an error replaces it), and capture of what the upstream
+/// sent comes before anything else touches the response.
 ///
 /// Request bodies reach the transport as [`ProxyBody`](crate::ProxyBody).
 pub fn pipeline(engine: Arc<Engine>, sink: Arc<dyn EventSink>) -> Pipeline {
@@ -49,6 +55,7 @@ pub fn pipeline(engine: Arc<Engine>, sink: Arc<dyn EventSink>) -> Pipeline {
         .layer(ObserveLayer::new(sink))
         .layer(LatencyLayer)
         .layer(InjectErrorLayer)
+        .layer(MutateLayer)
         .layer(CaptureUpstreamLayer)
 }
 
