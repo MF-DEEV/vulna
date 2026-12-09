@@ -1,0 +1,105 @@
+// The recordings: each one shows its poster until it scrolls into view, and
+// only then loads its video. Clips marked data-autoplay play while in view;
+// the rest wait for their Play button. Everything waits for the button under
+// prefers-reduced-motion, and a clip someone paused stays paused.
+
+const reduced = matchMedia("(prefers-reduced-motion: reduce)");
+
+interface Clip {
+  figure: HTMLElement;
+  video: HTMLVideoElement;
+  button: HTMLButtonElement;
+  auto: boolean;
+  /** The visitor pressed Pause, so scrolling doesn't start it again. */
+  held: boolean;
+  inView: boolean;
+}
+
+function label(clip: Clip): void {
+  const playing = !clip.video.paused;
+  clip.button.textContent = playing ? "Pause" : "Play";
+  clip.button.setAttribute("aria-label", `${playing ? "Pause" : "Play"} the recording`);
+  clip.figure.classList.toggle("is-playing", playing);
+}
+
+function load(clip: Clip): void {
+  const src = clip.video.dataset["src"];
+  if (src !== undefined && clip.video.getAttribute("src") === null) {
+    clip.video.src = src;
+  }
+}
+
+function play(clip: Clip): void {
+  load(clip);
+  clip.video.play().then(
+    () => {
+      clip.figure.classList.add("has-played");
+      label(clip);
+    },
+    () => {
+      // Autoplay refused (a data saver, say): the button still works.
+      label(clip);
+    },
+  );
+}
+
+function pause(clip: Clip): void {
+  clip.video.pause();
+  label(clip);
+}
+
+export function mountClips(root: ParentNode = document): void {
+  const clips: Clip[] = [];
+  for (const figure of root.querySelectorAll<HTMLElement>("[data-clip]")) {
+    const video = figure.querySelector("video");
+    const media = figure.querySelector(".clip-media");
+    if (!video || !media) continue;
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "clip-toggle";
+    media.append(button);
+    const clip: Clip = {
+      figure,
+      video,
+      button,
+      auto: figure.hasAttribute("data-autoplay"),
+      held: false,
+      inView: false,
+    };
+    button.addEventListener("click", () => {
+      if (video.paused) {
+        clip.held = false;
+        play(clip);
+      } else {
+        clip.held = true;
+        pause(clip);
+      }
+    });
+    video.addEventListener("pause", () => {
+      label(clip);
+    });
+    label(clip);
+    clips.push(clip);
+  }
+
+  const byFigure = new Map(clips.map((c) => [c.figure, c]));
+  // Starts loading a little before a clip arrives, and plays it once most of
+  // it shows; one that leaves the screen pauses, so only what's seen moves.
+  const observer = new IntersectionObserver(
+    (entries) => {
+      for (const entry of entries) {
+        const clip = byFigure.get(entry.target as HTMLElement);
+        if (!clip) continue;
+        clip.inView = entry.intersectionRatio >= 0.4;
+        if (clip.inView && clip.auto && !clip.held && !reduced.matches) play(clip);
+        else if (!clip.inView && !clip.video.paused) pause(clip);
+      }
+    },
+    { threshold: [0, 0.4] },
+  );
+  for (const clip of clips) observer.observe(clip.figure);
+
+  reduced.addEventListener("change", () => {
+    if (reduced.matches) for (const clip of clips) pause(clip);
+  });
+}

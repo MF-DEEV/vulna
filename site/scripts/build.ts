@@ -6,7 +6,7 @@
 import { cp, mkdir, rm } from "node:fs/promises";
 import { join } from "node:path";
 
-import { type Preset, renderPage } from "../src/render.ts";
+import { type Preset, mediaNamedIn, renderPage } from "../src/render.ts";
 import { type StoredSession, decode } from "../src/session.ts";
 
 const root = join(import.meta.dir, "..");
@@ -14,12 +14,14 @@ const src = join(root, "src");
 const dist = join(root, "dist");
 /** The font files fonts.css names, preloaded ones first. */
 const FONTS = [
-  ["geist-sans", "geist-sans-latin-800-normal"],
+  ["geist-sans", "geist-sans-latin-200-normal"],
   ["geist-sans", "geist-sans-latin-400-normal"],
-  ["geist-sans", "geist-sans-latin-600-normal"],
+  ["geist-sans", "geist-sans-latin-300-normal"],
+  ["geist-sans", "geist-sans-latin-500-normal"],
   ["geist-mono", "geist-mono-latin-400-normal"],
-  ["departure-mono", "departure-mono-latin-400-normal"],
 ] as const;
+/** The README's recordings, which the page shows from media/. */
+const MEDIA = join(root, "../docs/media");
 
 const page = await Bun.file(join(src, "page.html")).text();
 const html = renderPage(page, {
@@ -36,8 +38,8 @@ const result = await Bun.build({
   outdir: dist,
   minify: true,
   sourcemap: "none",
-  // Fonts stay files of their own, copied below, instead of being inlined.
-  external: ["./fonts/*"],
+  // Fonts and recordings stay files of their own, copied below.
+  external: ["./fonts/*", "./media/*"],
 });
 if (!result.success) {
   for (const log of result.logs) console.error(log);
@@ -49,6 +51,12 @@ for (const [pkg, file] of FONTS) {
     join(root, "node_modules/@fontsource", pkg, "files", `${file}.woff2`),
     join(dist, "fonts", `${file}.woff2`),
   );
+}
+// The recordings the page names, and their posters.
+await mkdir(join(dist, "media"), { recursive: true });
+const named = mediaNamedIn(html);
+for (const file of named) {
+  await cp(join(MEDIA, file), join(dist, "media", file));
 }
 // Bun's HTML bundler resolves every link, so the font preloads go in after it.
 const preloads = FONTS.slice(0, 2)

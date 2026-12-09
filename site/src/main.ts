@@ -1,6 +1,8 @@
 import { mountChart } from "./chart.ts";
+import { mountClips } from "./clips.ts";
 import data from "./data/session.json";
 import { type StoredSession, decode } from "./session.ts";
+import { mountTabs } from "./tabs.ts";
 
 function need(selector: string): HTMLElement {
   const el = document.querySelector<HTMLElement>(selector);
@@ -17,6 +19,9 @@ mountChart(decode(data as unknown as StoredSession), {
   phase: need('[data-readout="phase"]'),
   announcer: need("[data-chart-announcer]"),
 });
+
+mountTabs();
+mountClips();
 
 for (const button of document.querySelectorAll<HTMLButtonElement>("[data-copy]")) {
   const source = document.getElementById(button.dataset["copy"] ?? "");
