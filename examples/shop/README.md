@@ -26,9 +26,15 @@ The shop serves its pages on `http://localhost:5173` and its API on `http://loca
 ../../target/release/vulna
 ```
 
-Vulna reads the [`vulna.toml`](vulna.toml) in this folder. It forwards the proxy to the shop's API, serves the shop's pages on `http://localhost:8070` for the Device view, and loads the rules and scenarios below, all switched off. Open the panel at `http://localhost:8090` and go to the Device tab: the shop is on the left and its traffic on the right. You can also open the shop at `http://localhost:8070` or `http://localhost:5173` in a tab of its own. Both send their API calls through the proxy.
+(Or `vulna`, if you installed it with `cargo install`.) Vulna reads the [`vulna.toml`](vulna.toml) in this folder. It forwards the proxy to the shop's API, serves the shop's pages on `http://localhost:8070` for the Device view, and loads the rules and scenarios below, all switched off. Open the panel at `http://localhost:8090` and go to the Device tab: the shop is on the left and its traffic on the right. You can also open the shop at `http://localhost:8070` or `http://localhost:5173` in a tab of its own. Both send their API calls through the proxy.
 
 Every rule starts off, and Vulna starts SAFE. Flip ARM in the top bar, then switch a rule on in the Rack and use the shop.
+
+Vulna saves what you change in the Rack to this folder's `vulna.toml`, so switching rules on and off shows up in `git status`. To keep the file as it is while you play, start Vulna with `--no-save`:
+
+```
+../../target/release/vulna --no-save
+```
 
 ## What to try
 
@@ -96,7 +102,7 @@ Every keystroke sends a request, and nothing cancels the one before. With jitter
 
 `vulna.toml` has three scenarios. Play them from the Scenarios tab, or from the command line with `vulna run`.
 
-- `flash-sale`: everything slows down, then 40% of the catalogue requests get a 429 and checkout takes 3 s, then it calms down. A minute long.
+- `flash-sale`: the API's GETs slow down, then 40% of the catalogue requests get a 429 and checkout takes 3 s, then it calms down. A minute long.
 - `train-ride`: 20 s of 3G, a 10 s tunnel with no network, then 20 s of EDGE, over and over.
 - `bad-release`: 30 s of corrupted product data, with the reviews hanging for 20 s of it.
 
