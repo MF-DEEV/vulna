@@ -155,7 +155,8 @@ export function browserAddress(input: string, base: string | null): string | nul
 /**
  * The address a device starts on: the frontend Vulna serves, reachable from
  * this machine, and from an Android device too, which Vulna gives the
- * frontend's port as its own localhost.
+ * frontend's port as its own localhost, and from an iOS Simulator, which
+ * shares this machine's network.
  */
 export function startUrl(frontendUrl: string | null | undefined): string | undefined {
   if (!frontendUrl) return undefined;

@@ -9,7 +9,6 @@ import {
   Show,
   untrack,
 } from "solid-js";
-import type { AndroidDevice } from "../bindings/AndroidDevice";
 import type { DeviceSource } from "../bindings/DeviceSource";
 import type { DeviceStatus } from "../bindings/DeviceStatus";
 import type { Viewport } from "../bindings/Viewport";
@@ -49,12 +48,24 @@ const BUTTONS = ["left", "middle", "right"] as const;
 const NO_DECODER =
   "This browser can't decode the device's screen. It needs WebCodecs, which recent Chrome, Edge, Safari and Firefox have on a secure page: open the panel on localhost rather than on a network address.";
 
-const NAMES: Record<DeviceSource, string> = { chromium: "Chromium", android: "the Android device" };
+const NAMES: Record<DeviceSource, string> = {
+  chromium: "Chromium",
+  android: "the Android device",
+  ios: "the iOS Simulator",
+};
+
+/** A device the picker offers. */
+interface Pickable {
+  id: string;
+  label: string;
+  usable: boolean;
+}
 
 /**
- * The app on a device: Vulna's own headless Chromium, or an Android phone or
- * emulator. The live screen takes pointer and keyboard input, and the
- * recording behind it is what a picked request seeks to.
+ * The app on a device: Vulna's own headless Chromium, an Android phone or
+ * emulator, or an iOS Simulator. The live screen takes pointer and keyboard
+ * input (except on an iOS Simulator, which is view-only), and the recording
+ * behind it is what a picked request seeks to.
  */
 export function DeviceScreen(props: {
   /** Which device this screen drives. */
@@ -96,6 +107,18 @@ export function DeviceScreen(props: {
   const busyElsewhere = () =>
     !mine() && (props.device.browser === "running" || props.device.browser === "starting");
   const android = () => props.source === "android";
+  const ios = () => props.source === "ios";
+  /** A phone keeps its own screen size. */
+  const phone = () => android() || ios();
+  /** Pointer and keys reach the app: not on an iOS Simulator, which is view-only. */
+  const interactive = () => running() && live() && !ios();
+  /** What starting this source needs was found. */
+  const ready = () =>
+    android()
+      ? !!props.device.android.adb && !!props.device.android.scrcpy_server
+      : ios()
+        ? props.device.ios.available
+        : !!props.device.chromium;
   const viewport = () => viewportFor(props.preset, props.rotated, box());
   const [error, setError] = createSignal<string | null>(null);
   const [busy, setBusy] = createSignal(false);
@@ -159,7 +182,7 @@ export function DeviceScreen(props: {
     setReplayAt(null);
     setShownAt(null);
     drawing++;
-    // This screen shows Chromium and Android in turn; each keeps its own.
+    // This screen shows JPEG frames and Android's video in turn; each keeps its own.
     if (android()) {
       if (lastVideo) paint(lastVideo, lastVideo.displayWidth, lastVideo.displayHeight);
     } else if (lastLive) void draw(lastLive);
@@ -281,8 +304,8 @@ export function DeviceScreen(props: {
   let resize: ReturnType<typeof setTimeout> | undefined;
   const resizeTo = (wanted: Viewport, force: boolean) => {
     clearTimeout(resize);
-    // An Android device keeps its own screen size.
-    if (android()) return;
+    // A phone keeps its own screen size.
+    if (phone()) return;
     resize = setTimeout(() => {
       if (!running() || (!force && sameViewport(props.device.viewport, wanted))) return;
       void api.deviceCommand({ type: "viewport", viewport: wanted }).then((r) => {
@@ -315,37 +338,81 @@ export function DeviceScreen(props: {
     clearTimeout(resize);
   });
 
-  /** Android devices adb sees, and the one picked. */
-  const [devices, setDevices] = createSignal<AndroidDevice[]>([]);
-  const [serial, setSerial] = createSignal<string | null>(null);
+  /** The devices adb or simctl lists, and the one picked. */
+  const [devices, setDevices] = createSignal<Pickable[]>([]);
+  const [picked, setPicked] = createSignal<string | null>(null);
+  /** Answers to an older listing, or another source's, are dropped. */
+  let listing = 0;
   const listDevices = async () => {
-    const r = await api.androidDevices();
+    const ticket = ++listing;
+    const r = android()
+      ? await api.androidDevices().then((r) =>
+          r.ok
+            ? {
+                ok: true as const,
+                value: r.value.map((d) => ({
+                  id: d.serial,
+                  label: `${d.model ?? d.serial} (${d.serial}${d.state === "device" ? "" : `, ${d.state}`})`,
+                  usable: d.state === "device",
+                })),
+              }
+            : r,
+        )
+      : await api.iosDevices().then((r) =>
+          r.ok
+            ? {
+                ok: true as const,
+                value: r.value.map((d) => ({
+                  id: d.udid,
+                  label: `${d.name}, ${d.runtime}${d.state === "Booted" ? "" : ` (${d.state.toLowerCase()})`}`,
+                  usable: true,
+                })),
+              }
+            : r,
+        );
+    if (ticket !== listing) return;
     if (!r.ok) {
       setError(r.message);
       return;
     }
     setDevices(r.value);
-    const ready = r.value.filter((d) => d.state === "device");
-    if (!ready.some((d) => d.serial === serial())) setSerial(ready[0]?.serial ?? null);
+    const usable = r.value.filter((d) => d.usable);
+    if (!usable.some((d) => d.id === picked())) setPicked(usable[0]?.id ?? null);
   };
   // Listed when the picker shows, not on every status update.
   const wantDevices = createMemo(
-    () => android() && props.online && !!props.device.android.adb && !running(),
+    () =>
+      phone() &&
+      props.online &&
+      !running() &&
+      (android() ? !!props.device.android.adb : props.device.ios.available),
   );
-  createEffect(() => {
-    if (wantDevices()) void listDevices();
-  });
+  createEffect(
+    on([() => props.source, wantDevices], ([, want]) => {
+      listing++;
+      if (want) void listDevices();
+    }),
+  );
+  // Each source lists its own devices; a pick survives a start and stop.
+  createEffect(
+    on(
+      () => props.source,
+      () => {
+        setDevices([]);
+        setPicked(null);
+      },
+    ),
+  );
 
   const start = async () => {
     setBusy(true);
     const url = startUrl(props.frontendUrl);
     let r;
+    const pick = picked();
     if (android()) {
-      const picked = serial();
-      r = await api.startAndroid({
-        ...(picked ? { serial: picked } : {}),
-        ...(url ? { url } : {}),
-      });
+      r = await api.startAndroid({ ...(pick ? { serial: pick } : {}), ...(url ? { url } : {}) });
+    } else if (ios()) {
+      r = await api.startIos({ ...(pick ? { udid: pick } : {}), ...(url ? { url } : {}) });
     } else {
       // A stage not laid out yet has no size to fill.
       const start = visible() ? viewport() : viewportFor("laptop", false, box());
@@ -388,7 +455,7 @@ export function DeviceScreen(props: {
     });
   };
   const onPointer = (ev: PointerEvent, action: "down" | "up") => {
-    if (!live() || !running()) return;
+    if (!interactive()) return;
     if (action === "down") {
       canvas.focus();
       canvas.setPointerCapture(ev.pointerId);
@@ -408,7 +475,7 @@ export function DeviceScreen(props: {
     // Tab moves on through the panel, so the keyboard never gets stuck here,
     // and ⌘K stays the panel's.
     const palette = (ev.metaKey || ev.ctrlKey) && ev.key.toLowerCase() === "k";
-    if (ev.key === "Tab" || palette || !live() || !running()) return;
+    if (ev.key === "Tab" || palette || !interactive()) return;
     ev.preventDefault();
     const text = action === "down" ? keyText(ev) : null;
     socket?.send({
@@ -435,8 +502,8 @@ export function DeviceScreen(props: {
 
   /** The screen in CSS pixels, fitted into the stage inside the bezel. */
   const fitted = createMemo(() => {
-    const b = presetInfo(android() ? "phone" : props.preset).bezel;
-    const v = android() ? (props.device.viewport ?? viewport()) : viewport();
+    const b = presetInfo(phone() ? "phone" : props.preset).bezel;
+    const v = phone() ? (props.device.viewport ?? viewport()) : viewport();
     const frame = drawn();
     // An older frame may have another shape than the current size.
     const natural =
@@ -461,16 +528,18 @@ export function DeviceScreen(props: {
           else setError("Type a full address, such as http://localhost:5173/.");
         }}
       >
-        <button
-          type="button"
-          class="btn ghost"
-          disabled={!running()}
-          onClick={() => {
-            command({ type: "back" });
-          }}
-        >
-          Back
-        </button>
+        <Show when={!ios()}>
+          <button
+            type="button"
+            class="btn ghost"
+            disabled={!running()}
+            onClick={() => {
+              command({ type: "back" });
+            }}
+          >
+            Back
+          </button>
+        </Show>
         <button
           type="button"
           class="btn ghost"
@@ -482,7 +551,7 @@ export function DeviceScreen(props: {
           Reload
         </button>
         <label class="sr-only" for="dv-browser-address">
-          {android() ? "Address to open on the device" : "Address in Vulna's browser"}
+          {phone() ? "Address to open on the device" : "Address in Vulna's browser"}
         </label>
         <input
           id="dv-browser-address"
@@ -504,16 +573,11 @@ export function DeviceScreen(props: {
               type="button"
               class="btn"
               disabled={
-                busy() ||
-                !props.online ||
-                busyElsewhere() ||
-                (android()
-                  ? !props.device.android.adb || !props.device.android.scrcpy_server || !serial()
-                  : !props.device.chromium)
+                busy() || !props.online || busyElsewhere() || !ready() || (phone() && !picked())
               }
               onClick={() => void start()}
             >
-              {android() ? "Mirror" : "Start Chromium"}
+              {phone() ? "Mirror" : "Start Chromium"}
             </button>
           }
         >
@@ -527,25 +591,24 @@ export function DeviceScreen(props: {
           </button>
         </Show>
       </form>
-      <Show when={android() && props.device.android.adb && !running()}>
+      <Show when={wantDevices()}>
         <div class="dv-devices">
           <label for="dv-device-pick">Device</label>
           <select
             id="dv-device-pick"
             class="mono"
-            value={serial() ?? ""}
-            onChange={(ev) => setSerial(ev.currentTarget.value || null)}
+            value={picked() ?? ""}
+            onChange={(ev) => setPicked(ev.currentTarget.value || null)}
           >
             <For each={devices()}>
               {(d) => (
-                <option value={d.serial} disabled={d.state !== "device"}>
-                  {d.model ?? d.serial} ({d.serial}
-                  {d.state === "device" ? "" : `, ${d.state}`})
+                <option value={d.id} disabled={!d.usable}>
+                  {d.label}
                 </option>
               )}
             </For>
             <Show when={devices().length === 0}>
-              <option value="">No device connected</option>
+              <option value="">{android() ? "No device connected" : "No simulator found"}</option>
             </Show>
           </select>
           <button type="button" class="btn ghost" onClick={() => void listDevices()}>
@@ -569,6 +632,12 @@ export function DeviceScreen(props: {
             {message()}
           </p>
         )}
+      </Show>
+      <Show when={ios() && running()}>
+        <p class="dv-note" role="status">
+          View-only: Vulna can't send taps or keys to a simulator. Use the app in Simulator, and
+          this screen follows it.
+        </p>
       </Show>
       <Show when={android() && decodeError()}>
         {(message) => (
@@ -606,20 +675,21 @@ export function DeviceScreen(props: {
             fallback={
               <div class="dv-empty">
                 <div class="glyph" aria-hidden="true" />
-                <Show
-                  when={android()}
-                  fallback={<ChromiumIntro chromium={props.device.chromium} />}
-                >
-                  <AndroidIntro
-                    ready={!!props.device.android.adb && !!props.device.android.scrcpy_server}
-                  />
+                <Show when={android()}>
+                  <AndroidIntro ready={ready()} />
+                </Show>
+                <Show when={ios()}>
+                  <IosIntro ready={ready()} />
+                </Show>
+                <Show when={!phone()}>
+                  <ChromiumIntro chromium={props.device.chromium} />
                 </Show>
               </div>
             }
           >
             <div
               class="dv-device"
-              classList={{ [`dv-${android() ? "phone" : props.preset}`]: true }}
+              classList={{ [`dv-${phone() ? "phone" : props.preset}`]: true }}
               style={{
                 width: `${String(fitted().width + fitted().bezel * 2)}px`,
                 height: `${String(fitted().height + fitted().bezel * 2)}px`,
@@ -632,13 +702,15 @@ export function DeviceScreen(props: {
               <canvas
                 ref={canvas}
                 class="dv-canvas"
-                tabIndex={running() && live() ? 0 : -1}
-                role={running() && live() ? "application" : "img"}
-                aria-roledescription={running() && live() ? "app screen" : undefined}
+                tabIndex={interactive() ? 0 : -1}
+                role={interactive() ? "application" : "img"}
+                aria-roledescription={interactive() ? "app screen" : undefined}
                 aria-label={
-                  live()
-                    ? `Your app's screen on ${NAMES[props.source]}. Pointer and keys go to the app; Tab moves on.`
-                    : `Your app's screen at ${formatClock(shownAt() ?? replayAt() ?? 0)}`
+                  !live()
+                    ? `Your app's screen at ${formatClock(shownAt() ?? replayAt() ?? 0)}`
+                    : interactive()
+                      ? `Your app's screen on ${NAMES[props.source]}. Pointer and keys go to the app; Tab moves on.`
+                      : `Your app's screen on ${NAMES[props.source]}`
                 }
                 style={{
                   width: `${String(fitted().width)}px`,
@@ -654,13 +726,13 @@ export function DeviceScreen(props: {
                   onPointer(ev, "up");
                 }}
                 onPointerMove={(ev) => {
-                  if (!live() || !running()) return;
+                  if (!interactive()) return;
                   const first = pendingMove === null;
                   pendingMove = ev;
                   if (first) requestAnimationFrame(flushMove);
                 }}
                 onWheel={(ev) => {
-                  if (!live() || !running()) return;
+                  if (!interactive()) return;
                   ev.preventDefault();
                   socket?.send({
                     type: "mouse",
@@ -866,5 +938,28 @@ function Gallery(props: {
         </ul>
       </Show>
     </div>
+  );
+}
+
+function IosIntro(props: { ready: boolean }) {
+  return (
+    <Show
+      when={props.ready}
+      fallback={
+        <>
+          <p>iOS Simulators need a Mac with Xcode.</p>
+          <p>
+            Install Xcode, or point <code>xcode-select</code> at it, and start Vulna again.
+          </p>
+        </>
+      }
+    >
+      <p>Vulna can show an iOS Simulator, and boots it if it isn't running.</p>
+      <p>
+        It records the screen, about three frames a second, and opens your frontend in the
+        simulator's Safari. The simulator shares this Mac's network, so it reaches Vulna as
+        localhost. The screen here is view-only: use the app in Simulator.
+      </p>
+    </Show>
   );
 }

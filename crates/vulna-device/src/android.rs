@@ -9,7 +9,6 @@
 use std::{
     path::{Path, PathBuf},
     process::Stdio,
-    sync::atomic::{AtomicUsize, Ordering},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -26,6 +25,8 @@ use tokio::{
 };
 use tracing::debug;
 use ts_rs::TS;
+
+use crate::cleanup::Busy;
 
 /// Where the server is pushed on the device, one file per connection: the
 /// server deletes its file as it starts, and another Vulna's must survive.
@@ -432,34 +433,6 @@ impl Tunnels {
             let refs: Vec<&str> = call.iter().map(String::as_str).collect();
             let _ = adb_output(&self.adb, &refs).await;
         }
-    }
-}
-
-/// Setups and removals still running on their own, which shutdown waits for.
-static CLEANING: AtomicUsize = AtomicUsize::new(0);
-
-/// Counts as cleaning while held.
-struct Busy;
-
-impl Busy {
-    fn new() -> Self {
-        CLEANING.fetch_add(1, Ordering::AcqRel);
-        Self
-    }
-}
-
-impl Drop for Busy {
-    fn drop(&mut self) {
-        CLEANING.fetch_sub(1, Ordering::AcqRel);
-    }
-}
-
-/// Waits, up to `limit`, for removals still running after a mirror was
-/// dropped (a cancelled start, say), so quitting doesn't cut them short.
-pub async fn settle(limit: Duration) {
-    let deadline = tokio::time::Instant::now() + limit;
-    while CLEANING.load(Ordering::Acquire) > 0 && tokio::time::Instant::now() < deadline {
-        tokio::time::sleep(Duration::from_millis(25)).await;
     }
 }
 

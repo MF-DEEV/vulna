@@ -31,7 +31,7 @@ npx vulna --target https://api.myapp.com
 The user changes `API_URL` in the app to the proxy address, opens the panel and breaks traffic. Configuration lives in `vulna.toml` in the app's repo, so the whole team shares the same rules and scenarios.
 
 Mobile:
-- the Android emulator sees the host at `10.0.2.2` (the Device view's Android mirror gives a USB phone or an emulator the proxy and the frontend as its own `localhost` instead, through `adb reverse`),
+- the Android emulator sees the host at `10.0.2.2` (the Device view's Android mirror gives a USB phone or an emulator the proxy and the frontend as its own `localhost` instead, through `adb reverse`); the iOS Simulator shares the Mac's network, so `localhost` works there as it is,
 - a physical phone needs the computer's LAN IP address, and the panel shows it together with a QR code.
 
 ## 4. What can be broken (disturbance modules)
@@ -105,7 +105,7 @@ vulna/
     vulna-core/     rule engine, disturbance modules, types
     vulna-proxy/    HTTP/TCP layer
     vulna-api/      control API (axum, WS)
-    vulna-device/   Device view: Chromium over CDP, Android over scrcpy, screen recording
+    vulna-device/   Device view: Chromium over CDP, Android over scrcpy, iOS Simulator screenshots, screen recording
     vulna-cli/      binary, CLI, embedded panel
   panel/            SolidJS + Vite
   examples/         demo app to break
@@ -144,7 +144,7 @@ A window in the panel with the screen of the app under test, so you can see with
 | Website | iframe in the panel. Vulna also proxies the frontend and strips `X-Frame-Options` / `frame-ancestors`. Device frames (phone, tablet, desktop) | easy |
 | Website, stronger version | Chromium via CDP (`Page.startScreencast`): no iframe issues, easy recording | medium |
 | Android (emulator and phone) | the scrcpy protocol: an H.264 stream decoded in the browser via WebCodecs, touch and keyboard go back to the device | medium |
-| iOS simulator | `idb video-stream` or ScreenCaptureKit on macOS | medium/hard |
+| iOS simulator | `simctl io screenshot` in a loop, about 3 fps, view-only (built). Input and live video need idb with a companion that supports the Xcode in use (#34) | medium/hard |
 | Physical iPhone | capture over USB (CoreMediaIO) | hard, last |
 
 The most important value is **synchronization with traffic**:

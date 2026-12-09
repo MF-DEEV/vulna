@@ -27,11 +27,13 @@ use crate::{
     android::{self, AndroidDevice, Mirror, Tools, Touch, VideoEvent},
     cdp::{Cdp, CdpError, CdpEvent},
     chromium::Chromium,
+    cleanup,
+    ios::{self, IosDevice, Simulator},
     recording::{Frame, Pick, RECORDING_BUDGET, Recording, Screenshots},
     types::{
-        AndroidTools, BrowserState, DeviceCommand, DeviceSource, DeviceStatus, KeyAction,
+        AndroidTools, BrowserState, DeviceCommand, DeviceSource, DeviceStatus, IosTools, KeyAction,
         MouseAction, MouseButton, ScreenshotInfo, ScreenshotSettings, StartAndroidRequest,
-        StartBrowserRequest, Viewport,
+        StartBrowserRequest, StartIosRequest, Viewport,
     },
     video::{self, Packet, VideoConfig, VideoRecording},
 };
@@ -58,6 +60,11 @@ pub enum DeviceError {
          `brew install --cask android-platform-tools`, or pass --adb and --scrcpy-server"
     )]
     NoAndroid,
+    #[error(
+        "iOS Simulators need a Mac with Xcode; install it, or pick its command line tools with \
+         `xcode-select`"
+    )]
+    NoIos,
     #[error("the device is already running")]
     Running,
     #[error("the device is not running")]
@@ -70,6 +77,8 @@ pub enum DeviceError {
     Launch(String),
     #[error("the Android device could not be mirrored: {0}")]
     Android(String),
+    #[error("the iOS Simulator could not be shown: {0}")]
+    Ios(String),
     #[error(transparent)]
     Browser(#[from] CdpError),
 }
@@ -77,7 +86,7 @@ pub enum DeviceError {
 /// Sent to whoever listens, for the panel.
 #[derive(Clone, Debug, PartialEq)]
 pub enum DeviceUpdate {
-    Status(DeviceStatus),
+    Status(Box<DeviceStatus>),
     Screenshot(ScreenshotInfo),
 }
 
@@ -114,6 +123,8 @@ pub struct DeviceOptions {
     /// Ports an Android device gets as its own `localhost`: the proxy's and
     /// the frontend's.
     pub reverse: Vec<u16>,
+    /// Xcode's `simctl` and `sips`, on a Mac with Xcode.
+    pub ios: Option<ios::Tools>,
     /// Whether screenshots start switched on.
     pub screenshots: bool,
 }
@@ -125,7 +136,8 @@ struct State {
     error: Option<String>,
     url: Option<String>,
     viewport: Option<Viewport>,
-    /// The Android device mirrored now, and its name.
+    /// The Android device or iOS Simulator mirrored now (its serial or
+    /// UDID), and its name.
     serial: Option<String>,
     name: Option<String>,
 }
@@ -141,6 +153,7 @@ struct Running {
 enum Engine {
     Chromium(Box<Browser>),
     Android(Arc<Mirror>),
+    Ios(Arc<Simulator>),
 }
 
 #[derive(Debug)]
@@ -161,6 +174,7 @@ enum Handle {
         agent: Agent,
     },
     Android(Arc<Mirror>),
+    Ios(Arc<Simulator>),
 }
 
 #[derive(Clone, Debug)]
@@ -200,6 +214,7 @@ pub struct Device {
     chromium: Option<PathBuf>,
     android: Option<Tools>,
     reverse: Vec<u16>,
+    ios: Option<ios::Tools>,
     running: tokio::sync::Mutex<Option<Running>>,
     /// Cancels the launch under way, if one is.
     launching: Mutex<Option<CancellationToken>>,
@@ -214,6 +229,8 @@ pub struct Device {
     resizing: tokio::sync::Mutex<()>,
     state: Mutex<State>,
     recording: Mutex<Recording>,
+    /// An iOS Simulator's screenshots, kept apart from Chromium's frames.
+    ios_recording: Mutex<Recording>,
     video: Mutex<VideoRecording>,
     screenshots: Mutex<Screenshots>,
     screenshots_on: AtomicBool,
@@ -244,6 +261,7 @@ impl Device {
         Arc::new(Self {
             chromium: options.chromium,
             android: options.android,
+            ios: options.ios,
             reverse: options.reverse,
             running: tokio::sync::Mutex::new(None),
             launching: Mutex::new(None),
@@ -253,6 +271,7 @@ impl Device {
             resizing: tokio::sync::Mutex::new(()),
             state: Mutex::default(),
             recording: Mutex::default(),
+            ios_recording: Mutex::default(),
             video: Mutex::new(VideoRecording::with_budget(RECORDING_BUDGET)),
             screenshots: Mutex::default(),
             screenshots_on: AtomicBool::new(options.screenshots),
@@ -269,10 +288,10 @@ impl Device {
     pub fn status(&self) -> DeviceStatus {
         let recorded = self.recorded();
         let state = lock(&self.state);
-        let recording = if recorded == Some(DeviceSource::Android) {
-            lock(&self.video).info()
-        } else {
-            lock(&self.recording).info()
+        let recording = match recorded {
+            Some(source) if source.is_video() => lock(&self.video).info(),
+            Some(source) => lock(self.jpeg(source)).info(),
+            None => lock(&self.recording).info(),
         };
         DeviceStatus {
             source: state.source,
@@ -293,8 +312,21 @@ impl Device {
                     .android
                     .as_ref()
                     .map(|t| t.server.display().to_string()),
-                serial: state.serial.clone(),
-                name: state.name.clone(),
+                serial: (state.source == Some(DeviceSource::Android))
+                    .then(|| state.serial.clone())
+                    .flatten(),
+                name: (state.source == Some(DeviceSource::Android))
+                    .then(|| state.name.clone())
+                    .flatten(),
+            },
+            ios: IosTools {
+                available: self.ios.is_some(),
+                udid: (state.source == Some(DeviceSource::Ios))
+                    .then(|| state.serial.clone())
+                    .flatten(),
+                name: (state.source == Some(DeviceSource::Ios))
+                    .then(|| state.name.clone())
+                    .flatten(),
             },
         }
     }
@@ -320,7 +352,7 @@ impl Device {
     pub fn stream_start(&self) -> (Vec<StreamItem>, broadcast::Receiver<StreamItem>) {
         // Frames are recorded and sent under these locks, so subscribing
         // under them splits the stream between the two parts.
-        if self.source() == Some(DeviceSource::Android) {
+        if self.source().is_some_and(DeviceSource::is_video) {
             let video = lock(&self.video);
             let frames = self.frames.subscribe();
             let mut items = Vec::new();
@@ -339,7 +371,7 @@ impl Device {
             }
             (items, frames)
         } else {
-            let recording = lock(&self.recording);
+            let recording = lock(self.jpeg(self.source().unwrap_or(DeviceSource::Chromium)));
             let frames = self.frames.subscribe();
             (
                 recording
@@ -356,35 +388,76 @@ impl Device {
         lock(&self.state).source
     }
 
+    /// The JPEG recording of `source`: Chromium's, or the iOS Simulator's.
+    /// Android records H.264 in `video`.
+    fn jpeg(&self, source: DeviceSource) -> &Mutex<Recording> {
+        if source == DeviceSource::Ios {
+            &self.ios_recording
+        } else {
+            &self.recording
+        }
+    }
+
     /// Whose recording to serve: the source's, unless it recorded nothing and
-    /// the other one did. Each source keeps its own.
+    /// another one did. Each source keeps its own.
     fn recorded(&self) -> Option<DeviceSource> {
-        let has = |source| match source {
-            DeviceSource::Android => lock(&self.video).info().frames > 0,
-            DeviceSource::Chromium => lock(&self.recording).info().frames > 0,
+        let has = |source: DeviceSource| {
+            if source.is_video() {
+                lock(&self.video).info().frames > 0
+            } else {
+                lock(self.jpeg(source)).info().frames > 0
+            }
         };
         let source = self.source()?;
-        let other = match source {
-            DeviceSource::Android => DeviceSource::Chromium,
-            DeviceSource::Chromium => DeviceSource::Android,
-        };
-        Some(if !has(source) && has(other) {
-            other
-        } else {
-            source
-        })
+        if has(source) {
+            return Some(source);
+        }
+        let others = [
+            DeviceSource::Chromium,
+            DeviceSource::Android,
+            DeviceSource::Ios,
+        ];
+        Some(
+            others
+                .into_iter()
+                .find(|&other| other != source && has(other))
+                .unwrap_or(source),
+        )
+    }
+
+    /// The screen as a request left it, for its screenshot. Chromium sends
+    /// a frame as it paints, so the newest one is the screen now. A
+    /// simulator's screenshot arrives some 0.3 s after the moment it shows,
+    /// so the moment waits for the first one from after it (or 1.5 s).
+    async fn settled_moment(&self) -> Option<Moment> {
+        if self.source() != Some(DeviceSource::Ios) {
+            return self.moment(u64::MAX, Pick::At);
+        }
+        let target = now_ms();
+        // A screenshot is passed on once the next one is taken: up to about
+        // twice the time one takes after the moment it shows.
+        let deadline = Instant::now() + Duration::from_millis(1500);
+        while lock(&self.ios_recording)
+            .latest()
+            .is_none_or(|f| f.at_ms < target)
+            && Instant::now() < deadline
+        {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        self.moment(target, Pick::At)
     }
 
     #[must_use]
     pub fn frame(&self, at_ms: u64, pick: Pick) -> Option<Arc<Frame>> {
-        lock(&self.recording).pick(at_ms, pick)
+        let source = self.recorded().unwrap_or(DeviceSource::Chromium);
+        lock(self.jpeg(source)).pick(at_ms, pick)
     }
 
-    /// The recorded screen at a moment: a JPEG for Chromium, a clip to
-    /// decode for Android.
+    /// The recorded screen at a moment: a JPEG for Chromium and an iOS
+    /// Simulator, a clip to decode for Android.
     #[must_use]
     pub fn moment(&self, at_ms: u64, pick: Pick) -> Option<Moment> {
-        if self.recorded() == Some(DeviceSource::Android) {
+        if self.recorded().is_some_and(DeviceSource::is_video) {
             let (at_ms, data) = lock(&self.video).clip(at_ms, pick)?;
             Some(Moment {
                 at_ms,
@@ -409,6 +482,7 @@ impl Device {
             .map_err(DeviceError::Android)
     }
 
+    /// Chromium's newest frame.
     #[must_use]
     pub fn latest_frame(&self) -> Option<Arc<Frame>> {
         lock(&self.recording).latest()
@@ -431,7 +505,9 @@ impl Device {
 
     fn announce(&self) -> DeviceStatus {
         let status = self.status();
-        let _ = self.updates.send(DeviceUpdate::Status(status.clone()));
+        let _ = self
+            .updates
+            .send(DeviceUpdate::Status(Box::new(status.clone())));
         status
     }
 
@@ -494,6 +570,46 @@ impl Device {
             .unwrap_or_else(|err| Err(DeviceError::Android(err.to_string())))
     }
 
+    /// The iOS Simulators `simctl` knows.
+    pub async fn ios_devices(&self) -> Result<Vec<IosDevice>, DeviceError> {
+        let tools = self.ios.as_ref().ok_or(DeviceError::NoIos)?;
+        ios::devices(&tools.simctl).await.map_err(DeviceError::Ios)
+    }
+
+    /// Shows an iOS Simulator, booting it if it isn't running, and opens
+    /// `request.url` in its Safari.
+    pub async fn start_ios(
+        self: &Arc<Self>,
+        request: StartIosRequest,
+    ) -> Result<DeviceStatus, DeviceError> {
+        let url = request.url.as_deref().map(checked_url).transpose()?;
+        let tools = self.ios.clone().ok_or(DeviceError::NoIos)?;
+        // A simulator the last start booted may still be shutting down; the
+        // list would call it running.
+        cleanup::settle(Duration::from_secs(10)).await;
+        let devices = ios::devices(&tools.simctl)
+            .await
+            .map_err(DeviceError::Ios)?;
+        let device = match request.udid.filter(|u| !u.trim().is_empty()) {
+            Some(udid) => devices
+                .iter()
+                .find(|d| d.udid.eq_ignore_ascii_case(udid.trim()))
+                .ok_or_else(|| DeviceError::Invalid(format!("no iOS Simulator {udid}")))?,
+            None => ios::only_device(&devices).map_err(DeviceError::Invalid)?,
+        }
+        .clone();
+        let cancel = self.begin(DeviceSource::Ios, None).await?;
+        let device_arc = Arc::clone(self);
+        let launch = {
+            let this = Arc::clone(self);
+            let url = url.clone();
+            async move { this.launch_ios(&tools, &device, url.as_deref()).await }
+        };
+        tokio::spawn(async move { device_arc.launch_into(launch, url, cancel).await })
+            .await
+            .unwrap_or_else(|err| Err(DeviceError::Ios(err.to_string())))
+    }
+
     /// Marks `source` as starting, unless something runs or starts already.
     async fn begin(
         &self,
@@ -520,6 +636,8 @@ impl Device {
             state.viewport = viewport;
             state.serial = None;
             state.name = None;
+            // The last device's address isn't this one's, to reload.
+            state.url = None;
         }
         // A finger or key left down on the last device is not down on this one.
         self.touching.store(false, Ordering::Relaxed);
@@ -562,7 +680,9 @@ impl Device {
             None => Err(DeviceError::Stopped),
             Some(Err(err)) => {
                 let message = match &err {
-                    DeviceError::Launch(message) | DeviceError::Android(message) => message.clone(),
+                    DeviceError::Launch(message)
+                    | DeviceError::Android(message)
+                    | DeviceError::Ios(message) => message.clone(),
                     other => other.to_string(),
                 };
                 self.set_state(|s| {
@@ -604,6 +724,81 @@ impl Device {
             pump,
             generation,
         })
+    }
+
+    async fn launch_ios(
+        self: &Arc<Self>,
+        tools: &ios::Tools,
+        device: &IosDevice,
+        url: Option<&str>,
+    ) -> Result<Running, DeviceError> {
+        let (simulator, events) = Simulator::start(tools, device)
+            .await
+            .map_err(DeviceError::Ios)?;
+        let simulator = Arc::new(simulator);
+        self.set_state(|s| {
+            s.serial = Some(simulator.udid.clone());
+            s.name = Some(simulator.name.clone());
+        });
+        if let Some(url) = url
+            && let Err(err) = simulator.open(url).await
+        {
+            simulator.stop().await;
+            return Err(DeviceError::Ios(err));
+        }
+        let generation = self.generation.fetch_add(1, Ordering::Relaxed) + 1;
+        let pump = tokio::spawn(Arc::clone(self).ios_pump(events, generation));
+        Ok(Running {
+            engine: Engine::Ios(simulator),
+            pump,
+            generation,
+        })
+    }
+
+    /// Records the simulator's screenshots until they stop coming.
+    async fn ios_pump(
+        self: Arc<Self>,
+        mut shots: mpsc::Receiver<Result<ios::Shot, String>>,
+        generation: u64,
+    ) {
+        let mut reported = Instant::now();
+        let mut ended = None;
+        while let Some(shot) = shots.recv().await {
+            match shot {
+                Ok(shot) => {
+                    if let Some((width, height)) = jpeg_size(&shot.jpeg) {
+                        let size = Viewport {
+                            width,
+                            height,
+                            scale: 1.0,
+                            mobile: true,
+                        };
+                        if lock(&self.state).viewport != Some(size) {
+                            self.set_state(|s| s.viewport = Some(size));
+                        }
+                    }
+                    {
+                        let mut recording = lock(&self.ios_recording);
+                        let frame = recording.push(Frame {
+                            at_ms: shot.at_ms,
+                            jpeg: shot.jpeg,
+                        });
+                        let _ = self.frames.send(StreamItem::Jpeg(frame));
+                    }
+                    if reported.elapsed() >= RECORDING_REPORT {
+                        reported = Instant::now();
+                        self.announce();
+                    }
+                }
+                Err(err) => {
+                    ended = Some(err);
+                    break;
+                }
+            }
+        }
+        let device = Arc::clone(&self);
+        let why = ended.unwrap_or_else(|| "the simulator's screen stopped".to_owned());
+        tokio::spawn(async move { device.lost(generation, why).await });
     }
 
     /// Records what the device sends until its stream ends.
@@ -910,7 +1105,7 @@ impl Device {
         while self.launches.load(Ordering::Acquire) > 0 && tokio::time::Instant::now() < deadline {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
-        android::settle(deadline.saturating_duration_since(tokio::time::Instant::now())).await;
+        cleanup::settle(deadline.saturating_duration_since(tokio::time::Instant::now())).await;
         self.set_state(|s| {
             s.browser = BrowserState::Stopped;
             s.error = None;
@@ -931,6 +1126,7 @@ impl Device {
                     agent: browser.agent.clone(),
                 },
                 Engine::Android(mirror) => Handle::Android(Arc::clone(mirror)),
+                Engine::Ios(simulator) => Handle::Ios(Arc::clone(simulator)),
             }
         };
         match handle {
@@ -940,6 +1136,7 @@ impl Device {
                 agent,
             } => self.browser_command(&cdp, &session, &agent, command).await,
             Handle::Android(mirror) => self.android_command(&mirror, command).await,
+            Handle::Ios(simulator) => self.ios_command(&simulator, command).await,
         }
     }
 
@@ -958,6 +1155,27 @@ impl Device {
             mirror.open(&url).await.map_err(DeviceError::Android)?;
             self.set_state(|s| s.url = Some(url));
         }
+        Ok(())
+    }
+
+    async fn ios_command(
+        &self,
+        simulator: &Simulator,
+        command: DeviceCommand,
+    ) -> Result<(), DeviceError> {
+        let url = match &command {
+            DeviceCommand::Navigate { url } => checked_url(url)?,
+            DeviceCommand::Reload => lock(&self.state).url.clone().ok_or_else(|| {
+                DeviceError::Invalid("open an address first, to have one to reload".to_owned())
+            })?,
+            _ => {
+                return Err(DeviceError::Invalid(
+                    "an iOS Simulator is view-only: Vulna can't send it taps or keys".to_owned(),
+                ));
+            }
+        };
+        simulator.open(&url).await.map_err(DeviceError::Ios)?;
+        self.set_state(|s| s.url = Some(url));
         Ok(())
     }
 
@@ -1067,7 +1285,7 @@ impl Device {
             {
                 return;
             }
-            let Some(now) = device.moment(u64::MAX, Pick::At) else {
+            let Some(now) = device.settled_moment().await else {
                 return;
             };
             let info = lock(&device.screenshots).push(
@@ -1105,6 +1323,7 @@ async fn shut(gone: Running) {
             browser.chromium.close().await;
         }
         Engine::Android(mirror) => mirror.stop().await,
+        Engine::Ios(simulator) => simulator.stop().await,
     }
 }
 
@@ -1124,8 +1343,31 @@ fn only_device(devices: &[AndroidDevice]) -> Result<String, DeviceError> {
     }
 }
 
-/// The control messages for a command on an Android screen of `screen`'s
-/// size: pointer input is a finger, keys are key codes or typed text.
+/// A JPEG's width and height, from its frame header.
+fn jpeg_size(jpeg: &[u8]) -> Option<(u32, u32)> {
+    let mut at = 2;
+    while at + 9 < jpeg.len() {
+        if jpeg[at] != 0xff {
+            return None;
+        }
+        // Fill bytes may come before a marker.
+        if jpeg[at + 1] == 0xff {
+            at += 1;
+            continue;
+        }
+        let marker = jpeg[at + 1];
+        let length = usize::from(u16::from_be_bytes([jpeg[at + 2], jpeg[at + 3]]));
+        // SOF0 to SOF15, other than DHT (C4), JPG (C8) and DAC (CC).
+        if (0xc0..=0xcf).contains(&marker) && !matches!(marker, 0xc4 | 0xc8 | 0xcc) {
+            let height = u16::from_be_bytes([jpeg[at + 5], jpeg[at + 6]]);
+            let width = u16::from_be_bytes([jpeg[at + 7], jpeg[at + 8]]);
+            return (width > 0 && height > 0).then(|| (u32::from(width), u32::from(height)));
+        }
+        at += 2 + length;
+    }
+    None
+}
+
 /// Takes one off a count when dropped.
 struct Counted<'a>(&'a AtomicU64);
 
@@ -1135,6 +1377,8 @@ impl Drop for Counted<'_> {
     }
 }
 
+/// The control messages for a command on an Android screen of `screen`'s
+/// size: pointer input is a finger, keys are key codes or typed text.
 fn android_input(
     command: &DeviceCommand,
     screen: Option<Viewport>,
@@ -1679,6 +1923,105 @@ mod tests {
             Err(DeviceError::Invalid(_))
         ));
         assert!(android_input(&mouse(MouseAction::Down), None, &touching, &keys_down).is_err());
+    }
+
+    #[test]
+    fn each_source_keeps_its_own_recording() {
+        let device = Device::new(DeviceOptions::default());
+        let shot = |at_ms| Frame {
+            at_ms,
+            jpeg: Bytes::from_static(b"jpeg"),
+        };
+        lock(&device.state).source = Some(DeviceSource::Ios);
+        assert_eq!(device.recorded(), Some(DeviceSource::Ios), "nothing yet");
+        lock(&device.recording).push(shot(10));
+        // An iOS start that showed nothing serves Chromium's, and says so.
+        assert_eq!(device.recorded(), Some(DeviceSource::Chromium));
+        assert_eq!(device.frame(10, Pick::At).unwrap().at_ms, 10);
+        lock(&device.ios_recording).push(shot(20));
+        assert_eq!(device.recorded(), Some(DeviceSource::Ios));
+        assert_eq!(device.frame(15, Pick::At), None, "not Chromium's frame");
+        assert_eq!(device.frame(20, Pick::At).unwrap().at_ms, 20);
+        assert_eq!(device.status().recording.frames, 1);
+        lock(&device.state).source = Some(DeviceSource::Chromium);
+        assert_eq!(device.frame(25, Pick::At).unwrap().at_ms, 10);
+        // A device's serial or UDID shows under its own source only.
+        {
+            let mut state = lock(&device.state);
+            state.source = Some(DeviceSource::Ios);
+            state.serial = Some("UDID".into());
+        }
+        let status = device.status();
+        assert_eq!(status.ios.udid.as_deref(), Some("UDID"));
+        assert_eq!(status.android.serial, None);
+        assert!(!status.ios.available);
+    }
+
+    #[tokio::test]
+    async fn an_ios_simulator_takes_addresses_only() {
+        let device = Device::new(DeviceOptions::default());
+        let simulator = ios::Simulator::idle("UDID");
+        let refused = |result: Result<(), DeviceError>| match result {
+            Err(DeviceError::Invalid(message)) => message,
+            other => panic!("{other:?}"),
+        };
+        let message = refused(
+            device
+                .ios_command(
+                    &simulator,
+                    DeviceCommand::Mouse {
+                        action: MouseAction::Down,
+                        x: 1.0,
+                        y: 1.0,
+                        button: None,
+                        click_count: None,
+                        modifiers: None,
+                        delta_x: None,
+                        delta_y: None,
+                    },
+                )
+                .await,
+        );
+        assert!(message.contains("view-only"), "{message}");
+        refused(device.ios_command(&simulator, DeviceCommand::Back).await);
+        let message = refused(device.ios_command(&simulator, DeviceCommand::Reload).await);
+        assert!(message.contains("open an address first"), "{message}");
+        refused(
+            device
+                .ios_command(
+                    &simulator,
+                    DeviceCommand::Navigate {
+                        url: "file:///etc/passwd".into(),
+                    },
+                )
+                .await,
+        );
+        // A real address reaches simctl, which here is `false`.
+        assert!(matches!(
+            device
+                .ios_command(
+                    &simulator,
+                    DeviceCommand::Navigate {
+                        url: "http://localhost:8070/".into(),
+                    },
+                )
+                .await,
+            Err(DeviceError::Ios(_))
+        ));
+    }
+
+    #[test]
+    fn reads_a_jpegs_size() {
+        // SOI, an APP0 segment, then SOF0 with height 1310 and width 602.
+        let jpeg = [
+            0xff, 0xd8, 0xff, 0xe0, 0x00, 0x04, 0x4a, 0x46, 0xff, 0xc0, 0x00, 0x11, 0x08, 0x05,
+            0x1e, 0x02, 0x5a, 0x03, 0x01, 0x22, 0x00,
+        ];
+        assert_eq!(jpeg_size(&jpeg), Some((602, 1310)));
+        assert_eq!(jpeg_size(&jpeg[..12]), None, "cut short");
+        let filled = [&jpeg[..8], &[0xff, 0xff][..], &jpeg[8..]].concat();
+        assert_eq!(jpeg_size(&filled), Some((602, 1310)), "fill bytes");
+        assert_eq!(jpeg_size(b"not a jpeg"), None);
     }
 
     #[test]

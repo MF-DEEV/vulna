@@ -1576,6 +1576,33 @@ async fn device_answers_without_a_browser() {
 }
 
 #[tokio::test]
+async fn ios_routes_say_what_is_missing() {
+    let api = Api::new("device-ios");
+    // No Xcode here (no tools were given).
+    let (status, body) = api.call("POST", "/api/device/ios", Some(json!({}))).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert!(body["error"].as_str().unwrap().contains("Xcode"), "{body}");
+    let (status, _) = api
+        .call("POST", "/api/device/ios", Some(json!({ "udid": 1 })))
+        .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    let (status, _) = api
+        .call(
+            "POST",
+            "/api/device/ios",
+            Some(json!({ "url": "javascript:alert(1)" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    let (status, _) = api.call("GET", "/api/device/ios/devices", None).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let (status, body) = api.call("DELETE", "/api/device/ios", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["ios"]["udid"], Value::Null);
+    assert_eq!(body["ios"]["available"], false);
+}
+
+#[tokio::test]
 async fn device_changes_reach_the_feed() {
     let api = Api::new("device-ws");
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();

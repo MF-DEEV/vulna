@@ -64,6 +64,16 @@ pub enum DeviceSource {
     Chromium,
     /// An Android phone or emulator, mirrored with scrcpy.
     Android,
+    /// An iOS Simulator, shown with `simctl`: view-only.
+    Ios,
+}
+
+impl DeviceSource {
+    /// Whether its screen comes as H.264, which the panel decodes.
+    #[must_use]
+    pub fn is_video(self) -> bool {
+        self == Self::Android
+    }
 }
 
 /// What Android mirroring needs, as found on this machine.
@@ -75,6 +85,16 @@ pub struct AndroidTools {
     pub scrcpy_server: Option<String>,
     /// The device being mirrored, by serial, and its name.
     pub serial: Option<String>,
+    pub name: Option<String>,
+}
+
+/// iOS Simulators: whether this machine can show them (a Mac with Xcode).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct IosTools {
+    pub available: bool,
+    /// The simulator being shown, by UDID, and its name.
+    pub udid: Option<String>,
     pub name: Option<String>,
 }
 
@@ -111,15 +131,18 @@ pub struct DeviceStatus {
     pub error: Option<String>,
     /// The Chromium Vulna launches; `null` when none was found.
     pub chromium: Option<String>,
-    /// The page the browser shows, or the address last opened on Android.
+    /// The page the browser shows, or the address last opened on Android or
+    /// an iOS Simulator.
     pub url: Option<String>,
     pub viewport: Option<Viewport>,
     /// Whose recording `recording` is: the source's, or, when it recorded
-    /// nothing (it failed to start, say), the other one's.
+    /// nothing (it failed to start, say), another source's. Each keeps its
+    /// own.
     pub recorded: Option<DeviceSource>,
     pub recording: RecordingInfo,
     pub screenshots: ScreenshotSettings,
     pub android: AndroidTools,
+    pub ios: IosTools,
 }
 
 /// Mirrors an Android device.
@@ -132,6 +155,21 @@ pub struct StartAndroidRequest {
     #[ts(optional)]
     pub serial: Option<String>,
     /// An `http` or `https` address to open in the device's browser.
+    #[serde(default)]
+    #[ts(optional)]
+    pub url: Option<String>,
+}
+
+/// Shows an iOS Simulator.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+#[ts(export)]
+pub struct StartIosRequest {
+    /// The simulator's UDID; the booted one, or the only one, when absent.
+    #[serde(default)]
+    #[ts(optional)]
+    pub udid: Option<String>,
+    /// An `http` or `https` address to open in the simulator's Safari.
     #[serde(default)]
     #[ts(optional)]
     pub url: Option<String>,
