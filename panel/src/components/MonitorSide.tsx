@@ -103,11 +103,17 @@ export function Trace(props: {
   onClear: () => void;
 }) {
   const [all, setAll] = createSignal(false);
-  const shown = () => props.items.slice(0, all() ? 20 : 6);
+  // While focus is in the list it holds still, like the request log, so the
+  // entry you are on isn't pushed out from under you.
+  const [held, setHeld] = createSignal<readonly TraceItem[] | null>(null);
+  const shown = () => (held() ?? props.items).slice(0, all() ? 20 : 6);
   // Keyed by id, so an entry whose count goes up keeps its element (and
   // doesn't replay its entrance); only new entries slide in.
   const ids = createMemo(() => shown().map((item) => item.id));
-  const byId = createMemo(() => new Map(props.items.map((item) => [item.id, item])));
+  // Held entries that have since left the list keep their last state.
+  const byId = createMemo(
+    () => new Map([...(held() ?? []), ...props.items].map((item) => [item.id, item])),
+  );
   return (
     <section class="side-sec" aria-labelledby="trace-title">
       <header class="side-h">
@@ -131,7 +137,17 @@ export function Trace(props: {
           <p class="side-empty">Rules that fire, scenario changes and ARM switches appear here.</p>
         }
       >
-        <ol class="trace" aria-label="What Vulna did, newest first">
+        <ol
+          class="trace"
+          aria-label="What Vulna did, newest first"
+          onFocusIn={() => {
+            if (!held()) setHeld(props.items);
+          }}
+          onFocusOut={(ev) => {
+            const next = ev.relatedTarget;
+            if (!(next instanceof Node) || !ev.currentTarget.contains(next)) setHeld(null);
+          }}
+        >
           <For each={ids()}>
             {(id, i) => {
               const fallbackItem: TraceItem = {
@@ -202,6 +218,11 @@ export function Trace(props: {
             }}
           </For>
         </ol>
+        <Show when={held()}>
+          <p class="side-empty" role="status">
+            Paused while you browse.
+          </p>
+        </Show>
         <Show when={props.items.length > 6}>
           <button type="button" class="link-btn" onClick={() => setAll((v) => !v)}>
             {all() ? "Show fewer" : `Show ${String(Math.min(20, props.items.length) - 6)} more`}

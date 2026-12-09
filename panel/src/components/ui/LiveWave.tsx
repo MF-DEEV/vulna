@@ -69,13 +69,13 @@ export function LiveWave(props: { feed: EventFeed; live: boolean }) {
       clearInterval(timer);
       timer = undefined;
       if (!visible()) return;
-      // Reduced motion: the wave updates once a second instead of scrolling.
-      const every = reducedMotion() ? 1000 : BUCKET_MS;
+      draw();
+      // With motion off the wave holds still.
+      if (reducedMotion()) return;
       timer = setInterval(() => {
         if (props.live) shift();
         draw();
-      }, every);
-      draw();
+      }, BUCKET_MS);
     });
     onCleanup(() => {
       off();

@@ -273,26 +273,26 @@ export function Scope(props: Props) {
     resize.observe(host);
 
     let frame = 0;
-    let interval: ReturnType<typeof setInterval> | undefined;
+    let lastTick = 0;
     const tick = () => {
       // Hidden (another tab is showing): nothing to draw.
       if (props.live && host.clientWidth > 0) {
         u.setScale("x", { min: nowS() - WINDOW_S, max: nowS() });
       }
     };
-    if (props.reducedMotion) {
-      interval = setInterval(tick, 1000);
-    } else {
-      const loop = () => {
+    // Scrolls with every frame, or steps once a second with motion off (read
+    // each frame, since motion can be paused from the palette).
+    const loop = (t: number) => {
+      if (!props.reducedMotion || t - lastTick >= 1000) {
+        lastTick = t;
         tick();
-        frame = requestAnimationFrame(loop);
-      };
+      }
       frame = requestAnimationFrame(loop);
-    }
+    };
+    frame = requestAnimationFrame(loop);
 
     onCleanup(() => {
       cancelAnimationFrame(frame);
-      clearInterval(interval);
       resize.disconnect();
       u.destroy();
     });

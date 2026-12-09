@@ -42,9 +42,10 @@ The panel works from about 400 px wide and with the keyboard alone.
 
 - The arrow keys move through the log.
 - Knobs and faders take the arrows, Page Up/Down, Home and End, as well as dragging and the scroll wheel.
-- ⌘K opens a palette that arms and disarms Vulna, switches tabs, adds modules, turns rules on and off, moves a Bandwidth module to another profile, turns body capture on and off, exports the log as HAR, plays, pauses, resumes and stops scenarios, and opens the scenario import.
+- ⌘K opens a palette that arms and disarms Vulna, switches tabs, adds modules, turns rules on and off, moves a Bandwidth module to another profile, turns body capture on and off, exports the log as HAR, plays, pauses, resumes and stops scenarios, opens the scenario import, and pauses the panel's motion.
+- The Activity list holds still while focus is in it, as the request log does.
 
-`prefers-reduced-motion` turns the panel's motion off: the particle spheres hold still and redraw only when the traffic they show changes. Without WebGL, or on a GPU too slow to animate them, the spheres are a still picture. They stop drawing while they are scrolled out of view or the tab is hidden.
+`prefers-reduced-motion`, or "Pause the panel's motion" in ⌘K, turns the panel's motion off: the particle spheres hold still and redraw only when the traffic they show changes, and the waveform stops. Without WebGL, or on a GPU too slow to animate them, the spheres are a still picture. They stop drawing while they are scrolled out of view or the tab is hidden.
 
 ## Body capture
 

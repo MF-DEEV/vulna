@@ -1,4 +1,4 @@
-import { IconCommand, IconCopy, IconPlus } from "@tabler/icons-solidjs";
+import { IconCopy, IconPlus } from "@tabler/icons-solidjs";
 import { animate } from "motion/mini";
 import { createEffect, createSignal, For, on, onCleanup, onMount, Show } from "solid-js";
 import type { Status } from "../bindings/Status";
@@ -41,6 +41,7 @@ interface Props {
 
 export function TopBar(props: Props) {
   let tablist!: HTMLDivElement;
+  let header!: HTMLElement;
   let glow!: HTMLSpanElement;
   let knob!: HTMLSpanElement;
   const [arming, setArming] = createSignal(false);
@@ -65,7 +66,8 @@ export function TopBar(props: Props) {
     props.onView(next.view);
     document.getElementById(`tab-${next.view}`)?.focus();
   };
-  const online = () => props.connection === "open";
+  // Open but before the first status, the state isn't known yet.
+  const online = () => props.connection === "open" && props.status !== null;
   const armed = () => props.status?.armed ?? false;
   const upstream = () => {
     const ups = props.status?.upstreams ?? [];
@@ -109,6 +111,14 @@ export function TopBar(props: Props) {
       placeGlow();
     });
     resize.observe(tablist);
+    // The bar wraps on narrow screens; scrolling keeps focus below it.
+    const bar = new ResizeObserver(() => {
+      document.documentElement.style.setProperty("--top-live", `${String(header.offsetHeight)}px`);
+    });
+    bar.observe(header);
+    onCleanup(() => {
+      bar.disconnect();
+    });
     onCleanup(() => {
       resize.disconnect();
     });
@@ -126,7 +136,7 @@ export function TopBar(props: Props) {
   );
 
   return (
-    <header class="top" classList={{ armed: armed() && online(), offline: !online() }}>
+    <header class="top" ref={header} classList={{ armed: armed() && online(), offline: !online() }}>
       <div class="brand">
         <svg
           viewBox="0 0 24 24"
@@ -213,11 +223,7 @@ export function TopBar(props: Props) {
           }}
           aria-keyshortcuts="Meta+K Control+K"
         >
-          <span class="palette-keys" aria-hidden="true">
-            <Show when={isMac()} fallback="Ctrl K">
-              <IconCommand size={14} strokeWidth={1.6} />K
-            </Show>
-          </span>
+          {isMac() ? "⌘K" : "Ctrl K"}
           <span class="sr-only"> Open the command palette</span>
         </button>
         <div class="arm-wrap">

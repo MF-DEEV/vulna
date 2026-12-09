@@ -31,7 +31,7 @@ import { indexOfSeq } from "./lib/buffer";
 import { formatClock, isFaulty, statusText } from "./lib/events";
 import { EventFeed } from "./lib/feed";
 import { computeGlance, rateBuckets } from "./lib/metrics";
-import { reducedMotion } from "./lib/motion";
+import { motionPaused, reducedMotion, setMotionPaused } from "./lib/motion";
 import { describeRunning } from "./lib/running";
 import { addFires, forgetRequests, pushItem, ruleChanges, type TraceItem } from "./lib/trace";
 import { frameUrl, momentOf, screenshotFor, screenshotUrl, SETTLE_MS } from "./lib/screen";
@@ -522,6 +522,14 @@ export function App() {
       hint: "capture headers and bodies",
       disabled: !online(),
       run: () => void capture(!capturing()),
+    },
+    {
+      id: "motion",
+      label: motionPaused() ? "Resume the panel's motion" : "Pause the panel's motion",
+      hint: "spheres, waveform and other animation",
+      run: () => {
+        setMotionPaused(!motionPaused());
+      },
     },
     {
       id: "har",

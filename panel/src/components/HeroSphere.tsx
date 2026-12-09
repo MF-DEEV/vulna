@@ -92,6 +92,17 @@ export function HeroSphere(props: {
     });
   });
 
+  // Esc puts the tooltip away without moving the pointer.
+  createEffect(() => {
+    if (!tip()) return;
+    const onKey = (ev: KeyboardEvent) => {
+      if (ev.key === "Escape") setTip(null);
+    };
+    window.addEventListener("keydown", onKey);
+    onCleanup(() => {
+      window.removeEventListener("keydown", onKey);
+    });
+  });
   createEffect(() => {
     scene()?.setState({
       armed: props.armed,
@@ -133,7 +144,7 @@ export function HeroSphere(props: {
         ref={stillCanvas}
         role="img"
         hidden={!still()}
-        aria-label="Live traffic as a sphere of particles, drawn still."
+        aria-label="Live traffic as a sphere of particles, drawn still. Pick a request in the log below to read it."
       />
       <Show when={tip()}>
         {(t) => (

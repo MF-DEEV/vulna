@@ -1,6 +1,11 @@
 * {
   box-sizing: border-box;
 }
+html {
+  /* Keeps what gets focus or a skip link clear of the sticky top bar, whose
+     height TopBar measures into --top-live. */
+  scroll-padding-top: calc(var(--top-live, var(--top-h)) + var(--s-2));
+}
 html,
 body {
   margin: 0;
@@ -486,11 +491,6 @@ strong {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-.palette-keys {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
 }
 .route-copied {
   min-width: 6ch;
@@ -1706,12 +1706,15 @@ a.chip {
   flex: none;
   word-break: normal;
 }
-.stale .hero-metrics,
-.stale .hero-desc,
-.stale .mcards,
+/* Disconnected: the pictures dim; text keeps its contrast, and the OFFLINE
+   chip and the top bar say why. */
+.stale .sphere,
+.stale .mini-sphere,
+.stale .wave,
 .stale .scope,
-.stale .dash-side,
-.stale .endpoints {
+.stale .steps-plot,
+.stale .meter,
+.stale .gauge svg {
   opacity: 0.45;
   transition: opacity var(--t-slow);
 }
@@ -2592,7 +2595,8 @@ a.chip {
     grid-area: p95;
   }
   .ep-table td[data-label]::before {
-    content: attr(data-label);
+    /* Visible only: the column header already names the cell. */
+    content: attr(data-label) / "";
     display: block;
     margin-bottom: 2px;
     font: var(--fw-strong) var(--fs-label) / 1.2 var(--f-mono);
@@ -2620,6 +2624,13 @@ a.chip {
     animation: none !important;
     transition: none !important;
   }
+}
+/* Motion paused from the palette. */
+.motion-off *,
+.motion-off *::before,
+.motion-off *::after {
+  animation: none !important;
+  transition: none !important;
 }
 /* ---------- shared form bits ---------- */
 .field-error {
@@ -3783,6 +3794,7 @@ input.fader:focus-visible {
 /* Narrow screens and touch screens: 44 px touch targets. Last in the file so
    it wins over the base rules above, which have the same specificity. */
 @media (max-width: 720px), (pointer: coarse) {
+  .chip,
   .remove,
   .palette-open,
   .seg button,

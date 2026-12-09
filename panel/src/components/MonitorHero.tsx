@@ -51,10 +51,11 @@ export function MonitorHero(props: {
   onRack: () => void;
   onPalette: () => void;
 }) {
-  const online = () => props.connection === "open";
+  // Open but before the first status, the state isn't known yet.
+  const online = () => props.connection === "open" && props.hasStatus;
   const chip = () => {
     if (!online())
-      return props.connection === "connecting" && !props.hasStatus
+      return props.connection !== "closed" && !props.hasStatus
         ? { tone: "idle" as const, label: "CONNECTING", icon: IconLoader, busy: true }
         : { tone: "fail" as const, label: "OFFLINE", icon: IconAlertTriangle, busy: false };
     return props.armed
