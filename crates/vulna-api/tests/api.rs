@@ -892,8 +892,21 @@ async fn exports_the_log_as_har() {
         vulna_core::ConnectionState::New,
     ));
 
-    let (status, har) = api.call("GET", "/api/har", None).await;
-    assert_eq!(status, StatusCode::OK);
+    // The upstream's body behind the injected 503 is read in the background;
+    // on a busy machine it can still be arriving right after the response.
+    let mut har = Value::Null;
+    for _ in 0..100 {
+        let (status, body) = api.call("GET", "/api/har", None).await;
+        assert_eq!(status, StatusCode::OK);
+        har = body;
+        if har["log"]["entries"][1]["_vulna"]["upstreamResponse"]["content"]["text"]
+            .as_str()
+            .is_some_and(|t| !t.is_empty())
+        {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
     let log = &har["log"];
     assert_eq!(log["version"], "1.2");
     assert_eq!(log["creator"]["name"], "Vulna");
