@@ -1,6 +1,13 @@
 import type {
   ApiErrorBody,
+  ArmRequest,
+  CaptureRequest,
+  CapturedExchange,
+  ImportRequest,
   ImportResult,
+  LoopRequest,
+  SeekRequest,
+  StartRequest,
   Playback,
   RequestEvent,
   RuleConfig,
@@ -78,6 +85,7 @@ export class VulnaClient {
 
   /** Waits until the control API answers. */
   async ready(options: WaitOptions = {}): Promise<Status> {
+    options.signal?.throwIfAborted();
     const deadline = Date.now() + (options.timeoutMs ?? 30_000);
     for (;;) {
       try {
@@ -92,7 +100,7 @@ export class VulnaClient {
   }
 
   async arm(armed = true): Promise<Status> {
-    return this.#json("PUT", "/arm", { armed });
+    return this.#json("PUT", "/arm", { armed } satisfies ArmRequest);
   }
 
   disarm(): Promise<Status> {
@@ -100,7 +108,7 @@ export class VulnaClient {
   }
 
   setCapture(enabled: boolean): Promise<Status> {
-    return this.#json("PUT", "/capture", { enabled });
+    return this.#json("PUT", "/capture", { enabled } satisfies CaptureRequest);
   }
 
   rules(): Promise<RuleConfig[]> {
@@ -120,10 +128,25 @@ export class VulnaClient {
     return this.#json("PUT", `/rules/${encodeURIComponent(id)}`, rule);
   }
 
-  /** Changes some of rule `id`'s keys and keeps the rest. */
+  /**
+   * Changes some of rule `id`'s keys and keeps the rest. A patch that
+   * changes `module` keeps only the match, and takes the module's
+   * parameters from the patch.
+   */
   async patchRule(id: string, patch: RulePatch): Promise<RuleConfig> {
     const rule = await this.rule(id);
-    return this.putRule(id, { ...rule, ...patch } as RuleInput);
+    const base =
+      patch.module === undefined || patch.module === rule.module
+        ? rule
+        : {
+            id: rule.id,
+            enabled: rule.enabled,
+            path: rule.path,
+            probability: rule.probability,
+            ...(rule.method === undefined ? {} : { method: rule.method }),
+            ...(rule.header === undefined ? {} : { header: rule.header }),
+          };
+    return this.putRule(id, { ...base, ...patch } as RuleInput);
   }
 
   enableRule(id: string): Promise<RuleConfig> {
@@ -160,13 +183,27 @@ export class VulnaClient {
     return this.#json("POST", "/scenarios", scenario);
   }
 
+  /** Replaces scenario `id`; the new one may carry another id, which renames it. */
+  putScenario(id: string, scenario: ScenarioInput): Promise<ScenarioConfig> {
+    return this.#json("PUT", `/scenarios/${encodeURIComponent(id)}`, scenario);
+  }
+
+  /** A scenario (a preset too) with the Rack rules it uses, as a TOML or JSON file. */
+  async exportScenario(id: string, format: "toml" | "json" = "toml"): Promise<string> {
+    const res = await this.#request(
+      "GET",
+      `/scenarios/${encodeURIComponent(id)}/export?format=${format}`,
+    );
+    return res.text();
+  }
+
   async deleteScenario(id: string): Promise<void> {
     await this.#request("DELETE", `/scenarios/${encodeURIComponent(id)}`);
   }
 
   /** Adds a scenario file (TOML or JSON) and the rules it uses, all or nothing. */
   importScenario(text: string, rename = false): Promise<ImportResult> {
-    return this.#json("POST", "/import", { text, rename });
+    return this.#json("POST", "/import", { text, rename } satisfies ImportRequest);
   }
 
   playback(): Promise<Playback> {
@@ -179,7 +216,7 @@ export class VulnaClient {
       scenario,
       ...(options.atMs === undefined ? {} : { at_ms: options.atMs }),
       ...(options.loop === undefined ? {} : { loop: options.loop }),
-    });
+    } satisfies StartRequest);
   }
 
   stop(): Promise<Playback> {
@@ -195,7 +232,12 @@ export class VulnaClient {
   }
 
   seek(atMs: number): Promise<Playback> {
-    return this.#json("POST", "/playback/seek", { at_ms: atMs });
+    return this.#json("POST", "/playback/seek", { at_ms: atMs } satisfies SeekRequest);
+  }
+
+  /** Turns looping on or off for the scenario that plays. */
+  setLoop(loop: boolean): Promise<Playback> {
+    return this.#json("POST", "/playback/loop", { loop } satisfies LoopRequest);
   }
 
   /**
@@ -210,7 +252,8 @@ export class VulnaClient {
       }
       const config = await this.scenario(scenario);
       const found = config.block.findIndex((b) => b.name === block);
-      if (found < 0) {
+      // Another scenario than the one asked for may play meanwhile.
+      if (found < 0 && scenario === options.scenario) {
         throw new VulnaError(`scenario \`${scenario}\` has no block named \`${block}\``, 404);
       }
       return found;
@@ -255,6 +298,10 @@ export class VulnaClient {
       signals.push(options.signal);
     }
     const aborted = AbortSignal.any(signals);
+    if (aborted.aborted) {
+      socket.close();
+      options.signal?.throwIfAborted();
+    }
     try {
       return await new Promise<Playback>((resolve, reject) => {
         let queue = Promise.resolve();
@@ -278,6 +325,13 @@ export class VulnaClient {
         });
         socket.addEventListener("error", () => {
           reject(new VulnaError(`couldn't follow ${this.url}/api/ws`, 0));
+        });
+        socket.addEventListener("close", () => {
+          // Messages already received are checked first.
+          const closed = (): void => {
+            reject(new VulnaError(`Vulna closed ${this.url}/api/ws`, 0));
+          };
+          void queue.then(closed, closed);
         });
         socket.addEventListener("message", (event: MessageEvent) => {
           const message = JSON.parse(String(event.data)) as ServerMessage;
@@ -305,6 +359,15 @@ export class VulnaClient {
     }
     const suffix = query.size > 0 ? `?${query.toString()}` : "";
     return this.#json("GET", `/events${suffix}`);
+  }
+
+  /**
+   * The captured headers and bodies of request `seq`. Pass the `run_id`
+   * from {@link status} to get a 404, not another request, after Vulna restarted.
+   */
+  eventBody(seq: number, runId?: number): Promise<CapturedExchange> {
+    const run = runId === undefined ? "" : `?run=${String(runId)}`;
+    return this.#json("GET", `/events/${String(seq)}/body${run}`);
   }
 
   /** The session report so far. */
@@ -363,10 +426,18 @@ export class VulnaClient {
 
 function sleep(ms: number, signal?: AbortSignal): Promise<void> {
   return new Promise((resolve, reject) => {
-    const timer = setTimeout(resolve, ms);
-    signal?.addEventListener("abort", () => {
-      clearTimeout(timer);
+    if (signal?.aborted === true) {
       reject(signal.reason as Error);
-    });
+      return;
+    }
+    const abort = (): void => {
+      clearTimeout(timer);
+      reject(signal?.reason as Error);
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", abort);
+      resolve();
+    }, ms);
+    signal?.addEventListener("abort", abort, { once: true });
   });
 }

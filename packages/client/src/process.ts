@@ -56,10 +56,11 @@ export async function startVulna(options: StartOptions = {}): Promise<RunningVul
     String(options.panelPort ?? 0),
     "--ready-file",
     readyFile,
-    // Until stop() rather than until a scenario ends.
-    "--duration",
-    "8760h",
   ];
+  if (!(options.args ?? []).some((a) => a === "--duration" || a.startsWith("--duration="))) {
+    // Until stop() rather than until a scenario ends.
+    args.push("--duration", "8760h");
+  }
   if (options.target !== undefined) {
     args.push("--target", options.target);
   }

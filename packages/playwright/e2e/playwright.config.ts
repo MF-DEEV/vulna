@@ -12,9 +12,16 @@ const chromium = process.env["PLAYWRIGHT_CHROMIUM_PATH"];
 export default defineConfig<VulnaOptions>({
   testDir: ".",
   testMatch: "*.e2e.ts",
+  outputDir: join(import.meta.dirname, "test-results"),
   workers: attached ? 1 : 2,
   forbidOnly: process.env["CI"] !== undefined,
-  reporter: process.env["CI"] === undefined ? "list" : [["list"], ["html", { open: "never" }]],
+  reporter:
+    process.env["CI"] === undefined
+      ? "list"
+      : [
+          ["list"],
+          ["html", { open: "never", outputFolder: join(import.meta.dirname, "playwright-report") }],
+        ],
   use: {
     baseURL: `http://127.0.0.1:${String(pagePort)}`,
     vulnaStart: {

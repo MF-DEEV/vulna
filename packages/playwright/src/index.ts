@@ -55,11 +55,9 @@ export const test = base.extend<TestFixtures, WorkerFixtures>({
       if (url !== undefined) {
         const client = new VulnaClient({ url });
         const status = await client.ready();
-        await use({
-          client,
-          proxyUrl: process.env["VULNA_PROXY_URL"] ?? status.proxy_url,
-          panelUrl: client.url,
-        });
+        // `vulna run` gives the proxy's address too; another Vulna's comes from its status.
+        const fromRun = vulnaUrl === undefined ? process.env["VULNA_PROXY_URL"] : undefined;
+        await use({ client, proxyUrl: fromRun ?? status.proxy_url, panelUrl: client.url });
         return;
       }
       if (vulnaStart === undefined) {

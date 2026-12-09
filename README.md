@@ -362,9 +362,9 @@ await vulna.waitForBlock("tunnel");
 const report = await vulna.report();
 ```
 
-It has a method for each call in the [control API](#control-api): ARM and capture, rules (`patchRule` changes some keys and keeps the rest), scenarios and the player, events, the report and HAR. `waitForBlock` waits until a block of the playing scenario is on, by its name or index, and `waitForStop` until the scenario stops. Both follow the WebSocket feed, so a short block isn't missed. An error answer throws a `VulnaError` with the HTTP status (0 when Vulna couldn't be reached) and, when the API names one, the `field` and `block` at fault.
+It has a method for each call in the [control API](#control-api) but the Device view's and the Mutate preview: ARM and capture, rules (`patchRule` changes some keys and keeps the rest), scenarios with import and export, the player, events and captured bodies, the report and HAR. Request and response types come from the bindings too. `waitForBlock` waits until a block of the playing scenario is on, by its name or index, and `waitForStop` until the scenario stops. Both follow the WebSocket feed from the moment they are called, so a short block that comes later isn't missed; call them before the block can start. An error answer throws a `VulnaError` with the HTTP status (0 when Vulna couldn't be reached) and, when the API names one, the `field` and `block` at fault.
 
-`VulnaScope` wraps a client and remembers what it changes: the rules, scenarios it added, the player, ARM and capture. `restore()` puts all of it back. A scenario that was playing before, the one `vulna run` plays say, carries on where it would be by then. `startVulna({ target, config, scenario })` starts `vulna run` on free ports (`VULNA_BIN`, or `vulna` on `PATH`), waits for its ready file, and returns the addresses, a client and `stop()`.
+`VulnaScope` wraps a client and remembers what it changes: the rules, scenarios it added, the player, ARM and capture. `restore()` puts all of it back. A scenario that was playing before, the one `vulna run` plays say, carries on where it would be by then, without ever stopping on the way, and one that SAFE paused plays on when ARM comes back. `startVulna({ target, config, scenario })` starts `vulna run` on free ports (`VULNA_BIN`, or `vulna` on `PATH`), waits for its ready file, and returns the addresses, a client and `stop()`. It runs until `stop()`, unless `args` has a `--duration` of its own.
 
 ### Playwright
 
@@ -405,7 +405,7 @@ it("shows the offline banner in the tunnel", async () => {
 });
 ```
 
-`setupVulna` registers Jest's `beforeAll`, `afterEach` and `afterAll` hooks. It attaches to Vulna (or starts one) before the file's tests, puts back what each test changed after it, and stops what it started at the end. On Android it makes the proxy's port the device's own `localhost` port (`device.reverseTcpPort`), so the app reaches the proxy at `http://localhost:<port>` as it would on the machine. An iOS Simulator shares the Mac's network and needs nothing. `launchArgs()` passes that address to the app as `vulnaProxyUrl`; the app reads it (with `react-native-launch-arguments`, say) and uses it as its API base. The helper's tests run against a real Vulna, with a stand-in for Detox's `device`; it hasn't been tried with a React Native app yet.
+`setupVulna` registers Jest's `beforeAll`, `afterEach` and `afterAll` hooks. It attaches to Vulna (or starts one) before the file's tests, puts back what each test changed after it, and stops what it started at the end. On Android it makes the proxy's port the device's own `localhost` port (`device.reverseTcpPort`), so the app reaches the proxy at `http://localhost:<port>` as it would on the machine. An iOS Simulator shares the Mac's network and needs nothing. `launchArgs()` passes that address to the app as `vulnaProxyUrl`; the app reads it (with `react-native-launch-arguments`, say) and uses it as its API base. Jest runs these TypeScript sources through a transform, as React Native projects' `babel-jest` with `@babel/preset-typescript` does, as long as `transformIgnorePatterns` lets `@vulna` through. The helper's tests run against a real Vulna, with a stand-in for Detox's `device`; it hasn't been tried with Jest, Detox or a React Native app yet.
 
 ## Panel
 
@@ -567,12 +567,12 @@ cd panel
 bun install
 bun run typecheck && bun run lint && bun run format:check && bun run test && bun run build
 
-cd packages
+cd ../packages
 bun install
 bun run typecheck && bun run lint && bun run format:check && bun run test && bun run test:e2e
 ```
 
-The packages' tests run the debug binary (`cargo build` first), or the one `VULNA_BIN` names. The end-to-end tests use Playwright's Chromium, or the one `PLAYWRIGHT_CHROMIUM_PATH` names.
+The packages' tests run the debug binary (`cargo build` first), or the one `VULNA_BIN` names. The end-to-end tests use Playwright's Chromium (`bunx playwright install chromium`), or the browser `PLAYWRIGHT_CHROMIUM_PATH` names.
 
 ## License
 

@@ -15,11 +15,14 @@ import type {
  */
 export class VulnaScope {
   readonly #client: VulnaClient | (() => VulnaClient);
-  #rules: RuleConfig[] | undefined;
+  // Promises, taken before the first change, so calls made at once keep the
+  // state from before all of them.
+  #rules: Promise<RuleConfig[]> | undefined;
   #scenarios: string[] = [];
-  #armed: boolean | undefined;
-  #capture: boolean | undefined;
-  #playback: Playback | undefined;
+  #armed: Promise<boolean> | undefined;
+  #capture: Promise<boolean> | undefined;
+  #playback: Promise<Playback> | undefined;
+  #playerTouched = false;
 
   /** `client` may be a function, for a Vulna whose address is known only later. */
   constructor(client: VulnaClient | (() => VulnaClient)) {
@@ -68,24 +71,25 @@ export class VulnaScope {
   }
 
   /**
-   * Plays a scenario. On restore it stops, and a scenario that was playing
+   * Plays a scenario. On restore it stops, or a scenario that was playing
    * before (the one `vulna run` plays, say) carries on where it would be by
    * then.
    */
   async play(scenario: string, options: PlayOptions = {}): Promise<Playback> {
-    await this.#keepPlayback();
-    await this.#keepArmed();
+    await Promise.all([this.#keepPlayback(), this.#keepArmed()]);
+    this.#playerTouched = true;
     return this.client.play(scenario, options);
   }
 
   async stop(): Promise<Playback> {
-    await this.#keepPlayback();
+    await Promise.all([this.#keepPlayback(), this.#keepArmed()]);
+    this.#playerTouched = true;
     return this.client.stop();
   }
 
+  /** Arms Vulna, or turns SAFE on, which pauses a playing scenario until restore. */
   async arm(armed = true): Promise<void> {
-    await this.#keepArmed();
-    await this.#keepPlayback();
+    await Promise.all([this.#keepPlayback(), this.#keepArmed()]);
     await this.client.arm(armed);
   }
 
@@ -94,9 +98,8 @@ export class VulnaScope {
   }
 
   async setCapture(enabled: boolean): Promise<void> {
-    if (this.#capture === undefined) {
-      this.#capture = (await this.client.status()).capture.enabled;
-    }
+    this.#capture ??= this.client.status().then((s) => s.capture.enabled);
+    await this.#capture;
     await this.client.setCapture(enabled);
   }
 
@@ -110,14 +113,19 @@ export class VulnaScope {
         errors.push(err);
       }
     };
-    const playback = this.#playback;
-    if (playback !== undefined) {
+    const playback = await this.#playback?.catch(() => undefined);
+    const armed = await this.#armed?.catch(() => undefined);
+    const capture = await this.#capture?.catch(() => undefined);
+    const rules = await this.#rules?.catch(() => undefined);
+    const touched = this.#playerTouched;
+
+    // A scenario the test played may use rules or scenarios about to go.
+    if (touched && playback !== undefined && !playing(playback)) {
       await attempt(() => this.client.stop());
     }
     for (const id of this.#scenarios.reverse()) {
       await attempt(() => this.client.deleteScenario(id));
     }
-    const rules = this.#rules;
     if (rules !== undefined) {
       await attempt(async () => {
         const now = await this.client.rules();
@@ -126,14 +134,19 @@ export class VulnaScope {
         }
       });
     }
-    if (playback !== undefined) {
-      await attempt(() => resume(this.client, playback));
+    if (touched && playback !== undefined && playing(playback)) {
+      await attempt(() => carryOn(this.client, playback));
     }
-    const armed = this.#armed;
     if (armed !== undefined) {
-      await attempt(() => this.client.arm(armed));
+      await attempt(async () => {
+        await this.client.arm(armed);
+        // SAFE paused the scenario that played; arming doesn't resume it.
+        const now = await this.client.playback();
+        if (armed && !touched && playback?.state === "playing" && now.state === "paused") {
+          await this.client.resume();
+        }
+      });
     }
-    const capture = this.#capture;
     if (capture !== undefined) {
       await attempt(() => this.client.setCapture(capture));
     }
@@ -142,43 +155,56 @@ export class VulnaScope {
     this.#armed = undefined;
     this.#capture = undefined;
     this.#playback = undefined;
+    this.#playerTouched = false;
     if (errors.length > 0) {
       throw new AggregateError(errors, "Vulna could not be put back as it was");
     }
   }
 
   async #keepRules(): Promise<void> {
-    this.#rules ??= await this.client.rules();
+    this.#rules ??= this.client.rules();
+    await this.#rules;
   }
 
   async #keepArmed(): Promise<void> {
-    this.#armed ??= (await this.client.status()).armed;
+    this.#armed ??= this.client.status().then((s) => s.armed);
+    await this.#armed;
   }
 
   async #keepPlayback(): Promise<void> {
-    this.#playback ??= await this.client.playback();
+    this.#playback ??= this.client.playback();
+    await this.#playback;
   }
 }
 
+function playing(playback: Playback): boolean {
+  return playback.scenario !== null && playback.state !== "stopped" && playback.length_ms > 0;
+}
+
 /**
- * Starts `before` again where it would be now, if it was playing and
- * hasn't ended since. A paused scenario comes back paused where it was.
+ * Plays `before` again from where it would be now (by Vulna's clock), or
+ * stops the player if it would have ended. Starting replaces whatever
+ * plays, so the scenario never seems to stop on the way. A paused scenario
+ * comes back paused where it was.
  */
-async function resume(client: VulnaClient, before: Playback): Promise<void> {
-  if (before.scenario === null || before.state === "stopped" || before.length_ms <= 0) {
+async function carryOn(client: VulnaClient, before: Playback): Promise<void> {
+  const scenario = before.scenario;
+  if (scenario === null) {
     return;
   }
   let at = before.position_ms;
   if (before.state === "playing") {
-    at += Math.max(0, Date.now() - before.at_ms);
+    const now = (await client.playback()).at_ms;
+    at += Math.max(0, now - before.at_ms);
   }
   if (at >= before.length_ms) {
     if (!before.loop) {
+      await client.stop();
       return;
     }
     at %= before.length_ms;
   }
-  await client.play(before.scenario, { atMs: Math.floor(at), loop: before.loop });
+  await client.play(scenario, { atMs: Math.floor(at), loop: before.loop });
   if (before.state === "paused") {
     await client.pause();
   }

@@ -105,7 +105,8 @@ export function setupVulna(options: VulnaDetoxOptions = {}): VulnaDetox {
       proxyUrl = running.proxyUrl;
     } else {
       const status = await client.ready({ timeoutMs: timeout });
-      proxyUrl = process.env["VULNA_PROXY_URL"] ?? status.proxy_url;
+      const fromRun = options.url === undefined ? process.env["VULNA_PROXY_URL"] : undefined;
+      proxyUrl = fromRun ?? status.proxy_url;
     }
     const device = options.device ?? globalDevice();
     if (options.reverse !== false && device?.getPlatform() === "android" && device.reverseTcpPort) {
