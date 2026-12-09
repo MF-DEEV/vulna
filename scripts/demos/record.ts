@@ -1,0 +1,253 @@
+// Re-records the README's and the landing page's demos.
+//
+//   bun run record                 every scene
+//   bun run record rack monitor    the scenes named, or every scene whose name starts so
+//   bun run record --list          the scenes
+//
+// Needs a release build of Vulna with the panel (VULNA_BIN, or
+// ../../target/release/vulna), Playwright's Chromium, ffmpeg, gifski, and vhs
+// for the terminal scenes. See docs/media/README.md.
+import { mkdir, rm } from "node:fs/promises";
+import { join } from "node:path";
+
+import { chromium } from "playwright-core";
+
+import { Director, installCursor } from "./lib/director.ts";
+import { MEDIA, Recorder, encodeConcat, sideBySide } from "./lib/record.ts";
+import type { PanelScene, Scene, TapeScene } from "./lib/scene.ts";
+import {
+  OUT,
+  PANEL,
+  ROOT,
+  VULNA_BIN,
+  startShop,
+  startVulna,
+  stopAll,
+  traffic,
+} from "./lib/stack.ts";
+import { scenes } from "./scenes/index.ts";
+
+const argv = process.argv.slice(2);
+// --reencode turns the frames of the last take into media again, for tuning sizes.
+const reencode = argv.includes("--reencode");
+// --child records the one scene named, in this process. Without it, each scene
+// gets a process of its own, so one that hangs or crashes can't take the
+// browser or the ports of the next one with it.
+const child = argv.includes("--child");
+const args = argv.filter((a) => !a.startsWith("--") || a === "--list");
+if (args.includes("--list")) {
+  for (const s of scenes) console.log(`${s.name.padEnd(22)} ${s.about}`);
+  process.exit(0);
+}
+const picked =
+  args.length === 0
+    ? scenes
+    : scenes.filter((s) =>
+        args.some((a) => s.name === a || (!child && s.name.startsWith(`${a}-`))),
+      );
+if (picked.length === 0) {
+  console.error(`no scene called ${args.join(", ")}; --list shows them`);
+  process.exit(2);
+}
+if (!(await Bun.file(VULNA_BIN).exists())) {
+  console.error(
+    `no Vulna at ${VULNA_BIN}; build it with the panel first (see docs/media/README.md)`,
+  );
+  process.exit(2);
+}
+
+process.on("SIGINT", () => {
+  void stopAll().then(() => process.exit(130));
+});
+
+const SCENE_LIMIT_S = 240;
+
+async function panelScene(scene: PanelScene): Promise<void> {
+  await startShop();
+  const vulna = await startVulna({
+    ...(scene.args === undefined ? {} : { args: scene.args }),
+    ...(scene.env === undefined ? {} : { env: scene.env }),
+    ...(scene.config === undefined ? {} : { config: scene.config }),
+  });
+  const shoppers = (scene.traffic ?? 8) > 0 ? traffic(scene.traffic ?? 8) : null;
+  const executablePath = process.env["PLAYWRIGHT_CHROMIUM_PATH"];
+  const browser = await chromium.launch({
+    ...(executablePath === undefined ? {} : { executablePath }),
+    args: ["--hide-scrollbars", "--force-device-scale-factor=2"],
+  });
+  let recs: Recorder[] = [];
+  try {
+    await scene.setup?.();
+    const context = await browser.newContext({
+      viewport: scene.viewport ?? { width: 1440, height: 900 },
+      deviceScaleFactor: 2,
+      colorScheme: "dark",
+      acceptDownloads: true,
+    });
+    await installCursor(context);
+    const page = await context.newPage();
+    await page.goto(scene.url ?? PANEL);
+    await page.waitForLoadState("networkidle").catch(() => {});
+    const d = new Director(page);
+    await d.place({ x: (scene.viewport?.width ?? 1440) * 0.55, y: 260 });
+    const run = scene.run(d, {
+      page,
+      vulna,
+      context,
+      action: async (others = []) => {
+        recs = await Promise.all(
+          [page, ...others].map((p, i) =>
+            Recorder.start(p, i === 0 ? scene.name : `${scene.name}-${String(i)}`),
+          ),
+        );
+      },
+    });
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([
+      run,
+      new Promise((_, reject) => {
+        timer = setTimeout(() => {
+          reject(new Error(`${scene.name} took over ${String(SCENE_LIMIT_S)} s`));
+        }, SCENE_LIMIT_S * 1000);
+      }),
+    ]).finally(() => {
+      clearTimeout(timer);
+    });
+    const [main] = recs;
+    if (main === undefined) throw new Error(`${scene.name} never started its recording`);
+    await Promise.all(recs.map((r) => r.stop()));
+    if (scene.panes === undefined) {
+      await main.encode(scene.output);
+    } else {
+      const { clips, height } = scene.panes;
+      const panes = recs.map((rec, i) => {
+        const clip = clips[i];
+        if (clip === undefined) throw new Error(`${scene.name}: no clip for page ${String(i)}`);
+        return { rec, clip };
+      });
+      await sideBySide(scene.name, panes, height, scene.output);
+    }
+  } finally {
+    await scene.cleanup?.().catch((e: unknown) => {
+      console.error(`  cleanup of ${scene.name} failed:`, e);
+    });
+    await browser.close();
+    await shoppers?.stop();
+    await stopAll();
+    await scene.after?.().catch((e: unknown) => {
+      console.error(`  cleanup of ${scene.name} failed:`, e);
+    });
+  }
+}
+
+/**
+ * The banner lists the Device view's tools by path. Where a system-wide one
+ * exists, the tapes name it, so a take doesn't show a home folder.
+ */
+async function bannerTools(): Promise<Record<string, string>> {
+  const tools: Record<string, string> = {};
+  const chrome = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
+  if (process.env["VULNA_CHROMIUM"] === undefined && (await Bun.file(chrome).exists())) {
+    tools["VULNA_CHROMIUM"] = chrome;
+  }
+  const adb = "/opt/homebrew/bin/adb";
+  if (process.env["VULNA_ADB"] === undefined && (await Bun.file(adb).exists())) {
+    tools["VULNA_ADB"] = adb;
+  }
+  return tools;
+}
+
+async function tapeScene(scene: TapeScene): Promise<void> {
+  if (scene.shop === true || scene.vulna === true) await startShop();
+  if (scene.vulna === true) await startVulna();
+  const shoppers = (scene.traffic ?? 0) > 0 ? traffic(scene.traffic) : null;
+  try {
+    const dir = join(OUT, "tapes");
+    const work = join(OUT, "tape-work", scene.name);
+    await rm(work, { recursive: true, force: true });
+    await mkdir(work, { recursive: true });
+    await mkdir(dir, { recursive: true });
+    await scene.prepare?.(work);
+    await scene.setup?.();
+    const proc = Bun.spawn(["vhs", join(import.meta.dir, "tapes", scene.tape)], {
+      // Tapes write their video into the folder they run in.
+      cwd: dir,
+      env: {
+        ...process.env,
+        VULNA_BIN,
+        REPO: ROOT,
+        DEMO_WORK: work,
+        ...(await bannerTools()),
+        PATH: `${join(VULNA_BIN, "..")}:${process.env["PATH"] ?? ""}`,
+      },
+      stdout: "inherit",
+      stderr: "inherit",
+    });
+    if ((await proc.exited) !== 0) throw new Error(`vhs ${scene.tape} failed`);
+    await encodeConcat(join(dir, `${scene.name}.mp4`), scene.name, scene.output, 1, true);
+  } finally {
+    await shoppers?.stop();
+    await stopAll();
+  }
+}
+
+async function inChild(scene: Scene): Promise<void> {
+  const proc = Bun.spawn(["bun", import.meta.path, "--child", scene.name], {
+    stdout: "inherit",
+    stderr: "inherit",
+  });
+  const killer = setTimeout(
+    () => {
+      proc.kill("SIGINT");
+    },
+    (SCENE_LIMIT_S + 120) * 1000,
+  );
+  const code = await proc.exited;
+  clearTimeout(killer);
+  if (code !== 0) throw new Error(`exited with ${String(code)}`);
+}
+
+const failed: string[] = [];
+for (const scene of picked) {
+  if (!child && !reencode) {
+    console.log(`> ${scene.name}: ${scene.about}`);
+    try {
+      await inChild(scene);
+    } catch (e) {
+      console.error(`  ${scene.name} failed:`, e);
+      failed.push(scene.name);
+    }
+    continue;
+  }
+  const started = Date.now();
+  try {
+    if (reencode) {
+      const panel = scene.kind === "panel";
+      const joined = panel && scene.panes !== undefined;
+      const input = !panel
+        ? join(OUT, "tapes", `${scene.name}.mp4`)
+        : joined
+          ? join(OUT, "frames", scene.name, "joined.mp4")
+          : join(OUT, "frames", scene.name, "list.txt");
+      const out = { ...scene.output };
+      if (joined) delete out.clip;
+      await encodeConcat(input, scene.name, out, panel && !joined ? 2 : 1, !panel || joined);
+    } else {
+      await (scene.kind === "panel" ? panelScene(scene) : tapeScene(scene));
+    }
+    const gif = Bun.file(join(MEDIA, `${scene.name}.gif`));
+    const mp4 = Bun.file(join(MEDIA, `${scene.name}.mp4`));
+    const kb = (n: number) => `${String(Math.round(n / 1024))} KB`;
+    console.log(
+      `  ${scene.name}.gif ${kb(gif.size)}, .mp4 ${kb(mp4.size)} in ${String(Math.round((Date.now() - started) / 1000))} s`,
+    );
+  } catch (e) {
+    console.error(`  ${scene.name} failed:`, e);
+    failed.push(scene.name);
+  }
+}
+if (child) process.exit(failed.length > 0 ? 1 : 0);
+if (failed.length > 0) {
+  console.error(`failed: ${failed.join(", ")}`);
+  process.exit(1);
+}
