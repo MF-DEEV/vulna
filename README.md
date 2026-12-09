@@ -342,6 +342,71 @@ The JSON report, schema version 1 (the TypeScript type is `SessionReport` in `pa
 | `slowest`, `failures` | the 10 slowest requests, and the first 50 failed ones. Each has `seq`, `at_ms`, `method`, `path`, `status` (`null` without a response), `upstream_status`, `duration_ms`, `injected_ms`, `body` (`complete`, `failed`, `abandoned` or `streaming`), `applied` as in events, and `error` |
 | `run` | `null` except from `vulna run`: `scenario`, `ended_by` (`command`, `scenario` for one that played to its end, `stopped` for one stopped or deleted through the control API, `duration`, `signal` or `error`), `command` with its exit `code` or the `signal` that killed it, `checks` with `expect`, `actual` and `passed`, `exit_code`, and `har`, the HAR file's path |
 
+## Test helpers
+
+`packages/` holds three TypeScript packages for driving Vulna from tests. They aren't published to npm yet. They are TypeScript sources that Playwright, Bun and Node 22.18 or later run as they are, and for now they are used inside this repo's bun workspace.
+
+- `@vulna/client` is a typed client for the control API. Its types come from the bindings the Rust types generate, so they can't drift from the API.
+- `@vulna/playwright` is a Playwright fixture.
+- `@vulna/detox` is a set of lifecycle hooks for Detox (or any Jest suite).
+
+### Client
+
+```ts
+import { VulnaClient } from "@vulna/client";
+
+const vulna = new VulnaClient(); // VULNA_PANEL_URL, or http://127.0.0.1:8090
+await vulna.enableRule("orders-500");
+await vulna.play("preset:subway-tunnel", { atMs: 30_000 });
+await vulna.waitForBlock("tunnel");
+const report = await vulna.report();
+```
+
+It has a method for each call in the [control API](#control-api): ARM and capture, rules (`patchRule` changes some keys and keeps the rest), scenarios and the player, events, the report and HAR. `waitForBlock` waits until a block of the playing scenario is on, by its name or index, and `waitForStop` until the scenario stops. Both follow the WebSocket feed, so a short block isn't missed. An error answer throws a `VulnaError` with the HTTP status (0 when Vulna couldn't be reached) and, when the API names one, the `field` and `block` at fault.
+
+`VulnaScope` wraps a client and remembers what it changes: the rules, scenarios it added, the player, ARM and capture. `restore()` puts all of it back. A scenario that was playing before, the one `vulna run` plays say, carries on where it would be by then. `startVulna({ target, config, scenario })` starts `vulna run` on free ports (`VULNA_BIN`, or `vulna` on `PATH`), waits for its ready file, and returns the addresses, a client and `stop()`.
+
+### Playwright
+
+```ts
+import { expect, test } from "@vulna/playwright";
+
+test("orders show an error on a 500", async ({ page, vulna }) => {
+  await page.goto(`/?api=${encodeURIComponent(vulna.proxyUrl)}`);
+  await vulna.arm();
+  await vulna.enableRule("orders-500");
+  await page.getByRole("button", { name: "Reload" }).click();
+  await expect(page.getByRole("status")).toHaveText("Could not load orders (500)");
+});
+```
+
+The `vulna` fixture is a `VulnaScope` with `proxyUrl` and `panelUrl`, and whatever a test changes through it is put back after the test. When a test fails, the requests it made are attached to it as `vulna-requests.json`. The fixture finds Vulna in one of two ways:
+
+- Under `vulna run -- npx playwright test`, it attaches to that Vulna through `VULNA_PANEL_URL`, and the run's report covers every test. All tests share that one Vulna, so run them with `workers: 1`.
+- Otherwise it starts a Vulna for each worker from the `vulnaStart` option, such as `use: { vulnaStart: { target: "http://localhost:3000", config: "vulna.toml" } }`, so workers don't get in each other's way. `vulnaUrl` attaches to a Vulna you started yourself.
+
+`packages/playwright/e2e` has a small app to break and the tests for it (`bun run test:e2e` in `packages/`).
+
+### Detox
+
+```ts
+import { setupVulna } from "@vulna/detox";
+
+const vulna = setupVulna(); // under `vulna run`; or setupVulna({ start: { target, config } })
+
+beforeAll(async () => {
+  await device.launchApp({ launchArgs: vulna.launchArgs() });
+});
+
+it("shows the offline banner in the tunnel", async () => {
+  await vulna.play("preset:subway-tunnel", { atMs: 30_000 });
+  await vulna.client.waitForBlock("tunnel");
+  await expect(element(by.id("offline-banner"))).toBeVisible();
+});
+```
+
+`setupVulna` registers Jest's `beforeAll`, `afterEach` and `afterAll` hooks. It attaches to Vulna (or starts one) before the file's tests, puts back what each test changed after it, and stops what it started at the end. On Android it makes the proxy's port the device's own `localhost` port (`device.reverseTcpPort`), so the app reaches the proxy at `http://localhost:<port>` as it would on the machine. An iOS Simulator shares the Mac's network and needs nothing. `launchArgs()` passes that address to the app as `vulnaProxyUrl`; the app reads it (with `react-native-launch-arguments`, say) and uses it as its API base. The helper's tests run against a real Vulna, with a stand-in for Detox's `device`; it hasn't been tried with a React Native app yet.
+
 ## Panel
 
 Open `http://localhost:8090` while Vulna runs. The Monitor view shows:
@@ -491,7 +556,7 @@ Early development. Nothing is released yet, and the CLI, config format and API w
 
 ## Development
 
-The Rust workspace lives in `crates/` and the panel (SolidJS, managed with bun) in `panel/`.
+The Rust workspace lives in `crates/`, the panel (SolidJS, managed with bun) in `panel/`, and the test helpers (a bun workspace) in `packages/`.
 
 ```
 cargo fmt --check
@@ -501,7 +566,13 @@ cargo test
 cd panel
 bun install
 bun run typecheck && bun run lint && bun run format:check && bun run test && bun run build
+
+cd packages
+bun install
+bun run typecheck && bun run lint && bun run format:check && bun run test && bun run test:e2e
 ```
+
+The packages' tests run the debug binary (`cargo build` first), or the one `VULNA_BIN` names. The end-to-end tests use Playwright's Chromium, or the one `PLAYWRIGHT_CHROMIUM_PATH` names.
 
 ## License
 

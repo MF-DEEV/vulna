@@ -49,6 +49,21 @@ jobs:
         run: |
           (cd panel && bun install --frozen-lockfile && bun run build)
           cargo test --locked -p vulna-cli panel
+      # The TypeScript packages run against the binary the tests above built.
+      - name: Packages
+        shell: bash
+        working-directory: packages
+        env:
+          VULNA_BIN: ${{ github.workspace }}/target/debug/vulna
+          # The runners' Chrome, so Playwright downloads no browser.
+          PLAYWRIGHT_CHROMIUM_PATH: ${{ runner.os == 'Linux' && '/usr/bin/google-chrome' || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' }}
+        run: |
+          bun install --frozen-lockfile
+          bun run typecheck
+          bun run lint
+          bun run format:check
+          bun run test
+          bun run test:e2e
       - name: TypeScript bindings are up to date
         shell: bash
         run: |
