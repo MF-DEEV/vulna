@@ -63,8 +63,9 @@ interface Pickable {
 
 /**
  * The app on a device: Vulna's own headless Chromium, an Android phone or
- * emulator, or an iOS Simulator. The live screen takes pointer and keyboard input, and the
- * recording behind it is what a picked request seeks to.
+ * emulator, or an iOS Simulator. The live screen takes pointer and keyboard
+ * input (except on an iOS Simulator, which is view-only), and the recording
+ * behind it is what a picked request seeks to.
  */
 export function DeviceScreen(props: {
   /** Which device this screen drives. */
@@ -107,7 +108,7 @@ export function DeviceScreen(props: {
     !mine() && (props.device.browser === "running" || props.device.browser === "starting");
   const android = () => props.source === "android";
   const ios = () => props.source === "ios";
-  /** A phone keeps its own screen size. Android's screen comes as H.264. */
+  /** A phone keeps its own screen size. */
   const phone = () => android() || ios();
   /** Pointer and keys reach the app: not on an iOS Simulator, which is view-only. */
   const interactive = () => running() && live() && !ios();
@@ -340,7 +341,10 @@ export function DeviceScreen(props: {
   /** The devices adb or simctl lists, and the one picked. */
   const [devices, setDevices] = createSignal<Pickable[]>([]);
   const [picked, setPicked] = createSignal<string | null>(null);
+  /** Answers to an older listing, or another source's, are dropped. */
+  let listing = 0;
   const listDevices = async () => {
+    const ticket = ++listing;
     const r = android()
       ? await api.androidDevices().then((r) =>
           r.ok
@@ -366,6 +370,7 @@ export function DeviceScreen(props: {
               }
             : r,
         );
+    if (ticket !== listing) return;
     if (!r.ok) {
       setError(r.message);
       return;
@@ -382,11 +387,15 @@ export function DeviceScreen(props: {
       !running() &&
       (android() ? !!props.device.android.adb : props.device.ios.available),
   );
-  createEffect(() => {
-    // Each source lists its own devices.
-    setDevices([]);
-    if (wantDevices()) void listDevices();
-  });
+  createEffect(
+    on([() => props.source, wantDevices], ([, want]) => {
+      // Each source lists its own devices.
+      listing++;
+      setDevices([]);
+      setPicked(null);
+      if (want) void listDevices();
+    }),
+  );
 
   const start = async () => {
     setBusy(true);

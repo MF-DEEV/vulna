@@ -28,11 +28,13 @@ error: string | null,
  */
 chromium: string | null, 
 /**
- * The page the browser shows, or the address last opened on Android.
+ * The page the browser shows, or the address last opened on Android or
+ * an iOS Simulator.
  */
 url: string | null, viewport: Viewport | null, 
 /**
  * Whose recording `recording` is: the source's, or, when it recorded
- * nothing (it failed to start, say), the other one's.
+ * nothing (it failed to start, say), another source's. Each keeps its
+ * own.
  */
 recorded: DeviceSource | null, recording: RecordingInfo, screenshots: ScreenshotSettings, android: AndroidTools, ios: IosTools, };

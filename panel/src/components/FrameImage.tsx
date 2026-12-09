@@ -2,8 +2,8 @@ import { createEffect, createSignal, on, onCleanup, onMount, Show } from "solid-
 import { loadFrame } from "../lib/video";
 
 /**
- * A frame of the recording or a screenshot: a JPEG from Chromium, or a clip
- * from Android that is decoded here. `lazy` waits until it scrolls into
+ * A frame of the recording or a screenshot: a JPEG from Chromium or an iOS
+ * Simulator, or a clip from Android that is decoded here. `lazy` waits until it scrolls into
  * view; `width` draws it no wider than that, for thumbnails.
  */
 export function FrameImage(props: { src: string; alt: string; lazy?: boolean; width?: number }) {

@@ -123,7 +123,7 @@ pub struct DeviceOptions {
     /// Ports an Android device gets as its own `localhost`: the proxy's and
     /// the frontend's.
     pub reverse: Vec<u16>,
-    /// `xcrun` and `sips`, on a Mac.
+    /// Xcode's `simctl` and `sips`, on a Mac with Xcode.
     pub ios: Option<ios::Tools>,
     /// Whether screenshots start switched on.
     pub screenshots: bool,
@@ -229,6 +229,8 @@ pub struct Device {
     resizing: tokio::sync::Mutex<()>,
     state: Mutex<State>,
     recording: Mutex<Recording>,
+    /// An iOS Simulator's screenshots, kept apart from Chromium's frames.
+    ios_recording: Mutex<Recording>,
     video: Mutex<VideoRecording>,
     screenshots: Mutex<Screenshots>,
     screenshots_on: AtomicBool,
@@ -269,6 +271,7 @@ impl Device {
             resizing: tokio::sync::Mutex::new(()),
             state: Mutex::default(),
             recording: Mutex::default(),
+            ios_recording: Mutex::default(),
             video: Mutex::new(VideoRecording::with_budget(RECORDING_BUDGET)),
             screenshots: Mutex::default(),
             screenshots_on: AtomicBool::new(options.screenshots),
@@ -285,10 +288,10 @@ impl Device {
     pub fn status(&self) -> DeviceStatus {
         let recorded = self.recorded();
         let state = lock(&self.state);
-        let recording = if recorded.is_some_and(DeviceSource::is_video) {
-            lock(&self.video).info()
-        } else {
-            lock(&self.recording).info()
+        let recording = match recorded {
+            Some(source) if source.is_video() => lock(&self.video).info(),
+            Some(source) => lock(self.jpeg(source)).info(),
+            None => lock(&self.recording).info(),
         };
         DeviceStatus {
             source: state.source,
@@ -368,7 +371,7 @@ impl Device {
             }
             (items, frames)
         } else {
-            let recording = lock(&self.recording);
+            let recording = lock(self.jpeg(self.source().unwrap_or(DeviceSource::Chromium)));
             let frames = self.frames.subscribe();
             (
                 recording
@@ -385,30 +388,56 @@ impl Device {
         lock(&self.state).source
     }
 
+    /// The JPEG recording of `source`: Chromium's, or the iOS Simulator's.
+    /// Android records H.264 in `video`.
+    fn jpeg(&self, source: DeviceSource) -> &Mutex<Recording> {
+        if source == DeviceSource::Ios {
+            &self.ios_recording
+        } else {
+            &self.recording
+        }
+    }
+
     /// Whose recording to serve: the source's, unless it recorded nothing and
-    /// the other one did. Each source keeps its own.
+    /// another one did. Each source keeps its own.
     fn recorded(&self) -> Option<DeviceSource> {
-        let video = lock(&self.video).info().frames > 0;
-        let jpeg = lock(&self.recording).info().frames > 0;
+        let has = |source: DeviceSource| {
+            if source.is_video() {
+                lock(&self.video).info().frames > 0
+            } else {
+                lock(self.jpeg(source)).info().frames > 0
+            }
+        };
         let source = self.source()?;
-        Some(match (source.is_video(), video, jpeg) {
-            (true, false, true) => DeviceSource::Chromium,
-            (false, true, false) => DeviceSource::Android,
-            _ => source,
-        })
+        if has(source) {
+            return Some(source);
+        }
+        let others = [
+            DeviceSource::Chromium,
+            DeviceSource::Android,
+            DeviceSource::Ios,
+        ];
+        Some(
+            others
+                .into_iter()
+                .find(|&other| other != source && has(other))
+                .unwrap_or(source),
+        )
     }
 
     /// The screen as a request left it, for its screenshot. Chromium sends
     /// a frame as it paints, so the newest one is the screen now. A
     /// simulator's screenshot arrives some 0.3 s after the moment it shows,
-    /// so the moment waits for the first one from after it (or a second).
+    /// so the moment waits for the first one from after it (or 1.5 s).
     async fn settled_moment(&self) -> Option<Moment> {
         if self.source() != Some(DeviceSource::Ios) {
             return self.moment(u64::MAX, Pick::At);
         }
         let target = now_ms();
-        let deadline = Instant::now() + Duration::from_secs(1);
-        while lock(&self.recording)
+        // A screenshot is passed on once the next one is taken: up to about
+        // twice the time one takes after the moment it shows.
+        let deadline = Instant::now() + Duration::from_millis(1500);
+        while lock(&self.ios_recording)
             .latest()
             .is_none_or(|f| f.at_ms < target)
             && Instant::now() < deadline
@@ -420,11 +449,12 @@ impl Device {
 
     #[must_use]
     pub fn frame(&self, at_ms: u64, pick: Pick) -> Option<Arc<Frame>> {
-        lock(&self.recording).pick(at_ms, pick)
+        let source = self.recorded().unwrap_or(DeviceSource::Chromium);
+        lock(self.jpeg(source)).pick(at_ms, pick)
     }
 
-    /// The recorded screen at a moment: a JPEG for Chromium, a clip to
-    /// decode for Android.
+    /// The recorded screen at a moment: a JPEG for Chromium and an iOS
+    /// Simulator, a clip to decode for Android.
     #[must_use]
     pub fn moment(&self, at_ms: u64, pick: Pick) -> Option<Moment> {
         if self.recorded().is_some_and(DeviceSource::is_video) {
@@ -452,6 +482,7 @@ impl Device {
             .map_err(DeviceError::Android)
     }
 
+    /// Chromium's newest frame.
     #[must_use]
     pub fn latest_frame(&self) -> Option<Arc<Frame>> {
         lock(&self.recording).latest()
@@ -542,7 +573,7 @@ impl Device {
     /// The iOS Simulators `simctl` knows.
     pub async fn ios_devices(&self) -> Result<Vec<IosDevice>, DeviceError> {
         let tools = self.ios.as_ref().ok_or(DeviceError::NoIos)?;
-        ios::devices(&tools.xcrun).await.map_err(DeviceError::Ios)
+        ios::devices(&tools.simctl).await.map_err(DeviceError::Ios)
     }
 
     /// Shows an iOS Simulator, booting it if it isn't running, and opens
@@ -553,7 +584,9 @@ impl Device {
     ) -> Result<DeviceStatus, DeviceError> {
         let url = request.url.as_deref().map(checked_url).transpose()?;
         let tools = self.ios.clone().ok_or(DeviceError::NoIos)?;
-        let devices = ios::devices(&tools.xcrun).await.map_err(DeviceError::Ios)?;
+        let devices = ios::devices(&tools.simctl)
+            .await
+            .map_err(DeviceError::Ios)?;
         let device = match request.udid.filter(|u| !u.trim().is_empty()) {
             Some(udid) => devices
                 .iter()
@@ -600,6 +633,8 @@ impl Device {
             state.viewport = viewport;
             state.serial = None;
             state.name = None;
+            // The last device's address isn't this one's, to reload.
+            state.url = None;
         }
         // A finger or key left down on the last device is not down on this one.
         self.touching.store(false, Ordering::Relaxed);
@@ -740,7 +775,7 @@ impl Device {
                         }
                     }
                     {
-                        let mut recording = lock(&self.recording);
+                        let mut recording = lock(&self.ios_recording);
                         let frame = recording.push(Frame {
                             at_ms: shot.at_ms,
                             jpeg: shot.jpeg,
@@ -1305,14 +1340,17 @@ fn only_device(devices: &[AndroidDevice]) -> Result<String, DeviceError> {
     }
 }
 
-/// The control messages for a command on an Android screen of `screen`'s
-/// size: pointer input is a finger, keys are key codes or typed text.
 /// A JPEG's width and height, from its frame header.
 fn jpeg_size(jpeg: &[u8]) -> Option<(u32, u32)> {
     let mut at = 2;
     while at + 9 < jpeg.len() {
         if jpeg[at] != 0xff {
             return None;
+        }
+        // Fill bytes may come before a marker.
+        if jpeg[at + 1] == 0xff {
+            at += 1;
+            continue;
         }
         let marker = jpeg[at + 1];
         let length = usize::from(u16::from_be_bytes([jpeg[at + 2], jpeg[at + 3]]));
@@ -1336,6 +1374,8 @@ impl Drop for Counted<'_> {
     }
 }
 
+/// The control messages for a command on an Android screen of `screen`'s
+/// size: pointer input is a finger, keys are key codes or typed text.
 fn android_input(
     command: &DeviceCommand,
     screen: Option<Viewport>,
@@ -1883,6 +1923,91 @@ mod tests {
     }
 
     #[test]
+    fn each_source_keeps_its_own_recording() {
+        let device = Device::new(DeviceOptions::default());
+        let shot = |at_ms| Frame {
+            at_ms,
+            jpeg: Bytes::from_static(b"jpeg"),
+        };
+        lock(&device.state).source = Some(DeviceSource::Ios);
+        assert_eq!(device.recorded(), Some(DeviceSource::Ios), "nothing yet");
+        lock(&device.recording).push(shot(10));
+        // An iOS start that showed nothing serves Chromium's, and says so.
+        assert_eq!(device.recorded(), Some(DeviceSource::Chromium));
+        assert_eq!(device.frame(10, Pick::At).unwrap().at_ms, 10);
+        lock(&device.ios_recording).push(shot(20));
+        assert_eq!(device.recorded(), Some(DeviceSource::Ios));
+        assert_eq!(device.frame(15, Pick::At), None, "not Chromium's frame");
+        assert_eq!(device.frame(20, Pick::At).unwrap().at_ms, 20);
+        assert_eq!(device.status().recording.frames, 1);
+        lock(&device.state).source = Some(DeviceSource::Chromium);
+        assert_eq!(device.frame(25, Pick::At).unwrap().at_ms, 10);
+        // A device's serial or UDID shows under its own source only.
+        {
+            let mut state = lock(&device.state);
+            state.source = Some(DeviceSource::Ios);
+            state.serial = Some("UDID".into());
+        }
+        let status = device.status();
+        assert_eq!(status.ios.udid.as_deref(), Some("UDID"));
+        assert_eq!(status.android.serial, None);
+        assert!(!status.ios.available);
+    }
+
+    #[tokio::test]
+    async fn an_ios_simulator_takes_addresses_only() {
+        let device = Device::new(DeviceOptions::default());
+        let simulator = ios::Simulator::idle("UDID");
+        let refused = |result: Result<(), DeviceError>| match result {
+            Err(DeviceError::Invalid(message)) => message,
+            other => panic!("{other:?}"),
+        };
+        let message = refused(
+            device
+                .ios_command(
+                    &simulator,
+                    DeviceCommand::Mouse {
+                        action: MouseAction::Down,
+                        x: 1.0,
+                        y: 1.0,
+                        button: None,
+                        click_count: None,
+                        modifiers: None,
+                        delta_x: None,
+                        delta_y: None,
+                    },
+                )
+                .await,
+        );
+        assert!(message.contains("view-only"), "{message}");
+        refused(device.ios_command(&simulator, DeviceCommand::Back).await);
+        let message = refused(device.ios_command(&simulator, DeviceCommand::Reload).await);
+        assert!(message.contains("open an address first"), "{message}");
+        refused(
+            device
+                .ios_command(
+                    &simulator,
+                    DeviceCommand::Navigate {
+                        url: "file:///etc/passwd".into(),
+                    },
+                )
+                .await,
+        );
+        // A real address reaches simctl, which here is `false`.
+        assert!(matches!(
+            device
+                .ios_command(
+                    &simulator,
+                    DeviceCommand::Navigate {
+                        url: "http://localhost:8070/".into(),
+                    },
+                )
+                .await,
+            Err(DeviceError::Ios(_))
+        ));
+    }
+
+    #[test]
     fn reads_a_jpegs_size() {
         // SOI, an APP0 segment, then SOF0 with height 1310 and width 602.
         let jpeg = [
@@ -1891,6 +2016,8 @@ mod tests {
         ];
         assert_eq!(jpeg_size(&jpeg), Some((602, 1310)));
         assert_eq!(jpeg_size(&jpeg[..12]), None, "cut short");
+        let filled = [&jpeg[..8], &[0xff, 0xff][..], &jpeg[8..]].concat();
+        assert_eq!(jpeg_size(&filled), Some((602, 1310)), "fill bytes");
         assert_eq!(jpeg_size(b"not a jpeg"), None);
     }
 

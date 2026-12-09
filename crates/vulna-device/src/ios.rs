@@ -51,31 +51,47 @@ pub struct IosDevice {
     pub state: String,
 }
 
-/// What showing a simulator needs: `xcrun`, `simctl` and `sips`, which come
-/// with macOS and Xcode.
+/// What showing a simulator needs: Xcode's `simctl`, and `sips`, which
+/// comes with macOS.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Tools {
-    pub xcrun: PathBuf,
+    pub simctl: PathBuf,
     pub sips: PathBuf,
 }
 
-/// `xcrun` and `sips`, on a Mac.
+/// `simctl` from the Xcode `xcode-select` picks (or `DEVELOPER_DIR`), and
+/// `sips`, on a Mac. Only the command line tools, or none, is no Xcode:
+/// `simctl` comes with Xcode alone.
 #[must_use]
 pub fn find() -> Option<Tools> {
     if !cfg!(target_os = "macos") {
         return None;
     }
-    let xcrun = PathBuf::from("/usr/bin/xcrun");
     let sips = PathBuf::from("/usr/bin/sips");
-    (xcrun.is_file() && sips.is_file()).then_some(Tools { xcrun, sips })
+    let developer = std::env::var_os("DEVELOPER_DIR")
+        .map(PathBuf::from)
+        .or_else(|| {
+            // Asks nothing of the user: without developer tools it fails.
+            let out = std::process::Command::new("/usr/bin/xcode-select")
+                .arg("--print-path")
+                .stdin(Stdio::null())
+                .stderr(Stdio::null())
+                .output()
+                .ok()
+                .filter(|o| o.status.success())?;
+            let path = String::from_utf8(out.stdout).ok()?;
+            Some(PathBuf::from(path.trim()))
+        })?;
+    let simctl = developer.join("usr/bin/simctl");
+    (simctl.is_file() && sips.is_file()).then_some(Tools { simctl, sips })
 }
 
 /// The iOS Simulators `simctl` can run, booted ones first.
-pub async fn devices(xcrun: &Path) -> Result<Vec<IosDevice>, String> {
+pub async fn devices(simctl: &Path) -> Result<Vec<IosDevice>, String> {
     let out = run(
-        xcrun,
-        &["simctl", "list", "devices", "available", "-j"],
-        "simctl",
+        simctl,
+        &["list", "devices", "available", "-j"],
+        "simctl list",
     )
     .await?;
     let mut devices = parse_devices(&out)?;
@@ -169,8 +185,17 @@ impl Simulator {
             .prefix("vulna-simulator-")
             .tempdir()
             .map_err(|e| format!("no temporary folder for screenshots: {e}"))?;
-        // The first screenshot says whether the screen can be read at all.
-        let first = shoot(tools, &device.udid, dir.path(), 0).await?;
+        // The first screenshot says whether the screen can be read at all. A
+        // simulator that has only just booted may refuse one or two.
+        let mut first = shoot(tools, &device.udid, dir.path(), 0).await;
+        for _ in 0..2 {
+            if first.is_ok() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            first = shoot(tools, &device.udid, dir.path(), 0).await;
+        }
+        let first = first?;
         let (shots, received) = mpsc::channel(8);
         let _ = shots.try_send(Ok(first));
         let shooting = tokio::spawn(keep_shooting(
@@ -194,8 +219,8 @@ impl Simulator {
     /// Opens `url` in the simulator's Safari.
     pub async fn open(&self, url: &str) -> Result<(), String> {
         run(
-            &self.tools.xcrun,
-            &["simctl", "openurl", &self.udid, url],
+            &self.tools.simctl,
+            &["openurl", &self.udid, url],
             "simctl openurl",
         )
         .await
@@ -215,6 +240,23 @@ impl Simulator {
     }
 }
 
+#[cfg(test)]
+impl Simulator {
+    /// A simulator that was never started, whose tools do nothing.
+    pub(crate) fn idle(udid: &str) -> Self {
+        Self {
+            udid: udid.to_owned(),
+            name: "test".to_owned(),
+            tools: Tools {
+                simctl: PathBuf::from("/usr/bin/false"),
+                sips: PathBuf::from("/usr/bin/false"),
+            },
+            shooting: Mutex::new(None),
+            booted: Mutex::new(None),
+        }
+    }
+}
+
 impl Drop for Simulator {
     fn drop(&mut self) {
         if let Some(shooting) = self.shooting.get_mut().take() {
@@ -224,7 +266,8 @@ impl Drop for Simulator {
 }
 
 /// Takes screenshots one after another until nobody listens or several
-/// fail in a row. Each is shrunk while the next one is taken.
+/// fail in a row. Each is shrunk while the next one is taken, in this one
+/// task, so stopping it stops both, before the folder goes.
 async fn keep_shooting(
     tools: Tools,
     udid: String,
@@ -233,23 +276,23 @@ async fn keep_shooting(
 ) {
     let mut failures = 0;
     let mut turn = 1u64;
-    let mut shrinking: Option<JoinHandle<Result<Shot, String>>> = None;
+    let mut taken: Option<(u64, PathBuf)> = None;
     loop {
-        let taken = take(&tools, &udid, dir.path(), turn).await;
+        let previous = taken.take();
+        let (next, shrunk) = tokio::join!(take(&tools, &udid, dir.path(), turn), async {
+            match &previous {
+                Some((at_ms, path)) => Some(shrink(&tools, path, *at_ms).await),
+                None => None,
+            }
+        });
         turn += 1;
-        if let Some(done) = shrinking.take() {
-            let shot = done.await.unwrap_or_else(|e| Err(e.to_string()));
-            if !send(&shots, shot, &mut failures).await {
-                return;
-            }
+        if let Some(shot) = shrunk
+            && !send(&shots, shot, &mut failures).await
+        {
+            return;
         }
-        match taken {
-            Ok((at_ms, path)) => {
-                let tools = tools.clone();
-                shrinking = Some(tokio::spawn(
-                    async move { shrink(&tools, &path, at_ms).await },
-                ));
-            }
+        match next {
+            Ok(next) => taken = Some(next),
             Err(err) => {
                 if !send(&shots, Err(err), &mut failures).await {
                     return;
@@ -299,8 +342,8 @@ async fn take(tools: &Tools, udid: &str, dir: &Path, turn: u64) -> Result<(u64, 
     let file = path.to_string_lossy();
     let before = now_ms();
     run(
-        &tools.xcrun,
-        &["simctl", "io", udid, "screenshot", "--type=jpeg", &file],
+        &tools.simctl,
+        &["io", udid, "screenshot", "--type=jpeg", &file],
         "simctl io screenshot",
     )
     .await?;
@@ -350,14 +393,14 @@ fn now_ms() -> u64 {
 /// start, say), on a thread of its own.
 #[derive(Debug)]
 struct Booted {
-    xcrun: PathBuf,
+    simctl: PathBuf,
     udid: Option<String>,
 }
 
 impl Booted {
     async fn shut_down(&mut self) {
         if let Some(udid) = self.udid.take() {
-            let _ = run(&self.xcrun, &["simctl", "shutdown", &udid], "simctl").await;
+            let _ = run(&self.simctl, &["shutdown", &udid], "simctl shutdown").await;
         }
     }
 }
@@ -367,12 +410,12 @@ impl Drop for Booted {
         let Some(udid) = self.udid.take() else {
             return;
         };
-        let xcrun = self.xcrun.clone();
+        let simctl = self.simctl.clone();
         let busy = Busy::new();
         std::thread::spawn(move || {
             let _busy = busy;
-            let _ = std::process::Command::new(xcrun)
-                .args(["simctl", "shutdown", &udid])
+            let _ = std::process::Command::new(simctl)
+                .args(["shutdown", &udid])
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
@@ -381,46 +424,33 @@ impl Drop for Booted {
     }
 }
 
-/// Boots `device` unless it runs already, to the end even when the start
-/// is cancelled; a simulator booted for a start that went away is shut
-/// down again.
+/// Boots `device` unless it runs, or is booting, already: only a simulator
+/// Vulna booted itself is shut down again. A start that goes away while it
+/// boots shuts it down at once, not after the boot, so a start right after
+/// finds it shut down (or shutting down, which it waits out).
 async fn boot_whole(tools: &Tools, device: &IosDevice) -> Result<Option<Booted>, String> {
-    if device.state == "Booted" {
-        return Ok(None);
+    match device.state.as_str() {
+        "Booted" => return Ok(None),
+        // Someone else is booting it.
+        "Booting" => {
+            return wait_booted(&tools.simctl, &device.udid)
+                .await
+                .map(|()| None);
+        }
+        _ => {}
     }
-    let (xcrun, udid) = (tools.xcrun.clone(), device.udid.clone());
-    let (done, booted) = oneshot::channel();
+    let (simctl, udid) = (tools.simctl.clone(), device.udid.clone());
+    let (mut done, booted) = oneshot::channel();
     let busy = Busy::new();
     tokio::spawn(async move {
         let _busy = busy;
-        let mut guard = Booted {
-            xcrun: xcrun.clone(),
-            udid: Some(udid.clone()),
+        let outcome = tokio::select! {
+            outcome = boot(&simctl, &udid) => outcome,
+            () = done.closed() => Err(String::new()),
         };
-        let result = async {
-            if device_state(&xcrun, &udid).await.as_deref() != Some("Booting") {
-                run(&xcrun, &["simctl", "boot", &udid], "simctl boot").await?;
-            }
-            let waited = Command::new(&xcrun)
-                .args(["simctl", "bootstatus", &udid])
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .kill_on_drop(true)
-                .status();
-            match tokio::time::timeout(BOOT_TIMEOUT, waited).await {
-                Ok(Ok(status)) if status.success() => Ok(()),
-                Ok(_) => Err("the simulator did not boot".to_owned()),
-                Err(_) => Err("the simulator took too long to boot".to_owned()),
-            }
-        }
-        .await;
-        match result {
-            Ok(()) => drop(done.send(Ok(Some(guard)))),
-            Err(err) => {
-                guard.shut_down().await;
-                drop(done.send(Err(err)));
-            }
+        // With nobody waiting any more, a simulator Vulna booted goes again.
+        if let Err(Ok(Some(mut guard))) = done.send(outcome) {
+            guard.shut_down().await;
         }
     });
     booted
@@ -428,8 +458,61 @@ async fn boot_whole(tools: &Tools, device: &IosDevice) -> Result<Option<Booted>,
         .map_err(|_| "booting the simulator stopped".to_owned())?
 }
 
-async fn device_state(xcrun: &Path, udid: &str) -> Option<String> {
-    devices(xcrun)
+/// Boots the simulator and waits until it has. `None` when someone else
+/// booted it meanwhile; a failed or cut-short boot of Vulna's own shuts it
+/// down again (the guard's drop does, when cut short).
+async fn boot(simctl: &Path, udid: &str) -> Result<Option<Booted>, String> {
+    wait_while(simctl, udid, "Shutting Down").await;
+    // Armed before the boot: a boot cut short may still go on.
+    let mut guard = Booted {
+        simctl: simctl.to_path_buf(),
+        udid: Some(udid.to_owned()),
+    };
+    if let Err(err) = run(simctl, &["boot", udid], "simctl boot").await {
+        // Not Vulna's boot: someone else's, or none.
+        guard.udid = None;
+        return match device_state(simctl, udid).await.as_deref() {
+            Some("Booted" | "Booting") => wait_booted(simctl, udid).await.map(|()| None),
+            _ => Err(err),
+        };
+    }
+    match wait_booted(simctl, udid).await {
+        Ok(()) => Ok(Some(guard)),
+        Err(err) => {
+            guard.shut_down().await;
+            Err(err)
+        }
+    }
+}
+
+/// Waits until the simulator has booted.
+async fn wait_booted(simctl: &Path, udid: &str) -> Result<(), String> {
+    let waited = Command::new(simctl)
+        .args(["bootstatus", udid])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .status();
+    match tokio::time::timeout(BOOT_TIMEOUT, waited).await {
+        Ok(Ok(status)) if status.success() => Ok(()),
+        Ok(_) => Err("the simulator did not boot".to_owned()),
+        Err(_) => Err("the simulator took too long to boot".to_owned()),
+    }
+}
+
+/// Waits, up to half a minute, while the simulator is in `state`.
+async fn wait_while(simctl: &Path, udid: &str, state: &str) {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+    while device_state(simctl, udid).await.as_deref() == Some(state)
+        && tokio::time::Instant::now() < deadline
+    {
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+}
+
+async fn device_state(simctl: &Path, udid: &str) -> Option<String> {
+    devices(simctl)
         .await
         .ok()?
         .into_iter()

@@ -131,11 +131,13 @@ pub struct DeviceStatus {
     pub error: Option<String>,
     /// The Chromium Vulna launches; `null` when none was found.
     pub chromium: Option<String>,
-    /// The page the browser shows, or the address last opened on Android.
+    /// The page the browser shows, or the address last opened on Android or
+    /// an iOS Simulator.
     pub url: Option<String>,
     pub viewport: Option<Viewport>,
     /// Whose recording `recording` is: the source's, or, when it recorded
-    /// nothing (it failed to start, say), the other one's.
+    /// nothing (it failed to start, say), another source's. Each keeps its
+    /// own.
     pub recorded: Option<DeviceSource>,
     pub recording: RecordingInfo,
     pub screenshots: ScreenshotSettings,

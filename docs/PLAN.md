@@ -144,7 +144,7 @@ A window in the panel with the screen of the app under test, so you can see with
 | Website | iframe in the panel. Vulna also proxies the frontend and strips `X-Frame-Options` / `frame-ancestors`. Device frames (phone, tablet, desktop) | easy |
 | Website, stronger version | Chromium via CDP (`Page.startScreencast`): no iframe issues, easy recording | medium |
 | Android (emulator and phone) | the scrcpy protocol: an H.264 stream decoded in the browser via WebCodecs, touch and keyboard go back to the device | medium |
-| iOS simulator | `simctl io screenshot` in a loop, about 3 fps, view-only (built). Input and live video need idb with a companion that supports the Xcode in use (see the iOS follow-up issue) | medium/hard |
+| iOS simulator | `simctl io screenshot` in a loop, about 3 fps, view-only (built). Input and live video need idb with a companion that supports the Xcode in use (#34) | medium/hard |
 | Physical iPhone | capture over USB (CoreMediaIO) | hard, last |
 
 The most important value is **synchronization with traffic**:

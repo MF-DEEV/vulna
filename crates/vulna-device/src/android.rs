@@ -24,9 +24,9 @@ use tokio::{
     sync::{Mutex, mpsc, oneshot},
 };
 use tracing::debug;
+use ts_rs::TS;
 
 use crate::cleanup::Busy;
-use ts_rs::TS;
 
 /// Where the server is pushed on the device, one file per connection: the
 /// server deletes its file as it starts, and another Vulna's must survive.
@@ -107,7 +107,7 @@ pub fn find_server(configured: Option<&Path>) -> Option<PathBuf> {
         .find(|p| p.is_file())
 }
 
-pub(crate) fn on_path(exe: &str) -> impl Iterator<Item = PathBuf> {
+fn on_path(exe: &str) -> impl Iterator<Item = PathBuf> {
     let paths = std::env::var_os("PATH").unwrap_or_default();
     std::env::split_paths(&paths)
         .map(|dir| dir.join(exe))

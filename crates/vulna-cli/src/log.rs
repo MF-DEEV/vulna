@@ -24,8 +24,8 @@ pub(crate) struct Banner<'a> {
     pub(crate) upstreams: &'a Upstreams,
     /// The frontend for the Device view and where it is served.
     pub(crate) frontend: Option<(&'a Frontend, &'a SocketAddr)>,
-    /// What the Device view can run: Chromium, adb and scrcpy's server,
-    /// simctl.
+    /// What the Device view can run: Chromium, adb and scrcpy's server, and
+    /// iOS Simulators.
     pub(crate) device: &'a vulna_device::DeviceStatus,
     pub(crate) engine: &'a Engine,
     pub(crate) scenarios: usize,

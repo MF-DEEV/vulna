@@ -1599,6 +1599,7 @@ async fn ios_routes_say_what_is_missing() {
     let (status, body) = api.call("DELETE", "/api/device/ios", None).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["ios"]["udid"], Value::Null);
+    assert_eq!(body["ios"]["available"], false);
 }
 
 #[tokio::test]

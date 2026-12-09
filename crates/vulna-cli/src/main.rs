@@ -179,8 +179,9 @@ fn engine(config: &vulna_core::Config) -> anyhow::Result<Arc<Engine>> {
 
 /// The Device view's browser, Android and iOS tools and screenshots: what
 /// the config names, else what Playwright, the Android SDK and scrcpy
-/// installed, and Xcode's simctl on a Mac. An Android device reaches the proxy and the frontend as its
-/// own localhost, through adb; an iOS Simulator shares the Mac's network.
+/// installed, and Xcode's simctl on a Mac. An Android device reaches the
+/// proxy and the frontend as its own localhost, through adb; an iOS
+/// Simulator shares the Mac's network.
 fn device(config: &vulna_core::Config, proxy: u16, frontend: Option<u16>) -> Arc<Device> {
     let reverse = std::iter::once(proxy).chain(frontend).collect();
     let chromium = vulna_device::chromium::find(config.device.chromium.as_deref());
