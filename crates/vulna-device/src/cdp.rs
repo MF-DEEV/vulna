@@ -5,7 +5,7 @@ use std::{
     collections::HashMap,
     sync::{
         Arc, Mutex, PoisonError,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::Duration,
 };
@@ -46,6 +46,8 @@ type Pending = Arc<Mutex<HashMap<u64, oneshot::Sender<Result<Value, String>>>>>;
 pub struct Cdp {
     out: mpsc::UnboundedSender<Message>,
     pending: Pending,
+    /// The reader stopped: no answer comes any more.
+    closed: Arc<AtomicBool>,
     next: AtomicU64,
 }
 
@@ -66,6 +68,7 @@ impl Cdp {
         let (out, mut outgoing) = mpsc::unbounded_channel::<Message>();
         let (events, received) = mpsc::unbounded_channel();
         let pending: Pending = Arc::default();
+        let closed = Arc::new(AtomicBool::new(false));
 
         tokio::spawn(async move {
             while let Some(message) = outgoing.recv().await {
@@ -76,6 +79,7 @@ impl Cdp {
             let _ = sink.close().await;
         });
         let answers = Arc::clone(&pending);
+        let reader_closed = Arc::clone(&closed);
         tokio::spawn(async move {
             while let Some(Ok(message)) = stream.next().await {
                 let Message::Text(text) = message else {
@@ -86,7 +90,9 @@ impl Cdp {
                     Err(err) => debug!(error = %err, "unreadable DevTools message"),
                 }
             }
-            // Whoever still waits learns the connection is gone.
+            // Whoever still waits learns the connection is gone, and so does
+            // whoever calls later.
+            reader_closed.store(true, Ordering::SeqCst);
             answers
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
@@ -97,6 +103,7 @@ impl Cdp {
             Arc::new(Self {
                 out,
                 pending,
+                closed,
                 next: AtomicU64::new(1),
             }),
             received,
@@ -120,10 +127,13 @@ impl Cdp {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .insert(id, tx);
-        if self
-            .out
-            .send(Message::Text(message.to_string().into()))
-            .is_err()
+        // Checked after the insert: the reader sets the flag before it clears
+        // the waiters, so a call is either cleared or sees the flag.
+        if self.closed.load(Ordering::SeqCst)
+            || self
+                .out
+                .send(Message::Text(message.to_string().into()))
+                .is_err()
         {
             self.forget(id);
             return Err(CdpError::Closed);
@@ -212,5 +222,23 @@ mod tests {
         assert_eq!(event.method, "Page.frameNavigated");
         assert_eq!(event.session.as_deref(), Some("S"));
         assert!(pending.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_call_after_the_connection_went_fails_at_once() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
+            socket.close(None).await.unwrap();
+        });
+        let (cdp, mut events) = Cdp::connect(&format!("ws://{addr}")).await.unwrap();
+        // The event stream ends with the reader.
+        assert!(events.recv().await.is_none());
+        let started = std::time::Instant::now();
+        let result = cdp.call("Browser.getVersion", json!({}), None).await;
+        assert!(matches!(result, Err(CdpError::Closed)), "{result:?}");
+        assert!(started.elapsed() < Duration::from_secs(1));
     }
 }

@@ -16,6 +16,7 @@ use vulna_device::{
 const PAGE: &str = "<!doctype html><meta name=viewport content='width=device-width'>\
 <body style='margin:0'><button id=b style='width:100%;height:200px;font-size:40px' \
 onclick=\"this.textContent='clicked';document.title='clicked'\">tap</button>\
+<button style='width:100%;height:100px' onclick=\"alert('hi')\">alert</button>\
 <p id=ua></p><script>ua.textContent=navigator.userAgent</script></body>";
 
 /// Serves `PAGE` on every path.
@@ -51,12 +52,35 @@ async fn until(what: &str, mut check: impl FnMut() -> bool) {
     panic!("timed out waiting for {what}");
 }
 
-fn chromium_processes(profile_marker: &str) -> usize {
-    let out = std::process::Command::new("pgrep")
-        .args(["-f", profile_marker])
-        .output()
+/// Presses and lifts at a point; each takes at most 5 s.
+async fn tap(device: &Device, x: f64, y: f64) {
+    for action in [MouseAction::Down, MouseAction::Up] {
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            device.command(DeviceCommand::Mouse {
+                action,
+                x,
+                y,
+                button: Some(MouseButton::Left),
+                click_count: Some(1),
+                modifiers: None,
+                delta_x: None,
+                delta_y: None,
+            }),
+        )
+        .await
+        .expect("the browser takes input in time")
         .unwrap();
-    String::from_utf8_lossy(&out.stdout).lines().count()
+    }
+}
+
+/// Whether the process is still there.
+fn alive(pid: u32) -> bool {
+    std::process::Command::new("kill")
+        .args(["-0", &pid.to_string()])
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -83,7 +107,8 @@ async fn drives_records_and_stops_a_real_chromium() {
         .await
         .unwrap();
     assert_eq!(status.browser, BrowserState::Running);
-    assert!(chromium_processes("vulna-chromium-") > 0, "Chromium runs");
+    let pid = device.browser_pid().await.expect("Chromium runs");
+    assert!(alive(pid));
 
     let first = tokio::time::timeout(Duration::from_secs(10), frames.recv())
         .await
@@ -97,21 +122,7 @@ async fn drives_records_and_stops_a_real_chromium() {
 
     // A tap on the button repaints the screen.
     let painted = device.latest_frame().unwrap().at_ms;
-    for action in [MouseAction::Down, MouseAction::Up] {
-        device
-            .command(DeviceCommand::Mouse {
-                action,
-                x: 100.0,
-                y: 100.0,
-                button: Some(MouseButton::Left),
-                click_count: Some(1),
-                modifiers: None,
-                delta_x: None,
-                delta_y: None,
-            })
-            .await
-            .unwrap();
-    }
+    tap(&device, 100.0, 100.0).await;
     until("a frame after the tap", || {
         device.latest_frame().is_some_and(|f| f.at_ms > painted)
     })
@@ -122,6 +133,10 @@ async fn drives_records_and_stops_a_real_chromium() {
         after.at_ms
     );
     assert!(device.frame(painted, Pick::Next).is_some());
+
+    // A dialog the page opens doesn't hold the browser up.
+    tap(&device, 100.0, 250.0).await;
+    tap(&device, 100.0, 250.0).await;
 
     device
         .command(DeviceCommand::Navigate {
@@ -157,8 +172,5 @@ async fn drives_records_and_stops_a_real_chromium() {
         status.recording.frames > 0,
         "the recording outlives the browser"
     );
-    until("Chromium to exit", || {
-        chromium_processes("vulna-chromium-") == 0
-    })
-    .await;
+    until("Chromium to exit", || !alive(pid)).await;
 }

@@ -201,15 +201,23 @@ export function App() {
     const settle = `${String(SETTLE_MS / 1000)} s after the response`;
     if (shot) {
       return {
-        src: screenshotUrl(shot.id),
+        src: screenshotUrl(shot.id, shot.run_id),
         caption: `Screenshot taken ${settle}. The screen last changed at ${formatClock(shot.at_ms)}.`,
       };
     }
-    const from = live.status()?.device.recording.from_ms;
+    const device = live.status()?.device;
+    const from = device?.recording.from_ms;
+    const to = device?.recording.to_ms ?? from;
     const moment = momentOf(event);
-    if (from == null || moment < from) return null;
+    if (from == null || to == null || moment < from) return null;
+    // After the browser stopped, the last frame says nothing about later
+    // requests. While it runs, the screen stays as last painted until it
+    // changes, and Vulna reports its recording every few seconds.
+    const running = device?.browser === "running";
+    if (!running && moment > to + 1000) return null;
     return {
-      src: frameUrl(moment),
+      // Asked again once the recording reaches the moment.
+      src: `${frameUrl(moment)}&settled=${String(to >= moment)}`,
       caption: `From the recording, ${settle}.`,
     };
   };

@@ -17,6 +17,7 @@ use tokio::{
     sync::{broadcast, mpsc},
     task::JoinHandle,
 };
+use tokio_util::sync::CancellationToken;
 use tracing::debug;
 use vulna_core::RequestEvent;
 
@@ -38,6 +39,8 @@ pub const SCREENSHOT_INTERVAL: Duration = Duration::from_secs(1);
 /// How often the recording's span is reported while frames come in.
 const RECORDING_REPORT: Duration = Duration::from_secs(5);
 const STOP_TIMEOUT: Duration = Duration::from_secs(2);
+/// The most device pixels a recorded frame has, about a phone at 2x.
+const MAX_FRAME_PIXELS: f64 = 1_400_000.0;
 
 #[derive(Debug, thiserror::Error)]
 pub enum DeviceError {
@@ -49,6 +52,8 @@ pub enum DeviceError {
     Running,
     #[error("the browser is not running")]
     NotRunning,
+    #[error("the browser was stopped before it finished starting")]
+    Stopped,
     #[error("{0}")]
     Invalid(String),
     #[error("Chromium failed to start: {0}")]
@@ -119,6 +124,10 @@ impl Agent {
 pub struct Device {
     chromium: Option<PathBuf>,
     running: tokio::sync::Mutex<Option<Running>>,
+    /// Cancels the launch under way, if one is.
+    launching: Mutex<Option<CancellationToken>>,
+    /// One viewport change at a time: each is several calls.
+    resizing: tokio::sync::Mutex<()>,
     state: Mutex<State>,
     recording: Mutex<Recording>,
     screenshots: Mutex<Screenshots>,
@@ -149,6 +158,8 @@ impl Device {
         Arc::new(Self {
             chromium,
             running: tokio::sync::Mutex::new(None),
+            launching: Mutex::new(None),
+            resizing: tokio::sync::Mutex::new(()),
             state: Mutex::default(),
             recording: Mutex::default(),
             screenshots: Mutex::default(),
@@ -206,7 +217,7 @@ impl Device {
     }
 
     #[must_use]
-    pub fn screenshot(&self, id: u64) -> Option<Bytes> {
+    pub fn screenshot(&self, id: u64) -> Option<(ScreenshotInfo, Bytes)> {
         lock(&self.screenshots).get(id)
     }
 
@@ -226,7 +237,9 @@ impl Device {
         self.announce()
     }
 
-    /// Launches Chromium on `request.url`.
+    /// Launches Chromium on `request.url`. The launch runs on its own, so a
+    /// caller that goes away doesn't leave it half done, and [`Device::stop`]
+    /// cancels it.
     pub async fn start(
         self: &Arc<Self>,
         request: StartBrowserRequest,
@@ -237,30 +250,70 @@ impl Device {
             None => "about:blank".to_owned(),
         };
         let path = self.chromium.clone().ok_or(DeviceError::NoChromium)?;
-        let mut running = self.running.lock().await;
-        if running.is_some() {
-            return Err(DeviceError::Running);
+        let cancel = CancellationToken::new();
+        {
+            let running = self.running.lock().await;
+            let mut launching = lock(&self.launching);
+            if running.is_some() || launching.is_some() {
+                return Err(DeviceError::Running);
+            }
+            *launching = Some(cancel.clone());
         }
+        // A finger left down on the last browser is not down on this one.
+        self.touching.store(false, Ordering::Relaxed);
         self.set_state(|s| {
             s.browser = BrowserState::Starting;
             s.error = None;
             s.viewport = Some(request.viewport);
         });
-        match self.launch(&path, &url, request.viewport).await {
-            Ok(started) => {
+        let device = Arc::clone(self);
+        tokio::spawn(async move {
+            device
+                .launch_into(path, url, request.viewport, cancel)
+                .await
+        })
+        .await
+        .unwrap_or_else(|err| Err(DeviceError::Launch(err.to_string())))
+    }
+
+    async fn launch_into(
+        self: Arc<Self>,
+        path: PathBuf,
+        url: String,
+        viewport: Viewport,
+        cancel: CancellationToken,
+    ) -> Result<DeviceStatus, DeviceError> {
+        let launched = tokio::select! {
+            launched = self.launch(&path, &url, viewport) => Some(launched),
+            // Dropping the launch kills the browser and removes its profile.
+            () = cancel.cancelled() => None,
+        };
+        let mut running = self.running.lock().await;
+        lock(&self.launching).take();
+        match launched {
+            Some(Ok(started)) if !cancel.is_cancelled() => {
                 *running = Some(started);
                 Ok(self.set_state(|s| {
                     s.browser = BrowserState::Running;
                     s.url = Some(url);
                 }))
             }
-            Err(err) => {
-                let message = err.to_string();
+            Some(Ok(started)) => {
+                drop(running);
+                shut(started).await;
+                Err(DeviceError::Stopped)
+            }
+            None => Err(DeviceError::Stopped),
+            Some(Err(err)) => {
+                let message = match &err {
+                    DeviceError::Launch(message) => message.clone(),
+                    other => other.to_string(),
+                };
                 self.set_state(|s| {
                     s.browser = BrowserState::Failed;
-                    s.error = Some(message.clone());
+                    s.error = Some(message);
                 });
-                Err(DeviceError::Launch(message))
+                Err(err)
             }
         }
     }
@@ -297,6 +350,8 @@ impl Device {
             .to_owned();
         let page = Some(session.as_str());
         cdp.call("Page.enable", json!({}), page).await?;
+        // For crash reports; a browser without it still works.
+        let _ = cdp.call("Inspector.enable", json!({}), page).await;
         let tree = cdp.call("Page.getFrameTree", json!({}), page).await?;
         let main_frame = tree["frameTree"]["frame"]["id"]
             .as_str()
@@ -334,6 +389,7 @@ impl Device {
         generation: u64,
     ) {
         let mut reported = Instant::now();
+        let mut crashed = false;
         while let Some(event) = events.recv().await {
             if event.session.as_deref() != Some(session.as_str()) {
                 if event.method == "Target.detachedFromTarget"
@@ -377,6 +433,9 @@ impl Device {
                     }
                 }
                 "Page.frameNavigated" if event.params["frame"]["parentId"].is_null() => {
+                    if std::mem::take(&mut crashed) {
+                        self.recover(&cdp, &session).await;
+                    }
                     let frame = &event.params["frame"];
                     let url = format!(
                         "{}{}",
@@ -391,8 +450,26 @@ impl Device {
                     let url = event.params["url"].as_str().map(str::to_owned);
                     self.set_state(|s| s.url = url);
                 }
+                // Nobody can answer a dialog in a headless browser, and while
+                // one is open the page takes no input: every input call would
+                // wait for its timeout. Accept it, as a person mostly would.
+                "Page.javascriptDialogOpening" => {
+                    if let Err(err) = cdp
+                        .call(
+                            "Page.handleJavaScriptDialog",
+                            json!({ "accept": true }),
+                            Some(&session),
+                        )
+                        .await
+                    {
+                        debug!(error = %err, "could not answer a dialog");
+                    }
+                }
                 "Inspector.targetCrashed" => {
-                    self.set_state(|s| s.error = Some("the page crashed".to_owned()));
+                    crashed = true;
+                    self.set_state(|s| {
+                        s.error = Some("the page crashed; Reload brings it back".to_owned());
+                    });
                 }
                 _ => {}
             }
@@ -412,21 +489,42 @@ impl Device {
         }
         self.set_state(|s| {
             s.browser = BrowserState::Failed;
-            s.error.get_or_insert_with(|| "Chromium exited".to_owned());
+            s.error = Some("Chromium exited".to_owned());
         });
     }
 
-    /// Closes the browser. The recording and screenshots stay.
+    /// A page that crashed came back on a fresh renderer, without the
+    /// emulated screen; lays it out again.
+    async fn recover(&self, cdp: &Cdp, session: &str) {
+        let viewport = lock(&self.state).viewport;
+        let agent = self.running.lock().await.as_ref().map(|r| r.agent.clone());
+        if let (Some(viewport), Some(agent)) = (viewport, agent) {
+            let _resizing = self.resizing.lock().await;
+            if let Err(err) = apply_viewport(cdp, session, &viewport, &agent).await {
+                debug!(error = %err, "could not lay the page out again after a crash");
+            }
+        }
+        self.set_state(|s| s.error = None);
+    }
+
+    /// The browser's process id, while it runs.
+    pub async fn browser_pid(&self) -> Option<u32> {
+        self.running
+            .lock()
+            .await
+            .as_ref()
+            .and_then(|r| r.chromium.pid())
+    }
+
+    /// Closes the browser, or cancels its launch. The recording and
+    /// screenshots stay.
     pub async fn stop(&self) -> DeviceStatus {
+        if let Some(launch) = lock(&self.launching).take() {
+            launch.cancel();
+        }
         let mut running = self.running.lock().await;
         if let Some(gone) = running.take() {
-            let _ = tokio::time::timeout(
-                STOP_TIMEOUT,
-                gone.cdp.call("Browser.close", json!({}), None),
-            )
-            .await;
-            gone.pump.abort();
-            gone.chromium.close().await;
+            shut(gone).await;
         }
         self.set_state(|s| {
             s.browser = BrowserState::Stopped;
@@ -495,6 +593,8 @@ impl Device {
             }
             DeviceCommand::Viewport { viewport } => {
                 viewport.validate().map_err(DeviceError::Invalid)?;
+                let _resizing = self.resizing.lock().await;
+                self.touching.store(false, Ordering::Relaxed);
                 apply_viewport(&cdp, &session, &viewport, &agent).await?;
                 self.set_state(|s| s.viewport = Some(viewport));
             }
@@ -532,8 +632,17 @@ impl Device {
             bytes: 0,
         };
         let device = Arc::clone(self);
+        let generation = self.generation.load(Ordering::Relaxed);
         tokio::spawn(async move {
             tokio::time::sleep(SCREENSHOT_SETTLE).await;
+            // Switched off, stopped or restarted meanwhile: the screen isn't
+            // what the request led to.
+            if !device.screenshots_on.load(Ordering::Relaxed)
+                || lock(&device.state).browser != BrowserState::Running
+                || device.generation.load(Ordering::Relaxed) != generation
+            {
+                return;
+            }
             let Some(frame) = device.latest_frame() else {
                 return;
             };
@@ -557,6 +666,17 @@ impl Device {
 )]
 fn seconds_to_ms(seconds: f64) -> u64 {
     (seconds * 1000.0) as u64
+}
+
+/// Asks a browser to close, and makes sure it does.
+async fn shut(gone: Running) {
+    let _ = tokio::time::timeout(
+        STOP_TIMEOUT,
+        gone.cdp.call("Browser.close", json!({}), None),
+    )
+    .await;
+    gone.pump.abort();
+    gone.chromium.close().await;
 }
 
 fn finite(value: f64) -> f64 {
@@ -716,8 +836,14 @@ async fn apply_viewport(
     .await?;
     let _ = cdp.call("Page.stopScreencast", json!({}), page).await;
     // Twice the CSS size at most keeps text sharp on a dense screen without
-    // recording a phone at three times its size.
-    let density = viewport.scale.min(2.0);
+    // recording a phone at three times its size, and a pixel budget keeps a
+    // big screen from filling the recording in seconds.
+    let pixels = f64::from(viewport.width) * f64::from(viewport.height);
+    let density = viewport
+        .scale
+        .min(2.0)
+        .min((MAX_FRAME_PIXELS / pixels).sqrt())
+        .max(0.25);
     cdp.call(
         "Page.startScreencast",
         json!({
@@ -739,21 +865,20 @@ fn checked_url(url: &str) -> Result<String, DeviceError> {
     if url == "about:blank" {
         return Ok(url.to_owned());
     }
-    let lower = url.to_ascii_lowercase();
-    let rest = lower
-        .strip_prefix("http://")
-        .or_else(|| lower.strip_prefix("https://"));
-    match rest {
-        Some(rest)
-            if !rest.is_empty()
-                && !rest.starts_with(['/', '?', '#'])
-                && !url.chars().any(|c| c.is_control() || c.is_whitespace()) =>
-        {
-            Ok(url.to_owned())
-        }
-        _ => Err(DeviceError::Invalid(format!(
+    let refuse = || {
+        DeviceError::Invalid(format!(
             "the browser opens http and https addresses only, got `{url}`"
-        ))),
+        ))
+    };
+    let uri: http::Uri = url.parse().map_err(|_| refuse())?;
+    let web = uri
+        .scheme_str()
+        .is_some_and(|s| s.eq_ignore_ascii_case("http") || s.eq_ignore_ascii_case("https"));
+    let host = uri.host().is_some_and(|h| !h.is_empty());
+    if web && host {
+        Ok(url.to_owned())
+    } else {
+        Err(refuse())
     }
 }
 
@@ -858,6 +983,9 @@ mod tests {
             "http:///x",
             "http://a b",
             "chrome://settings",
+            "http://@",
+            "http://[::1",
+            "http://%",
             "",
         ] {
             assert!(checked_url(bad).is_err(), "{bad}");
@@ -919,7 +1047,7 @@ mod tests {
         };
         assert_eq!((shot.id, shot.at_ms, shot.run_id), (1, 20, 1));
         assert_eq!(shot.tags, ["500"]);
-        assert_eq!(device.screenshot(1).as_deref(), Some(&b"error"[..]));
+        assert_eq!(device.screenshot(1).unwrap().1, &b"error"[..]);
 
         // Too soon after the last one.
         device.on_request(&event(true), 1);
@@ -935,6 +1063,74 @@ mod tests {
         device.on_request(&event(true), 1);
         tokio::time::sleep(SCREENSHOT_SETTLE * 2).await;
         assert_eq!(device.status().screenshots.count, 1);
+    }
+
+    #[cfg(unix)]
+    fn fake_chromium(dir: &std::path::Path, script: &str) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let path = dir.join("chrome");
+        std::fs::write(&path, format!("#!/bin/sh\n{script}\n")).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        path
+    }
+
+    fn phone() -> StartBrowserRequest {
+        StartBrowserRequest {
+            url: None,
+            viewport: Viewport {
+                width: 390,
+                height: 844,
+                scale: 3.0,
+                mobile: true,
+            },
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn stop_cancels_a_launch_and_a_second_start_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let device = Device::new(Some(fake_chromium(dir.path(), "exec sleep 60")), false);
+        let starting = tokio::spawn({
+            let device = Arc::clone(&device);
+            async move { device.start(phone()).await }
+        });
+        while device.status().browser != BrowserState::Starting {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(matches!(
+            device.start(phone()).await,
+            Err(DeviceError::Running)
+        ));
+        assert!(matches!(
+            device.command(DeviceCommand::Reload).await,
+            Err(DeviceError::NotRunning)
+        ));
+        let stopped = tokio::time::timeout(Duration::from_secs(5), device.stop())
+            .await
+            .expect("stop doesn't wait for the launch");
+        assert_eq!(stopped.browser, BrowserState::Stopped);
+        assert!(matches!(starting.await.unwrap(), Err(DeviceError::Stopped)));
+        assert_eq!(device.status().browser, BrowserState::Stopped);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_failed_launch_says_why_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let script = "printf 'bad \\377 byte\\nno display\\n' >&2; exit 1";
+        let device = Device::new(Some(fake_chromium(dir.path(), script)), false);
+        let err = device.start(phone()).await.unwrap_err().to_string();
+        assert!(err.contains("no display"), "{err}");
+        assert_eq!(err.matches("failed to start").count(), 1, "{err}");
+        let status = device.status();
+        assert_eq!(status.browser, BrowserState::Failed);
+        assert!(status.error.unwrap().contains("no display"));
+        // A failed browser can start again.
+        assert!(matches!(
+            device.start(phone()).await,
+            Err(DeviceError::Launch(_))
+        ));
     }
 
     #[tokio::test]

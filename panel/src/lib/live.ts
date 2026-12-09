@@ -43,7 +43,15 @@ export function createLive(base: URL = new URL(window.location.href)): Live {
   const loadScreenshots = async () => {
     try {
       const res = await fetch(new URL("/api/device/screenshots", base));
-      if (res.ok) setScreenshots((await res.json()) as ScreenshotInfo[]);
+      if (!res.ok) return;
+      const listed = (await res.json()) as ScreenshotInfo[];
+      // One taken while this was on its way arrives on the feed as well.
+      setScreenshots((now) => {
+        const seen = new Set(listed.map((s) => `${String(s.run_id)}/${String(s.id)}`));
+        const later = now.filter((s) => !seen.has(`${String(s.run_id)}/${String(s.id)}`));
+        const run = listed[0]?.run_id;
+        return [...listed, ...later.filter((s) => run === undefined || s.run_id === run)];
+      });
     } catch {
       // The feed still brings new ones.
     }
@@ -120,9 +128,14 @@ export function createLive(base: URL = new URL(window.location.href)): Live {
       case "scenarios":
         setScenarios(message.scenarios);
         break;
-      case "device":
+      case "device": {
         setStatus((s) => (s ? { ...s, device: message.device } : s));
+        // Vulna drops its oldest screenshots by size as well as by count, and
+        // keeps the newest `count`: the rest are gone there too.
+        const kept = message.device.screenshots.count;
+        setScreenshots((all) => (all.length > kept ? all.slice(all.length - kept) : all));
         break;
+      }
       case "screenshot":
         setScreenshots((all) => [...all, message.screenshot].slice(-300));
         break;

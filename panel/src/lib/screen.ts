@@ -101,7 +101,9 @@ export function parseFrame(data: ArrayBuffer): { atMs: number; jpeg: Blob } | nu
 export const frameUrl = (atMs: number, pick: "at" | "prev" | "next" = "at"): string =>
   `/api/device/frame?at=${String(Math.max(0, Math.round(atMs)))}&pick=${pick}`;
 
-export const screenshotUrl = (id: number): string => `/api/device/screenshots/${String(id)}`;
+/** A screenshot; ids start over with each run of Vulna, so the run is part of it. */
+export const screenshotUrl = (id: number, run: number): string =>
+  `/api/device/screenshots/${String(id)}?run=${String(run)}`;
 
 /** The screenshot taken for a request, if there is one. */
 export function screenshotFor(

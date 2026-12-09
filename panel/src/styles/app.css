@@ -942,6 +942,18 @@ a.chip {
 .dv-device {
   position: relative;
 }
+.dv-missing {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  margin: 0;
+  text-align: center;
+  font-size: 13px;
+  color: var(--muted);
+  pointer-events: none;
+}
 .dv-time {
   display: flex;
   align-items: center;

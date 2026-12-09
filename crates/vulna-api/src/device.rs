@@ -30,13 +30,16 @@ use crate::{
 /// The time of the frame a JPEG response carries, in Unix milliseconds.
 pub const FRAME_AT_HEADER: &str = "x-vulna-frame-at";
 const SEND_TIMEOUT: Duration = Duration::from_secs(5);
+/// Input waiting for the browser before more is dropped.
+const COMMAND_QUEUE: usize = 256;
 
 impl From<DeviceError> for ApiError {
     fn from(err: DeviceError) -> Self {
         let status = match &err {
-            DeviceError::Running | DeviceError::NotRunning | DeviceError::NoChromium => {
-                StatusCode::CONFLICT
-            }
+            DeviceError::Running
+            | DeviceError::NotRunning
+            | DeviceError::Stopped
+            | DeviceError::NoChromium => StatusCode::CONFLICT,
             DeviceError::Invalid(_) => StatusCode::UNPROCESSABLE_ENTITY,
             DeviceError::Launch(_) | DeviceError::Browser(_) => StatusCode::BAD_GATEWAY,
         };
@@ -114,13 +117,23 @@ pub(crate) async fn screenshots(State(state): State<AppState>) -> Json<Vec<Scree
     Json(state.device.screenshots())
 }
 
+#[derive(Debug, Deserialize)]
+pub(crate) struct ScreenshotQuery {
+    /// The `run_id` the screenshot was taken in: ids start over with each
+    /// run, and an old one must not find a new image.
+    #[serde(default)]
+    run: Option<u64>,
+}
+
 pub(crate) async fn screenshot(
     State(state): State<AppState>,
     ApiPath(id): ApiPath<u64>,
+    ApiQuery(query): ApiQuery<ScreenshotQuery>,
 ) -> Result<Response, ApiError> {
-    let image = state
+    let (_, image) = state
         .device
         .screenshot(id)
+        .filter(|(info, _)| query.run.is_none_or(|run| run == info.run_id))
         .ok_or_else(|| ApiError::not_found(format!("screenshot {id} is gone")))?;
     Ok(jpeg(image, None))
 }
@@ -168,6 +181,19 @@ async fn send(socket: &mut WebSocket, message: Message) -> bool {
 async fn session(mut socket: WebSocket, state: AppState) {
     let device = Arc::clone(&state.device);
     let mut frames = device.frames();
+    // Commands run in order on their own, so a slow one (a page busy with a
+    // long task) doesn't hold up the frames going out.
+    let (commands, mut queued) = tokio::sync::mpsc::channel::<DeviceCommand>(COMMAND_QUEUE);
+    let (failed, mut errors) = tokio::sync::mpsc::unbounded_channel::<String>();
+    let worker = Arc::clone(&device);
+    tokio::spawn(async move {
+        while let Some(command) = queued.recv().await {
+            if let Err(err) = worker.command(command).await {
+                debug!(error = %err, "device command failed");
+                let _ = failed.send(err.to_string());
+            }
+        }
+    });
     if let Some(latest) = device.latest_frame()
         && !send(&mut socket, frame_message(&latest)).await
     {
@@ -185,20 +211,26 @@ async fn session(mut socket: WebSocket, state: AppState) {
                 Err(RecvError::Lagged(_)) => {}
                 Err(RecvError::Closed) => break,
             },
+            Some(error) = errors.recv() => {
+                let body = serde_json::json!({ "error": error }).to_string();
+                if !send(&mut socket, Message::Text(body.into())).await {
+                    break;
+                }
+            }
             incoming = socket.recv() => match incoming {
-                Some(Ok(Message::Text(text))) => {
-                    let reply = match serde_json::from_str::<DeviceCommand>(&text) {
-                        Ok(command) => device.command(command).await.err().map(|e| e.to_string()),
-                        Err(err) => Some(format!("not a device command: {err}")),
-                    };
-                    if let Some(error) = reply {
-                        debug!(%error, "device command failed");
-                        let body = serde_json::json!({ "error": error }).to_string();
+                Some(Ok(Message::Text(text))) => match serde_json::from_str::<DeviceCommand>(&text) {
+                    // A full queue drops input rather than holding frames up.
+                    Ok(command) => {
+                        let _ = commands.try_send(command);
+                    }
+                    Err(err) => {
+                        let body = serde_json::json!({ "error": format!("not a device command: {err}") })
+                            .to_string();
                         if !send(&mut socket, Message::Text(body.into())).await {
                             break;
                         }
                     }
-                }
+                },
                 None | Some(Err(_) | Ok(Message::Close(_))) => break,
                 Some(Ok(_)) => {}
             },

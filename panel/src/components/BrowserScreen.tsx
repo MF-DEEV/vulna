@@ -9,6 +9,7 @@ import {
   Show,
 } from "solid-js";
 import type { DeviceStatus } from "../bindings/DeviceStatus";
+import type { Viewport } from "../bindings/Viewport";
 import type { ScreenshotInfo } from "../bindings/ScreenshotInfo";
 import { api } from "../lib/api";
 import { fitScale, presetInfo, type Preset, type Size } from "../lib/device";
@@ -69,7 +70,9 @@ export function BrowserScreen(props: {
     });
   });
 
-  const running = () => props.device.browser === "running";
+  // A memo: every status update brings a new `device`, and effects that only
+  // care whether the browser runs (the live socket) must not rerun for it.
+  const running = createMemo(() => props.device.browser === "running");
   const viewport = () => viewportFor(props.preset, props.rotated, box());
   const [error, setError] = createSignal<string | null>(null);
   const [busy, setBusy] = createSignal(false);
@@ -110,15 +113,38 @@ export function BrowserScreen(props: {
   /** The first live frame seen, until Vulna reports where its recording starts. */
   const [firstLive, setFirstLive] = createSignal<number | null>(null);
   let fetching = 0;
+  /** The replayed moment has no frame. */
+  const [missing, setMissing] = createSignal(false);
+  /** The newest live frame, drawn again when the screen goes back to live. */
+  let lastLive: Blob | null = null;
+  /**
+   * Back to the live screen. Chromium sends a frame only when the page
+   * repaints, so the newest one is drawn now; a frame still being fetched for
+   * the replay is dropped.
+   */
+  const goLive = () => {
+    fetching++;
+    setMissing(false);
+    setReplayAt(null);
+    setShownAt(null);
+    if (lastLive) void draw(lastLive);
+  };
   const showFrame = async (atMs: number, pick: "at" | "prev" | "next") => {
     const ticket = ++fetching;
     try {
       const res = await fetch(frameUrl(atMs, pick));
       if (ticket !== fetching) return;
       if (!res.ok) {
-        if (pick === "at") setShownAt(null);
+        if (pick === "at") {
+          // Nothing was recorded there (before the first frame, or let go to
+          // stay within the budget): say so instead of an unrelated frame.
+          setShownAt(null);
+          setMissing(true);
+          canvas.getContext("2d")?.clearRect(0, 0, canvas.width, canvas.height);
+        }
         return;
       }
+      setMissing(false);
       const at = Number(res.headers.get("x-vulna-frame-at") ?? atMs);
       const jpeg = await res.blob();
       if (ticket !== fetching) return;
@@ -144,6 +170,12 @@ export function BrowserScreen(props: {
     const s = span();
     if (!running() && s && replayAt() === null) setReplayAt(s.to);
   });
+  // A browser that starts again shows its live screen, not the old recording.
+  createEffect(
+    on(running, (now, before) => {
+      if (now && before === false) goLive();
+    }),
+  );
   createEffect(
     on(
       () => props.seek,
@@ -159,6 +191,7 @@ export function BrowserScreen(props: {
     const live = openScreen(
       (frame) => {
         setLiveAt(frame.atMs);
+        lastLive = frame.jpeg;
         if (firstLive() === null) setFirstLive(frame.atMs);
         if (replayAt() === null) void draw(frame.jpeg);
       },
@@ -171,18 +204,37 @@ export function BrowserScreen(props: {
     });
   });
 
-  // The browser follows the size picked above the screen.
+  /**
+   * The browser follows the size picked here, when it is picked: another
+   * panel may pick another, and the last pick wins instead of the two
+   * panels taking turns. Fill follows this stage while it is in view.
+   */
   let resize: ReturnType<typeof setTimeout> | undefined;
-  createEffect(() => {
-    const wanted = viewport();
-    if (!running() || sameViewport(props.device.viewport, wanted)) return;
+  const resizeTo = (wanted: Viewport) => {
     clearTimeout(resize);
     resize = setTimeout(() => {
+      if (!running() || sameViewport(props.device.viewport, wanted)) return;
       void api.deviceCommand({ type: "viewport", viewport: wanted }).then((r) => {
         setError(r.ok ? null : r.message);
       });
-    }, 250);
-  });
+    }, 200);
+  };
+  const visible = () => box().width > 0 && box().height > 0;
+  createEffect(
+    on(
+      () => [props.preset, props.rotated] as const,
+      () => {
+        if (visible()) resizeTo(viewport());
+        else clearTimeout(resize);
+      },
+      { defer: true },
+    ),
+  );
+  createEffect(
+    on(box, () => {
+      if (props.preset === "fill" && visible()) resizeTo(viewport());
+    }),
+  );
   onCleanup(() => {
     clearTimeout(resize);
   });
@@ -190,7 +242,9 @@ export function BrowserScreen(props: {
   const start = async () => {
     setBusy(true);
     const url = startUrl(props.frontendUrl);
-    const r = await api.startBrowser({ viewport: viewport(), ...(url ? { url } : {}) });
+    // A stage not laid out yet has no size to fill.
+    const start = visible() ? viewport() : viewportFor("laptop", false, box());
+    const r = await api.startBrowser({ viewport: start, ...(url ? { url } : {}) });
     setBusy(false);
     setError(r.ok ? null : r.message);
   };
@@ -207,8 +261,13 @@ export function BrowserScreen(props: {
   };
 
   const live = () => replayAt() === null;
+  // The size the browser has, which another panel may have picked.
   const point = (ev: { clientX: number; clientY: number }) =>
-    toPage({ x: ev.clientX, y: ev.clientY }, canvas.getBoundingClientRect(), viewport());
+    toPage(
+      { x: ev.clientX, y: ev.clientY },
+      canvas.getBoundingClientRect(),
+      props.device.viewport ?? viewport(),
+    );
   let pendingMove: PointerEvent | null = null;
   const flushMove = () => {
     const ev = pendingMove;
@@ -240,8 +299,10 @@ export function BrowserScreen(props: {
     ev.preventDefault();
   };
   const onKey = (ev: KeyboardEvent, action: "down" | "up") => {
-    // Tab moves on through the panel, so the keyboard never gets stuck here.
-    if (ev.key === "Tab" || !live() || !running()) return;
+    // Tab moves on through the panel, so the keyboard never gets stuck here,
+    // and ⌘K stays the panel's.
+    const palette = (ev.metaKey || ev.ctrlKey) && ev.key.toLowerCase() === "k";
+    if (ev.key === "Tab" || palette || !live() || !running()) return;
     ev.preventDefault();
     const text = action === "down" ? keyText(ev) : null;
     socket?.send({
@@ -286,10 +347,10 @@ export function BrowserScreen(props: {
         class="dv-nav"
         onSubmit={(ev) => {
           ev.preventDefault();
-          const url = browserAddress(
-            address(),
-            props.device.url ?? startUrl(props.frontendUrl) ?? null,
-          );
+          // An error page or a blank one gives no address to build on.
+          const current = props.device.url ?? "";
+          const base = /^https?:/i.test(current) ? current : (startUrl(props.frontendUrl) ?? null);
+          const url = browserAddress(address(), base);
           if (url) command({ type: "navigate", url });
           else setError("Type a full address, such as http://localhost:5173/.");
         }}
@@ -353,7 +414,14 @@ export function BrowserScreen(props: {
           </button>
         </Show>
       </form>
-      <Show when={error() ?? (props.device.browser === "failed" ? props.device.error : null)}>
+      <Show when={props.device.error}>
+        {(message) => (
+          <p class="field-error" role="alert">
+            {message()}
+          </p>
+        )}
+      </Show>
+      <Show when={error()}>
         {(message) => (
           <p class="field-error" role="alert">
             {message()}
@@ -369,6 +437,10 @@ export function BrowserScreen(props: {
               onPick={(shot) => {
                 setGallery(false);
                 props.onShot(shot);
+                // The picked card is gone; the scrubber holds the moment now.
+                requestAnimationFrame(() => {
+                  body.parentElement?.querySelector<HTMLElement>(".dv-range")?.focus();
+                });
               }}
             />
           }
@@ -408,11 +480,15 @@ export function BrowserScreen(props: {
                 "border-width": `${String(fitted().bezel)}px`,
               }}
             >
+              <Show when={missing() && !live()}>
+                <p class="dv-missing">Nothing was recorded at this moment.</p>
+              </Show>
               <canvas
                 ref={canvas}
                 class="dv-canvas"
                 tabIndex={running() && live() ? 0 : -1}
-                role="img"
+                role={running() && live() ? "application" : "img"}
+                aria-roledescription={running() && live() ? "app screen" : undefined}
                 aria-label={
                   live()
                     ? "Your app's screen. Pointer and keys go to the app; Tab moves on."
@@ -426,6 +502,9 @@ export function BrowserScreen(props: {
                   onPointer(ev, "down");
                 }}
                 onPointerUp={(ev) => {
+                  onPointer(ev, "up");
+                }}
+                onPointerCancel={(ev) => {
                   onPointer(ev, "up");
                 }}
                 onPointerMove={(ev) => {
@@ -468,10 +547,7 @@ export function BrowserScreen(props: {
               class="chip"
               aria-pressed={live()}
               disabled={!running()}
-              onClick={() => {
-                setReplayAt(null);
-                setShownAt(null);
-              }}
+              onClick={goLive}
             >
               {running() ? "Live" : "Stopped"}
             </button>
@@ -491,7 +567,7 @@ export function BrowserScreen(props: {
                 aria-valuetext={formatClock(replayAt() ?? s().to)}
                 min={s().from}
                 max={s().to}
-                step={1}
+                step={100}
                 value={replayAt() ?? s().to}
                 onInput={(ev) => setReplayAt(Number(ev.currentTarget.value))}
               />
@@ -572,7 +648,7 @@ function Gallery(props: {
                   }}
                 >
                   <img
-                    src={screenshotUrl(shot.id)}
+                    src={screenshotUrl(shot.id, shot.run_id)}
                     alt={`The app after ${shot.method} ${shot.path}`}
                     loading="lazy"
                   />

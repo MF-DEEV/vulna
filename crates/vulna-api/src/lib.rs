@@ -2,7 +2,7 @@
 //!
 //! | Method | Path | |
 //! |---|---|---|
-//! | GET | `/api/status` | version, ARM and capture state, proxy, upstream and frontend addresses |
+//! | GET | `/api/status` | version, ARM and capture state, proxy, upstream and frontend addresses, the device |
 //! | PUT | `/api/arm` | `{"armed": bool}` |
 //! | GET, POST, PUT | `/api/rules` | list, create, replace the whole list (reorder) |
 //! | GET, PUT, DELETE | `/api/rules/{id}` | read, replace (may rename), delete |

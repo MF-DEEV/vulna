@@ -134,7 +134,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
     // The proxy only returns early on an error; make sure the rest stops too.
     shutdown.cancel();
     signal.abort();
-    // The browser goes before the panel, so its last status reaches panels.
+    // The browser goes before Vulna does, with its temporary profile.
     if tokio::time::timeout(PANEL_DRAIN, device.stop())
         .await
         .is_err()

@@ -66,8 +66,8 @@ pub(crate) struct Cli {
     #[arg(long, value_name = "PORT", env = "VULNA_FRONTEND_PORT")]
     pub(crate) frontend_port: Option<u16>,
 
-    /// Chromium for the Device view's browser [default: the newest Chromium
-    /// Playwright downloaded, or `[device] chromium` in vulna.toml].
+    /// Chromium for the Device view's browser [default: `[device] chromium`
+    /// in vulna.toml, else the newest Chromium Playwright downloaded].
     #[arg(long, value_name = "PATH", env = "VULNA_CHROMIUM")]
     pub(crate) chromium: Option<PathBuf>,
 

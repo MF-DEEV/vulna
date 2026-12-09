@@ -137,11 +137,8 @@ impl Screenshots {
     }
 
     #[must_use]
-    pub fn get(&self, id: u64) -> Option<Bytes> {
-        self.shots
-            .iter()
-            .find(|(info, _)| info.id == id)
-            .map(|(_, jpeg)| jpeg.clone())
+    pub fn get(&self, id: u64) -> Option<(ScreenshotInfo, Bytes)> {
+        self.shots.iter().find(|(info, _)| info.id == id).cloned()
     }
 
     #[must_use]
@@ -221,7 +218,7 @@ mod tests {
         let mut shots = Screenshots::default();
         let first = shots.push(shot(), Bytes::from_static(b"abc"));
         assert_eq!((first.id, first.bytes), (1, 3));
-        assert_eq!(shots.get(1).as_deref(), Some(&b"abc"[..]));
+        assert_eq!(shots.get(1).unwrap().1, &b"abc"[..]);
         for _ in 0..MAX_SCREENSHOTS {
             shots.push(shot(), Bytes::from_static(b"x"));
         }

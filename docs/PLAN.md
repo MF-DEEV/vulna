@@ -105,6 +105,7 @@ vulna/
     vulna-core/     rule engine, disturbance modules, types
     vulna-proxy/    HTTP/TCP layer
     vulna-api/      control API (axum, WS)
+    vulna-device/   Device view: Chromium over CDP, screen recording
     vulna-cli/      binary, CLI, embedded panel
   panel/            SolidJS + Vite
   examples/         demo app to break

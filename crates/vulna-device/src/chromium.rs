@@ -119,6 +119,15 @@ fn executable_in(build: &Path) -> Option<PathBuf> {
     None
 }
 
+/// The next line Chromium printed, whatever its encoding; `None` at the end.
+async fn next_line<R: tokio::io::AsyncBufRead + Unpin>(reader: &mut R) -> Option<String> {
+    let mut line = Vec::new();
+    match reader.read_until(b'\n', &mut line).await {
+        Ok(0) | Err(_) => None,
+        Ok(_) => Some(String::from_utf8_lossy(&line).trim_end().to_owned()),
+    }
+}
+
 /// A running Chromium with its throwaway profile.
 #[derive(Debug)]
 pub struct Chromium {
@@ -168,10 +177,10 @@ impl Chromium {
                 source,
             })?;
         let stderr = child.stderr.take().expect("stderr is piped");
-        let mut lines = BufReader::new(stderr).lines();
+        let mut lines = BufReader::new(stderr);
         let mut tail = Vec::new();
         let found = tokio::time::timeout(LAUNCH_TIMEOUT, async {
-            while let Ok(Some(line)) = lines.next_line().await {
+            while let Some(line) = next_line(&mut lines).await {
                 if let Some(url) = line.split("DevTools listening on ").nth(1) {
                     return Some(url.trim().to_owned());
                 }
@@ -201,7 +210,7 @@ impl Chromium {
         };
         // Keep reading, so a chatty browser never blocks on a full pipe.
         tokio::spawn(async move {
-            while let Ok(Some(line)) = lines.next_line().await {
+            while let Some(line) = next_line(&mut lines).await {
                 debug!(target: "vulna_device::chromium", "{line}");
             }
         });
@@ -223,6 +232,11 @@ impl Chromium {
         {
             let _ = self.child.kill().await;
         }
+    }
+
+    #[must_use]
+    pub fn pid(&self) -> Option<u32> {
+        self.child.id()
     }
 
     /// Whether the browser process is still running.

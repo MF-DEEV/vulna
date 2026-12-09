@@ -8,6 +8,7 @@ import {
   parseFrame,
   sameViewport,
   screenshotFor,
+  screenshotUrl,
   SETTLE_MS,
   startUrl,
   toPage,
@@ -87,6 +88,7 @@ describe("screen", () => {
     expect(screenshotFor([shot], event(), 42)?.id).toBe(3);
     expect(screenshotFor([shot], event(), 41)).toBeUndefined();
     expect(screenshotFor([shot], event({ seq: 8 }), 42)).toBeUndefined();
+    expect(screenshotUrl(3, 42)).toBe("/api/device/screenshots/3?run=42");
   });
 
   test("resolves addresses for the browser", () => {
