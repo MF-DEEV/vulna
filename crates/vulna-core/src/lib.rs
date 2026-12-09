@@ -24,7 +24,9 @@ pub mod config;
 pub mod engine;
 pub mod event;
 pub mod headers;
+pub mod json;
 pub mod layer;
+pub mod mutate;
 pub mod rule;
 
 pub use body::{BoxError, ProxyBody};
@@ -38,4 +40,5 @@ pub use event::{
     AppliedModule, BodyOutcome, BodyState, EventSink, NoopSink, RequestEvent, Tee, UpstreamOutcome,
 };
 pub use layer::{Pipeline, pipeline};
+pub use mutate::{Mutation, MutationChange, MutationPreview, MutationReport};
 pub use rule::{HeaderMatch, Module, ModuleKind, Percent, Rule, RuleConfig, RuleError, RuleSet};

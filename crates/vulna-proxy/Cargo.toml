@@ -22,6 +22,7 @@ tracing.workspace = true
 vulna-core.workspace = true
 
 [dev-dependencies]
+serde_json.workspace = true
 flate2.workspace = true
 proptest.workspace = true
 http-body-util = { workspace = true, features = ["channel"] }

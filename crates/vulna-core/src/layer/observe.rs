@@ -22,6 +22,8 @@ use crate::{
     engine::Decision,
     event::{AppliedModule, BodyOutcome, BodyState, EventSink, RequestEvent, UpstreamOutcome},
     headers::upgrade_protocol,
+    mutate::MutationReport,
+    rule::ModuleKind,
 };
 
 /// Records a [`RequestEvent`] for every response that leaves the pipeline, and
@@ -150,6 +152,11 @@ where
                 event.upstream_ms = millis(outcome.elapsed);
                 event.error.clone_from(&outcome.error);
             }
+            match res.extensions().get::<MutationReport>() {
+                Some(report) => note_mutation(&mut event, report.clone()),
+                // Nothing reached the Mutate layer's verdict, so nothing changed.
+                None => event.applied.retain(|a| a.module != ModuleKind::Mutate),
+            }
             if let Some(exchange) = &exchange {
                 exchange.respond(Side::Delivered, res.status().as_u16(), res.headers());
             }
@@ -206,7 +213,23 @@ fn new_event<B>(id: u64, req: &Request<B>, decision: &Decision) -> RequestEvent 
         upgrade: upgrade_protocol(req.headers()).is_some(),
         body: None,
         captured: false,
+        mutation: None,
     }
+}
+
+/// A mutation that changed nothing is not a disturbance: the rule's entry goes,
+/// and the report keeps the reason. Otherwise the tag counts the changes.
+fn note_mutation(event: &mut RequestEvent, report: MutationReport) {
+    if report.skipped.is_some() {
+        event.applied.retain(|a| a.module != ModuleKind::Mutate);
+    } else if let Some(applied) = event
+        .applied
+        .iter_mut()
+        .find(|a| a.module == ModuleKind::Mutate)
+    {
+        applied.tag = format!("mutated {}", report.total);
+    }
+    event.mutation = Some(report);
 }
 
 fn is_event_stream(headers: &http::HeaderMap) -> bool {
@@ -283,8 +306,10 @@ impl Drop for Pending {
     fn drop(&mut self) {
         if let Some(mut event) = self.event.take() {
             event.total_ms = millis(self.started.elapsed());
-            // Only part of a planned delay can have elapsed.
+            // Only part of a planned delay can have elapsed, and no body was
+            // mutated, since no response went out.
             event.injected_ms = event.injected_ms.min(event.total_ms);
+            event.applied.retain(|a| a.module != ModuleKind::Mutate);
             event.error = Some(if std::thread::panicking() {
                 "the proxy failed while handling the request".to_owned()
             } else {

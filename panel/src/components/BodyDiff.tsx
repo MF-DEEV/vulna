@@ -24,7 +24,7 @@ const SPOKEN: Record<DiffLine["kind"], string> = {
   added: "added: ",
 };
 
-function Pane(props: { lines: DiffLine[]; empty: string }) {
+export function Pane(props: { lines: DiffLine[]; empty: string }) {
   const shown = () => props.lines.slice(0, MAX_LINES);
   const more = () => props.lines.length - shown().length;
   return (

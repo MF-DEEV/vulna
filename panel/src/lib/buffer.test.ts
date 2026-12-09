@@ -19,6 +19,7 @@ const ev = (seq: number): RequestEvent => ({
   upgrade: false,
   body: null,
   captured: false,
+  mutation: null,
 });
 const seqs = (b: EventBuffer) => b.all.map((e) => e.seq);
 

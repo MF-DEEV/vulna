@@ -6,7 +6,18 @@ import { defaultRule, nextId } from "./rules";
 
 /** Which control an error belongs to, so it can be shown right next to it. */
 export type Field =
-  "delay" | "jitter" | "probability" | "status" | "path" | "method" | "enabled" | "remove" | "add";
+  | "delay"
+  | "jitter"
+  | "probability"
+  | "status"
+  | "mutations"
+  | "rate"
+  | "seed"
+  | "path"
+  | "method"
+  | "enabled"
+  | "remove"
+  | "add";
 
 export interface FieldError {
   field: Field;
@@ -44,6 +55,9 @@ export function fieldOf(message: string): Field | null {
   // Skip the "rule `id`: " prefix, an id like `status-api` must not count.
   const m = message.replace(/^rule `[^`]*`: /, "").toLowerCase();
   if (m.includes("path glob")) return "path";
+  if (m.includes("mutation")) return "mutations";
+  if (m.includes("seed")) return "seed";
+  if (/\brate\b/.test(m)) return "rate";
   if (m.includes("delay_ms")) return "delay";
   if (m.includes("jitter_ms")) return "jitter";
   if (m.includes("probability")) return "probability";

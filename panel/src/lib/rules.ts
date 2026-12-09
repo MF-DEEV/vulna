@@ -1,11 +1,33 @@
 import type { ModuleKind } from "../bindings/ModuleKind";
+import type { Mutation } from "../bindings/Mutation";
 import type { RuleConfig } from "../bindings/RuleConfig";
 import { ruleTarget } from "./events";
 
 export type LatencyRule = Extract<RuleConfig, { module: "latency" }>;
 export type ErrorRule = Extract<RuleConfig, { module: "error" }>;
+export type MutateRule = Extract<RuleConfig, { module: "mutate" }>;
 
-const PREFIX: Record<ModuleKind, string> = { latency: "LAT", error: "ERR" };
+const PREFIX: Record<ModuleKind, string> = { latency: "LAT", error: "ERR", mutate: "MUT" };
+
+/** Every mutation, in the order the Rack lists them, with a short label. */
+export const MUTATIONS: readonly { kind: Mutation; label: string }[] = [
+  { kind: "null", label: "null" },
+  { kind: "wrong_type", label: "wrong type" },
+  { kind: "missing_key", label: "missing key" },
+  { kind: "empty_array", label: "empty array" },
+  { kind: "long_string", label: "long string" },
+  { kind: "odd_chars", label: "odd chars" },
+];
+
+/** The largest seed the API accepts (exact as a JavaScript number). */
+export const MAX_SEED = Number.MAX_SAFE_INTEGER;
+
+/** Title of a module kind, as shown on its card. */
+export const MODULE_NAME: Record<ModuleKind, string> = {
+  latency: "Latency",
+  error: "Error",
+  mutate: "Mutate",
+};
 
 /** Status codes offered by the Error module's buttons. */
 export const ERROR_STATUSES = [500, 502, 503, 504, 429, 401] as const;
@@ -25,9 +47,32 @@ export function nextId(kind: ModuleKind, rules: readonly RuleConfig[]): string {
  */
 export function defaultRule(kind: ModuleKind, id: string): RuleConfig {
   const common = { id, enabled: false, path: "**", probability: 100 };
-  return kind === "latency"
-    ? { ...common, module: "latency", delay_ms: 500, jitter_ms: 100 }
-    : { ...common, module: "error", status: 500, probability: 10 };
+  switch (kind) {
+    case "latency":
+      return { ...common, module: "latency", delay_ms: 500, jitter_ms: 100 };
+    case "error":
+      return { ...common, module: "error", status: 500, probability: 10 };
+    case "mutate":
+      return {
+        ...common,
+        module: "mutate",
+        mutations: MUTATIONS.map((m) => m.kind),
+        rate: 10,
+        probability: 50,
+      };
+  }
+}
+
+/** Turns one mutation on or off, keeping the Rack's order and at least one on. */
+export function toggleMutation(current: readonly Mutation[], kind: Mutation): Mutation[] {
+  const on = new Set(current);
+  if (on.has(kind)) {
+    if (on.size === 1) return [...current];
+    on.delete(kind);
+  } else {
+    on.add(kind);
+  }
+  return MUTATIONS.map((m) => m.kind).filter((k) => on.has(k));
 }
 
 /** Where a rule applies, as shown on the module's patch cable. */

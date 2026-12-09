@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
-use vulna_core::{BodyOutcome, CaptureSettings, RequestEvent, RuleConfig};
+use vulna_core::{BodyOutcome, CaptureSettings, Mutation, RequestEvent, RuleConfig};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export)]
@@ -40,6 +40,22 @@ pub struct ArmRequest {
 #[ts(export)]
 pub struct CaptureRequest {
     pub enabled: bool,
+}
+
+/// A sample document to run a Mutate rule's settings on.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+#[ts(export)]
+pub struct MutatePreviewRequest {
+    pub mutations: Vec<Mutation>,
+    /// Percent of the values to change, `0..=100`.
+    pub rate: f64,
+    /// A fresh seed is picked when absent; the response says which.
+    #[serde(default)]
+    #[ts(optional)]
+    pub seed: Option<u64>,
+    /// The JSON document, as text.
+    pub body: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]

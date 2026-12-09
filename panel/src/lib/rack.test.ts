@@ -42,6 +42,11 @@ describe("fieldOf", () => {
     const { fieldOf } = await import("./rack");
     expect(fieldOf("rule `a`: invalid path glob `api`: must start with `/`")).toBe("path");
     expect(fieldOf("rule `a`: delay_ms must be at most 3600000 ms")).toBe("delay");
+    expect(fieldOf("rule `a`: mutations must list at least one mutation, each once")).toBe(
+      "mutations",
+    );
+    expect(fieldOf("rule `a`: seed must be at most 9007199254740991, got 1")).toBe("seed");
+    expect(fieldOf("rule `generate`: probability must be within 0..=100")).toBe("probability");
     expect(fieldOf("the rules in vulna.toml were changed outside Vulna")).toBeNull();
     // The rule id must not decide the field.
     expect(fieldOf("rule `status-api`: invalid method `G T`")).toBe("method");

@@ -326,6 +326,7 @@ mod tests {
             upgrade: false,
             body: None,
             captured: false,
+            mutation: None,
         }
     }
 

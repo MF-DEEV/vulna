@@ -1,5 +1,7 @@
 import type { ApiErrorBody } from "../bindings/ApiErrorBody";
 import type { CapturedExchange } from "../bindings/CapturedExchange";
+import type { MutatePreviewRequest } from "../bindings/MutatePreviewRequest";
+import type { MutationPreview } from "../bindings/MutationPreview";
 import type { RuleConfig } from "../bindings/RuleConfig";
 import type { Status } from "../bindings/Status";
 
@@ -53,6 +55,8 @@ export const api = {
   /** `run` makes a `seq` from before Vulna restarted a 404, not another request. */
   exchange: (seq: number, run: number) =>
     call<CapturedExchange>("GET", `/api/events/${String(seq)}/body?run=${String(run)}`),
+  previewMutation: (request: MutatePreviewRequest) =>
+    call<MutationPreview>("POST", "/api/mutate/preview", request),
   createRule: (rule: RuleConfig) => call<RuleConfig>("POST", "/api/rules", rule),
   updateRule: (id: string, rule: RuleConfig) => call<RuleConfig>("PUT", ruleUrl(id), rule),
   deleteRule: (id: string) => call<undefined>("DELETE", ruleUrl(id)),

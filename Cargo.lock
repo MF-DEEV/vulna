@@ -2046,6 +2046,7 @@ dependencies = [
  "hyper-util",
  "proptest",
  "rustls",
+ "serde_json",
  "thiserror",
  "tokio",
  "tokio-tungstenite",

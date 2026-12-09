@@ -37,6 +37,72 @@ where
     body.map_err(Into::into).boxed_unsync()
 }
 
+/// Bytes already read from a body, followed by the rest of it or by the error
+/// that stopped it. For layers that have to look at the start of a body before
+/// deciding what to do with it.
+pub(crate) struct Resume {
+    prefix: Option<Bytes>,
+    rest: Option<ProxyBody>,
+    error: Option<BoxError>,
+    /// The error waits one poll after the prefix: hyper drops the connection
+    /// on a body error, and the prefix must reach the client first.
+    flushed: bool,
+}
+
+impl Resume {
+    pub(crate) fn then(prefix: Bytes, rest: ProxyBody) -> ProxyBody {
+        Self {
+            prefix: (!prefix.is_empty()).then_some(prefix),
+            rest: Some(rest),
+            error: None,
+            flushed: false,
+        }
+        .boxed_unsync()
+    }
+
+    pub(crate) fn then_fail(prefix: Bytes, error: BoxError) -> ProxyBody {
+        let flushed = prefix.is_empty();
+        Self {
+            prefix: (!prefix.is_empty()).then_some(prefix),
+            rest: None,
+            error: Some(error),
+            flushed,
+        }
+        .boxed_unsync()
+    }
+}
+
+impl Body for Resume {
+    type Data = Bytes;
+    type Error = BoxError;
+
+    fn poll_frame(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<Frame<Bytes>, BoxError>>> {
+        let this = self.get_mut();
+        if let Some(prefix) = this.prefix.take() {
+            return Poll::Ready(Some(Ok(Frame::data(prefix))));
+        }
+        if let Some(rest) = this.rest.as_mut() {
+            return Pin::new(rest).poll_frame(cx);
+        }
+        if this.error.is_some() && !this.flushed {
+            this.flushed = true;
+            // Yielding lets the connection write out what it has buffered.
+            cx.waker().wake_by_ref();
+            return Poll::Pending;
+        }
+        Poll::Ready(this.error.take().map(Err))
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.prefix.is_none()
+            && self.error.is_none()
+            && self.rest.as_ref().is_none_or(Body::is_end_stream)
+    }
+}
+
 /// `error reading a body from connection: unexpected end of file`: the error and
 /// every distinct cause below it.
 #[must_use]
