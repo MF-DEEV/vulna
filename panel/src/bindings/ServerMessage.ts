@@ -2,10 +2,12 @@
 import type { AppliedModule } from "./AppliedModule";
 import type { BodyOutcome } from "./BodyOutcome";
 import type { CaptureSettings } from "./CaptureSettings";
+import type { DeviceStatus } from "./DeviceStatus";
 import type { Playback } from "./Playback";
 import type { RequestEvent } from "./RequestEvent";
 import type { RuleConfig } from "./RuleConfig";
 import type { ScenarioConfig } from "./ScenarioConfig";
+import type { ScreenshotInfo } from "./ScreenshotInfo";
 import type { Status } from "./Status";
 
 /**
@@ -14,4 +16,4 @@ import type { Status } from "./Status";
  * `hello` comes first and carries a snapshot. Events recorded while the snapshot
  * was taken may arrive again as `event` messages; deduplicate by `id`.
  */
-export type ServerMessage = { "type": "hello", status: Status, rules: Array<RuleConfig>, scenarios: Array<ScenarioConfig>, events: Array<RequestEvent>, } | { "type": "event", event: RequestEvent, } | { "type": "body", seq: number, body: BodyOutcome, applied: Array<AppliedModule>, } | { "type": "armed", armed: boolean, } | { "type": "capture", capture: CaptureSettings, } | { "type": "rules", rules: Array<RuleConfig>, } | { "type": "scenarios", scenarios: Array<ScenarioConfig>, } | { "type": "playback", playback: Playback, } | { "type": "lagged", skipped: number, };
+export type ServerMessage = { "type": "hello", status: Status, rules: Array<RuleConfig>, scenarios: Array<ScenarioConfig>, events: Array<RequestEvent>, } | { "type": "event", event: RequestEvent, } | { "type": "body", seq: number, body: BodyOutcome, applied: Array<AppliedModule>, } | { "type": "armed", armed: boolean, } | { "type": "capture", capture: CaptureSettings, } | { "type": "rules", rules: Array<RuleConfig>, } | { "type": "scenarios", scenarios: Array<ScenarioConfig>, } | { "type": "playback", playback: Playback, } | { "type": "device", device: DeviceStatus, } | { "type": "screenshot", screenshot: ScreenshotInfo, } | { "type": "lagged", skipped: number, };

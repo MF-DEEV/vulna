@@ -20,6 +20,7 @@ toml_edit.workspace = true
 tracing.workspace = true
 ts-rs.workspace = true
 vulna-core.workspace = true
+vulna-device.workspace = true
 
 [dev-dependencies]
 futures-util = { workspace = true, features = ["sink"] }

@@ -2,7 +2,7 @@
 //!
 //! | Method | Path | |
 //! |---|---|---|
-//! | GET | `/api/status` | version, ARM and capture state, proxy, upstream and frontend addresses |
+//! | GET | `/api/status` | version, ARM and capture state, proxy, upstream and frontend addresses, the device |
 //! | PUT | `/api/arm` | `{"armed": bool}` |
 //! | GET, POST, PUT | `/api/rules` | list, create, replace the whole list (reorder) |
 //! | GET, PUT, DELETE | `/api/rules/{id}` | read, replace (may rename), delete |
@@ -18,11 +18,19 @@
 //! | GET | `/api/playback` | where the player is |
 //! | POST | `/api/playback/{start,pause,resume,stop,seek,loop}` | drive the player |
 //! | POST | `/api/mutate/preview` | a Mutate rule's settings applied to a sample document |
+//! | GET | `/api/device` | the Device view's browser, recording and screenshots |
+//! | POST, DELETE | `/api/device/browser` | start Chromium, stop it |
+//! | POST | `/api/device/command` | input and navigation for the browser |
+//! | GET | `/api/device/frame?at=MS&pick=at` | the recorded frame at a moment, as a JPEG |
+//! | GET, PUT | `/api/device/screenshots` | list them, switch them on or off |
+//! | GET | `/api/device/screenshots/{id}` | one screenshot, as a JPEG |
+//! | GET | `/api/device/stream` | live frames out, commands in (WebSocket) |
 //! | GET | `/api/ws` | [`ServerMessage`] stream |
 //!
 //! Rule and scenario changes are validated, written to `vulna.toml` and then
 //! applied to the running proxy, in that order.
 
+mod device;
 mod error;
 mod events;
 mod guard;
@@ -42,7 +50,9 @@ use axum::{
 use tokio::{net::TcpListener, sync::broadcast};
 use tokio_util::sync::CancellationToken;
 use vulna_core::{Engine, EventSink, Player, ScenarioConfig};
+use vulna_device::{Device, DeviceUpdate};
 
+pub use device::FRAME_AT_HEADER;
 pub use error::ApiError;
 pub use events::{CAPTURE_BUDGET_BYTES, EventLog, MissingExchange};
 pub use store::{ConfigStore, PersistError, Saved, persist};
@@ -67,6 +77,7 @@ pub struct ProxyInfo {
 pub struct AppState {
     engine: Arc<Engine>,
     player: Arc<Player>,
+    device: Arc<Device>,
     store: Arc<ConfigStore>,
     events: Arc<EventLog>,
     hub: broadcast::Sender<ServerMessage>,
@@ -83,7 +94,8 @@ pub struct AppState {
 impl AppState {
     /// `config_path` is where rule and scenario edits are saved; `None` keeps
     /// them in memory. `scenarios` are the user's scenarios as loaded. Must be
-    /// called inside a Tokio runtime: it starts the scenario player.
+    /// called inside a Tokio runtime: it starts the scenario player and
+    /// connects `device` to the event feed.
     #[must_use]
     pub fn new(
         engine: Arc<Engine>,
@@ -91,6 +103,7 @@ impl AppState {
         config_path: Option<PathBuf>,
         scenarios: Vec<ScenarioConfig>,
         event_capacity: usize,
+        device: Arc<Device>,
         shutdown: CancellationToken,
     ) -> Self {
         let (hub, _) = broadcast::channel(HUB_CAPACITY);
@@ -103,6 +116,16 @@ impl AppState {
             }
         });
         tokio::spawn(Arc::clone(&player).run(shutdown.clone().cancelled_owned()));
+        // Start time in microseconds: unique per run and needs no RNG.
+        let run_id = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| u64::try_from(d.as_micros() % (1 << 53)).unwrap_or(0));
+        tokio::spawn(connect_device(
+            Arc::clone(&device),
+            hub.clone(),
+            run_id,
+            shutdown.clone(),
+        ));
         Self {
             store: Arc::new(ConfigStore::new(
                 Arc::clone(&engine),
@@ -114,14 +137,12 @@ impl AppState {
             events: Arc::new(EventLog::new(event_capacity, hub.clone())),
             engine,
             player,
+            device,
             hub,
             info: Arc::new(info),
             switch_lock: Arc::default(),
             exports: Arc::new(tokio::sync::Semaphore::new(1)),
-            // Start time in microseconds: unique per run and needs no RNG.
-            run_id: std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |d| u64::try_from(d.as_micros() % (1 << 53)).unwrap_or(0)),
+            run_id,
             shutdown,
         }
     }
@@ -144,6 +165,45 @@ impl AppState {
             config_path: self.store.path().map(|p| p.display().to_string()),
             capture: self.engine.capture(),
             playback: self.player.playback(),
+            device: self.device.status(),
+        }
+    }
+
+    /// The browser behind the Device view.
+    #[must_use]
+    pub fn device(&self) -> &Arc<Device> {
+        &self.device
+    }
+}
+
+/// Passes the device's updates to panels, and requests a module fired on to
+/// the device for its screenshots.
+async fn connect_device(
+    device: Arc<Device>,
+    hub: broadcast::Sender<ServerMessage>,
+    run_id: u64,
+    shutdown: CancellationToken,
+) {
+    let mut events = hub.subscribe();
+    let mut updates = device.updates();
+    loop {
+        tokio::select! {
+            event = events.recv() => match event {
+                Ok(ServerMessage::Event { event }) => device.on_request(&event, run_id),
+                Ok(_) | Err(broadcast::error::RecvError::Lagged(_)) => {}
+                Err(broadcast::error::RecvError::Closed) => break,
+            },
+            update = updates.recv() => match update {
+                Ok(DeviceUpdate::Status(device)) => {
+                    let _ = hub.send(ServerMessage::Device { device });
+                }
+                Ok(DeviceUpdate::Screenshot(screenshot)) => {
+                    let _ = hub.send(ServerMessage::Screenshot { screenshot });
+                }
+                Err(broadcast::error::RecvError::Lagged(_)) => {}
+                Err(broadcast::error::RecvError::Closed) => break,
+            },
+            () = shutdown.cancelled() => break,
         }
     }
 }
@@ -190,6 +250,16 @@ pub fn router(state: AppState) -> Router {
         .route("/events/{seq}/body", get(routes::event_body))
         .route("/har", get(routes::har))
         .route("/mutate/preview", post(routes::mutate_preview))
+        .route("/device", get(device::status))
+        .route("/device/browser", post(device::start).delete(device::stop))
+        .route("/device/command", post(device::command))
+        .route("/device/frame", get(device::frame))
+        .route(
+            "/device/screenshots",
+            get(device::screenshots).put(device::set_screenshots),
+        )
+        .route("/device/screenshots/{id}", get(device::screenshot))
+        .route("/device/stream", get(device::stream))
         .route("/ws", get(ws::upgrade))
         .fallback(routes::not_found)
         .with_state(state);

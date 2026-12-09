@@ -2,6 +2,7 @@ import { batch, createSignal, type Accessor } from "solid-js";
 import type { RequestEvent } from "../bindings/RequestEvent";
 import type { RuleConfig } from "../bindings/RuleConfig";
 import type { ScenarioConfig } from "../bindings/ScenarioConfig";
+import type { ScreenshotInfo } from "../bindings/ScreenshotInfo";
 import type { ServerMessage } from "../bindings/ServerMessage";
 import type { Status } from "../bindings/Status";
 import { EventBuffer, type Gap } from "./buffer";
@@ -25,6 +26,8 @@ export interface Live {
   events: Accessor<readonly RequestEvent[]>;
   /** Readout samples for the last minute. Tracks updates. */
   samples: Accessor<readonly Sample[]>;
+  /** Screenshots taken when modules fired, oldest first. */
+  screenshots: Accessor<readonly ScreenshotInfo[]>;
   dispose: () => void;
 }
 
@@ -35,6 +38,25 @@ export function createLive(base: URL = new URL(window.location.href)): Live {
   const [playbackAt, setPlaybackAt] = createSignal(0);
   const [connection, setConnection] = createSignal<Connection>("connecting");
   const [version, setVersion] = createSignal(0);
+  const [screenshots, setScreenshots] = createSignal<readonly ScreenshotInfo[]>([]);
+  /** The screenshots Vulna holds; it keeps 300 at most. */
+  const loadScreenshots = async () => {
+    try {
+      const res = await fetch(new URL("/api/device/screenshots", base));
+      if (!res.ok) return;
+      const listed = (await res.json()) as ScreenshotInfo[];
+      // Vulna's list is the truth. Only one taken in this run while the list
+      // was on its way, newer than any listed, is added from the feed.
+      setScreenshots((now) => {
+        const run = status()?.run_id;
+        const newest = listed.reduce((max, s) => Math.max(max, s.id), 0);
+        const later = now.filter((s) => s.run_id === run && s.id > newest);
+        return [...listed, ...later];
+      });
+    } catch {
+      // The feed still brings new ones.
+    }
+  };
 
   const buffer = new EventBuffer(MAX_EVENTS);
   let flushTimer: ReturnType<typeof setTimeout> | undefined;
@@ -75,6 +97,7 @@ export function createLive(base: URL = new URL(window.location.href)): Live {
           setScenarios(message.scenarios);
           setPlaybackAt(performance.now());
         });
+        void loadScreenshots();
         const gap = buffer.hello(message.status.run_id, message.events);
         scheduleFlush();
         if (gap) void backfill(gap);
@@ -105,6 +128,17 @@ export function createLive(base: URL = new URL(window.location.href)): Live {
         break;
       case "scenarios":
         setScenarios(message.scenarios);
+        break;
+      case "device": {
+        setStatus((s) => (s ? { ...s, device: message.device } : s));
+        // Vulna drops its oldest screenshots by size as well as by count, and
+        // keeps the newest `count`: the rest are gone there too.
+        const kept = message.device.screenshots.count;
+        setScreenshots((all) => (all.length > kept ? all.slice(all.length - kept) : all));
+        break;
+      }
+      case "screenshot":
+        setScreenshots((all) => [...all, message.screenshot].slice(-300));
         break;
       case "lagged":
         // A fresh `hello` follows.
@@ -155,6 +189,7 @@ export function createLive(base: URL = new URL(window.location.href)): Live {
       version();
       return buffer.samples;
     },
+    screenshots,
     dispose: () => {
       disposed = true;
       clearTimeout(retry);

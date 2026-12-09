@@ -17,6 +17,7 @@ use vulna_core::{
     BodyState, Config, Engine, EventSink, ProxyBody, RequestEvent, RuleSet, UpstreamOutcome, body,
     pipeline,
 };
+use vulna_device::Device;
 
 struct Api {
     state: AppState,
@@ -74,6 +75,7 @@ impl Api {
             config.clone(),
             Vec::new(),
             100,
+            Device::new(None, false),
             shutdown.clone(),
         );
         Self {
@@ -890,8 +892,21 @@ async fn exports_the_log_as_har() {
         vulna_core::ConnectionState::New,
     ));
 
-    let (status, har) = api.call("GET", "/api/har", None).await;
-    assert_eq!(status, StatusCode::OK);
+    // The upstream's body behind the injected 503 is read in the background;
+    // on a busy machine it can still be arriving right after the response.
+    let mut har = Value::Null;
+    for _ in 0..100 {
+        let (status, body) = api.call("GET", "/api/har", None).await;
+        assert_eq!(status, StatusCode::OK);
+        har = body;
+        if har["log"]["entries"][1]["_vulna"]["upstreamResponse"]["content"]["text"]
+            .as_str()
+            .is_some_and(|t| !t.is_empty())
+        {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
     let log = &har["log"];
     assert_eq!(log["version"], "1.2");
     assert_eq!(log["creator"]["name"], "Vulna");
@@ -1463,4 +1478,107 @@ async fn scenarios_export_and_import_with_their_rules() {
         (&json!("rules"), &json!(0))
     );
     assert_eq!(to.saved().scenarios.len(), 2);
+}
+
+#[tokio::test]
+async fn device_answers_without_a_browser() {
+    let api = Api::new("device");
+    let (status, body) = api.call("GET", "/api/device", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["browser"], "stopped");
+    assert_eq!(body["chromium"], Value::Null);
+    assert_eq!(body["recording"]["frames"], 0);
+    let (_, status_body) = api.call("GET", "/api/status", None).await;
+    assert_eq!(status_body["device"]["browser"], "stopped");
+
+    let viewport = json!({"width": 390, "height": 844, "scale": 3, "mobile": true});
+    let (status, body) = api
+        .call(
+            "POST",
+            "/api/device/browser",
+            Some(json!({ "viewport": viewport })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert!(
+        body["error"]
+            .as_str()
+            .unwrap()
+            .contains("no Chromium found")
+    );
+    let (status, _) = api
+        .call(
+            "POST",
+            "/api/device/browser",
+            Some(json!({ "viewport": {"width": 10, "height": 844, "scale": 1, "mobile": false} })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+
+    let (status, _) = api
+        .call(
+            "POST",
+            "/api/device/command",
+            Some(json!({ "type": "reload" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let (status, _) = api
+        .call(
+            "POST",
+            "/api/device/command",
+            Some(json!({ "type": "teleport" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+
+    let (status, _) = api.call("GET", "/api/device/frame?at=1", None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, _) = api.call("GET", "/api/device/frame", None).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, _) = api.call("GET", "/api/device/screenshots/1", None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, body) = api.call("GET", "/api/device/screenshots", None).await;
+    assert_eq!((status, body), (StatusCode::OK, json!([])));
+
+    let (status, body) = api
+        .call(
+            "PUT",
+            "/api/device/screenshots",
+            Some(json!({ "enabled": true })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["screenshots"]["enabled"], true);
+    let (status, body) = api.call("DELETE", "/api/device/browser", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["browser"], "stopped");
+}
+
+#[tokio::test]
+async fn device_changes_reach_the_feed() {
+    let api = Api::new("device-ws");
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let app = api.app.clone();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let (mut socket, _) = tokio_tungstenite::connect_async(format!("ws://{addr}/api/ws"))
+        .await
+        .unwrap();
+    let ServerMessage::Hello { status, .. } = next_message(&mut socket).await else {
+        panic!("hello first");
+    };
+    assert!(!status.device.screenshots.enabled);
+    api.call(
+        "PUT",
+        "/api/device/screenshots",
+        Some(json!({ "enabled": true })),
+    )
+    .await;
+    loop {
+        if let ServerMessage::Device { device } = next_message(&mut socket).await {
+            assert!(device.screenshots.enabled);
+            break;
+        }
+    }
 }

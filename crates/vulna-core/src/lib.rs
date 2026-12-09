@@ -44,7 +44,8 @@ pub use capture::{
     Exchange,
 };
 pub use config::{
-    CaptureConfig, Config, ConfigError, FrontendConfig, PanelConfig, ProxyConfig, UpstreamConfig,
+    CaptureConfig, Config, ConfigError, DeviceConfig, FrontendConfig, PanelConfig, ProxyConfig,
+    UpstreamConfig,
 };
 pub use connection::{ConnectionFate, ConnectionState, OfflineReset};
 pub use engine::{Applied, Decision, Effect, Engine};

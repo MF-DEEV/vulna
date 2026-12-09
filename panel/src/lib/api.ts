@@ -1,11 +1,14 @@
 import type { ApiErrorBody } from "../bindings/ApiErrorBody";
 import type { CapturedExchange } from "../bindings/CapturedExchange";
+import type { DeviceCommand } from "../bindings/DeviceCommand";
+import type { DeviceStatus } from "../bindings/DeviceStatus";
 import type { ImportRequest } from "../bindings/ImportRequest";
 import type { ImportResult } from "../bindings/ImportResult";
 import type { MutatePreviewRequest } from "../bindings/MutatePreviewRequest";
 import type { MutationPreview } from "../bindings/MutationPreview";
 import type { Playback } from "../bindings/Playback";
 import type { ScenarioConfig } from "../bindings/ScenarioConfig";
+import type { StartBrowserRequest } from "../bindings/StartBrowserRequest";
 import type { StartRequest } from "../bindings/StartRequest";
 import type { RuleConfig } from "../bindings/RuleConfig";
 import type { Status } from "../bindings/Status";
@@ -101,6 +104,13 @@ export const api = {
   stop: () => call<Playback>("POST", "/api/playback/stop"),
   seek: (atMs: number) => call<Playback>("POST", "/api/playback/seek", { at_ms: atMs }),
   setLoop: (loop: boolean) => call<Playback>("POST", "/api/playback/loop", { loop }),
+  startBrowser: (request: StartBrowserRequest) =>
+    call<DeviceStatus>("POST", "/api/device/browser", request),
+  stopBrowser: () => call<DeviceStatus>("DELETE", "/api/device/browser"),
+  deviceCommand: (command: DeviceCommand) =>
+    call<undefined>("POST", "/api/device/command", command),
+  setScreenshots: (enabled: boolean) =>
+    call<DeviceStatus>("PUT", "/api/device/screenshots", { enabled }),
 };
 
 /** Where a scenario downloads as a file, with the Rack rules it uses. */

@@ -66,6 +66,15 @@ pub(crate) struct Cli {
     #[arg(long, value_name = "PORT", env = "VULNA_FRONTEND_PORT")]
     pub(crate) frontend_port: Option<u16>,
 
+    /// Chromium for the Device view's browser [default: `[device] chromium`
+    /// in vulna.toml, else the newest Chromium Playwright downloaded].
+    #[arg(long, value_name = "PATH", env = "VULNA_CHROMIUM")]
+    pub(crate) chromium: Option<PathBuf>,
+
+    /// Keep the Device view's screen whenever a module fires on a request.
+    #[arg(long)]
+    pub(crate) screenshots: bool,
+
     /// Keep rule and scenario edits made in the panel in memory instead of
     /// saving them to the config file.
     #[arg(long)]
@@ -182,6 +191,12 @@ impl Cli {
         }
         if self.capture {
             config.capture.enabled = true;
+        }
+        if let Some(path) = &self.chromium {
+            config.device.chromium = Some(path.clone());
+        }
+        if self.screenshots {
+            config.device.screenshots = true;
         }
     }
 }
@@ -331,8 +346,13 @@ mod tests {
             "--seed",
             "7",
             "--capture",
+            "--screenshots",
+            "--chromium",
+            "/opt/chrome",
         ])
         .apply(&mut config);
+        assert!(config.device.screenshots);
+        assert_eq!(config.device.chromium, Some(PathBuf::from("/opt/chrome")));
         assert_eq!(config.upstreams.len(), 1);
         assert_eq!(config.upstreams[0].url, "http://localhost:3000");
         assert_eq!(config.upstreams[0].prefix, "/");

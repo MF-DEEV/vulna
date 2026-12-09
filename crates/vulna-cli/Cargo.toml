@@ -23,6 +23,7 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 vulna-api.workspace = true
 vulna-core.workspace = true
+vulna-device.workspace = true
 vulna-proxy.workspace = true
 
 [dev-dependencies]

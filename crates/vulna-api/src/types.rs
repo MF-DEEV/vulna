@@ -6,6 +6,7 @@ use vulna_core::{
     AppliedModule, BodyOutcome, CaptureSettings, Mutation, Playback, RequestEvent, RuleConfig,
     ScenarioConfig,
 };
+use vulna_device::{DeviceStatus, ScreenshotInfo};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export)]
@@ -27,7 +28,7 @@ pub struct FrontendInfo {
 }
 
 /// Everything the panel shows in its top bar.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export)]
 pub struct Status {
     pub version: String,
@@ -44,6 +45,8 @@ pub struct Status {
     pub config_path: Option<String>,
     pub capture: CaptureSettings,
     pub playback: Playback,
+    /// The browser behind the Device view, its recording and screenshots.
+    pub device: DeviceStatus,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -163,6 +166,14 @@ pub enum ServerMessage {
     /// The player started, stopped, paused, moved or crossed a block boundary.
     Playback {
         playback: Playback,
+    },
+    /// The Device view's browser changed state, or its recording grew.
+    Device {
+        device: DeviceStatus,
+    },
+    /// A screenshot was taken because a module fired.
+    Screenshot {
+        screenshot: ScreenshotInfo,
     },
     /// The client fell behind and `skipped` messages were dropped. A fresh
     /// `hello` follows right away.

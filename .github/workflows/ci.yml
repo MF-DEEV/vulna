@@ -36,6 +36,9 @@ jobs:
       - run: rm -rf panel/src/bindings
         shell: bash
       - run: cargo test --workspace --locked
+        env:
+          # The runners' Chrome, for the Device view's real-browser test.
+          VULNA_CHROMIUM: ${{ runner.os == 'Linux' && '/usr/bin/google-chrome' || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' }}
       # Also run the panel-serving tests against a real build, since the steps
       # above see no panel/dist and only cover the "built without the panel" path.
       - uses: oven-sh/setup-bun@v2

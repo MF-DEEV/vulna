@@ -11,6 +11,7 @@ use tokio_util::sync::CancellationToken;
 use tracing_subscriber::EnvFilter;
 use vulna_api::{AppState, DEFAULT_EVENT_CAPACITY, FrontendInfo, ProxyInfo, UpstreamInfo};
 use vulna_core::{Engine, EventSink, Tee};
+use vulna_device::Device;
 use vulna_proxy::{Frontend, Proxy, Upstreams};
 
 use crate::cli::Cli;
@@ -56,6 +57,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
         other => other.into(),
     })?;
     let frontend = frontend(&config)?;
+    let device = device(&config)?;
     let engine = Arc::new(Engine::new(rules, config.seed));
     engine.set_armed(config.armed);
     engine.set_capture(config.capture.enabled);
@@ -83,6 +85,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
         cli.save_path(),
         config.scenarios.clone(),
         DEFAULT_EVENT_CAPACITY,
+        Arc::clone(&device),
         shutdown.clone(),
     );
 
@@ -92,6 +95,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
         panel_ui: panel::available(),
         upstreams: proxy.upstreams(),
         frontend: frontend.as_ref().map(|(f, _, addr)| (f, addr)),
+        chromium: device.status().chromium.as_deref(),
         engine: &engine,
         scenarios: config.scenarios.len(),
         config: cli.config_source(),
@@ -130,6 +134,13 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
     // The proxy only returns early on an error; make sure the rest stops too.
     shutdown.cancel();
     signal.abort();
+    // The browser goes before Vulna does, with its temporary profile.
+    if tokio::time::timeout(PANEL_DRAIN, device.stop())
+        .await
+        .is_err()
+    {
+        tracing::warn!("the Device view's browser did not stop in time");
+    }
     let panel_result = drained(panel, "panel").await;
     let frontend_result = match frontend {
         Some(task) => drained(task, "frontend").await,
@@ -155,6 +166,19 @@ fn frontend(config: &vulna_core::Config) -> anyhow::Result<Option<Frontend>> {
         );
     }
     Ok(Some(frontend))
+}
+
+/// The Device view's browser and screenshots. A Chromium named in the config
+/// or on the command line has to exist; otherwise Playwright's is used, if any.
+fn device(config: &vulna_core::Config) -> anyhow::Result<Arc<Device>> {
+    let configured = config.device.chromium.as_deref();
+    let chromium = vulna_device::chromium::find(configured);
+    if let Some(path) = configured
+        && chromium.is_none()
+    {
+        anyhow::bail!("no Chromium at {}", path.display());
+    }
+    Ok(Device::new(chromium, config.device.screenshots))
 }
 
 /// What the control API reports about the proxy and the frontend.
