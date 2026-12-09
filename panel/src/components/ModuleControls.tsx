@@ -332,6 +332,8 @@ export function ModuleBody(props: ControlsProps) {
             </button>
             <MutatePreview
               rule={r()}
+              domId={props.domId}
+              label={props.label}
               online={props.online}
               bindOpen={(open) => {
                 openPreview = open;

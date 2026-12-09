@@ -48,16 +48,53 @@ export function ScenariosView(props: {
   const [now, setNow] = createSignal(performance.now());
   const [confirmDelete, setConfirmDelete] = createSignal(false);
 
+  /**
+   * A scenario this panel just created, copied or renamed. Vulna's echo and
+   * the HTTP answer can come in either order, so until the id shows up the
+   * editor keeps showing `from` (the old id of a rename), and nothing else
+   * gets picked in the meantime.
+   */
+  const [pending, setPending] = createSignal<{ to: string; from: string | null } | null>(null);
+  createEffect(() => {
+    const p = pending();
+    if (p && all().some((s) => s.id === p.to)) setPending(null);
+  });
+
   // Pick something to show: the playing scenario, else the first one.
   createEffect(() => {
     const id = selectedId();
-    if (id && all().some((s) => s.id === id)) return;
+    if (pending() || (id && all().some((s) => s.id === id))) return;
     const playing = props.playback?.scenario;
     setSelectedId(playing ?? all()[0]?.id ?? null);
     setSelectedBlock(null);
   });
 
-  const scenario = createMemo(() => all().find((s) => s.id === selectedId()) ?? null);
+  const scenario = createMemo(() => {
+    const found = all().find((s) => s.id === selectedId());
+    const from = pending()?.from;
+    return found ?? (from ? (all().find((s) => s.id === from) ?? null) : null);
+  });
+
+  /**
+   * The picked block as it was last seen, so a change from another panel
+   * (a block removed before it, say) doesn't silently move the pick.
+   */
+  let pickedBlock: string | null = null;
+  const pick = (index: number | null) => {
+    setSelectedBlock(index);
+    const block = index === null ? undefined : scenario()?.block[index];
+    pickedBlock = block ? JSON.stringify(block) : null;
+  };
+  createEffect(
+    on(scenario, (s) => {
+      const index = selectedBlock();
+      if (!s || index === null || pickedBlock === null) return;
+      if (JSON.stringify(s.block[index]) === pickedBlock) return;
+      const moved = s.block.findIndex((b) => JSON.stringify(b) === pickedBlock);
+      setSelectedBlock(moved >= 0 ? moved : null);
+      if (moved < 0) pickedBlock = null;
+    }),
+  );
   const preset = () => {
     const s = scenario();
     return s ? isPreset(s) : false;
@@ -104,7 +141,8 @@ export function ScenariosView(props: {
     const sent = seeking();
     if (sent && sent.at > props.playbackAt) {
       const moved = p.state === "playing" ? now() - sent.at : 0;
-      return Math.min(sent.ms + Math.max(moved, 0), p.length_ms);
+      const at = sent.ms + Math.max(moved, 0);
+      return p.loop && p.length_ms > 0 ? at % p.length_ms : Math.min(at, p.length_ms);
     }
     return playheadAt(p, props.playbackAt, now());
   };
@@ -119,6 +157,9 @@ export function ScenariosView(props: {
   const edit = (next: ScenarioConfig, immediate: boolean) => {
     const id = selectedId();
     if (!id || preset()) return;
+    const index = selectedBlock();
+    const block = index === null ? undefined : next.block[index];
+    if (block) pickedBlock = JSON.stringify(block);
     props.scenarios.edit(id, () => next, immediate);
   };
 
@@ -167,11 +208,19 @@ export function ScenariosView(props: {
     const next = !looping();
     if (preset()) {
       setPresetLoop(next);
-      if (loaded()) void api.setLoop(next);
+      if (loaded())
+        void api.setLoop(next).then((r) => {
+          if (!r.ok) setPlayError(r.message);
+        });
       return;
     }
-    // A user scenario keeps its loop in vulna.toml; the player follows the edit.
+    // A user scenario keeps its loop in vulna.toml, and the player follows the
+    // edit. The run may have its own setting from a start, so set that too.
     edit({ ...s, loop: next }, true);
+    if (loaded())
+      void api.setLoop(next).then((r) => {
+        if (!r.ok) setPlayError(r.message);
+      });
   };
 
   const add = (track: Parameters<typeof addBlock>[1], at: number) => {
@@ -183,9 +232,11 @@ export function ScenariosView(props: {
       return;
     }
     edit(added.scenario, true);
+    pick(null);
     setSelectedBlock(added.index);
+    pickedBlock = JSON.stringify(added.scenario.block[added.index]);
     setMessage(`Added block ${String(added.index + 1)}.`);
-    focusById(`blk-${String(added.index)}`);
+    focusById(`timeline@${String(added.index)}`);
   };
   const remove = (index: number) => {
     const s = scenario();
@@ -194,7 +245,7 @@ export function ScenariosView(props: {
     setSelectedBlock(null);
     setMessage(`Removed block ${String(index + 1)}.`);
     const rest = s.block.length - 1;
-    if (rest > 0) focusById(`blk-${String(Math.min(index, rest - 1))}`);
+    if (rest > 0) focusById(`timeline@${String(Math.min(index, rest - 1))}`);
     else focusById("tl-add-network");
   };
 
@@ -202,6 +253,8 @@ export function ScenariosView(props: {
     setSelectedId(id);
     setSelectedBlock(null);
     setCue(0);
+    setPresetLoop(false);
+    setIdError(null);
     setPlayError(null);
     setConfirmDelete(false);
   };
@@ -209,6 +262,7 @@ export function ScenariosView(props: {
     const id = await props.scenarios.create();
     if (id) {
       select(id);
+      if (!all().some((s) => s.id === id)) setPending({ to: id, from: null });
       focusById("sc-title");
     }
   };
@@ -218,6 +272,7 @@ export function ScenariosView(props: {
     const id = await props.scenarios.copy(s);
     if (id) {
       select(id);
+      if (!all().some((s) => s.id === id)) setPending({ to: id, from: null });
       focusById("sc-title");
     }
   };
@@ -242,8 +297,14 @@ export function ScenariosView(props: {
       return;
     }
     setIdError(null);
-    if (await props.scenarios.rename(id, next)) setSelectedId(next);
-    else input.value = id;
+    if (pending()) return;
+    setPending({ to: next, from: id });
+    setSelectedId(next);
+    if (!(await props.scenarios.rename(id, next))) {
+      setPending(null);
+      setSelectedId(id);
+      input.value = id;
+    }
   };
   const [idError, setIdError] = createSignal<string | null>(null);
 
@@ -251,12 +312,17 @@ export function ScenariosView(props: {
     const e = error();
     return e && e.block === null && e.field === field ? e.message : null;
   };
+  /** Settings errors open the settings, so they aren't hidden in a closed section. */
+  const settingsRefused = () =>
+    ["name", "id", "length_ms", "seed", "description"].some((f) => settingError(f) !== null) ||
+    idError() !== null;
   const generalError = () => {
     const e = error();
     if (!e) return null;
     const placed =
-      e.block !== null ||
-      ["name", "id", "length_ms", "seed", "description"].includes(e.field ?? "");
+      (e.block !== null && e.block === selectedBlock()) ||
+      (e.block === null &&
+        ["name", "id", "length_ms", "seed", "description"].includes(e.field ?? ""));
     return placed ? null : e.message;
   };
 
@@ -285,6 +351,11 @@ export function ScenariosView(props: {
       </li>
     );
   };
+
+  const inspected = createMemo(() => {
+    const index = selectedBlock();
+    return index !== null && index < (scenario()?.block.length ?? 0) ? { index } : null;
+  });
 
   const playLabel = () =>
     state() === "playing" ? "Pause" : state() === "paused" ? "Resume" : "Play";
@@ -497,7 +568,7 @@ export function ScenariosView(props: {
                 active={props.playback?.active ?? []}
                 selected={selectedBlock()}
                 invalid={error()?.block ?? null}
-                onSelect={setSelectedBlock}
+                onSelect={pick}
                 onChange={edit}
                 onAdd={add}
                 onRemove={remove}
@@ -508,22 +579,25 @@ export function ScenariosView(props: {
                 {message()}
               </p>
 
-              <Show when={selectedBlock() !== null && s().block[selectedBlock() ?? -1]}>
-                <BlockInspector
-                  scenario={s()}
-                  index={selectedBlock() ?? 0}
-                  readOnly={readOnly()}
-                  rules={props.rules}
-                  error={error()}
-                  onChange={edit}
-                  onRemove={() => {
-                    remove(selectedBlock() ?? 0);
-                  }}
-                />
+              {/* Keyed by block, so each block's controls start from their own ranges. */}
+              <Show when={inspected()} keyed>
+                {(picked) => (
+                  <BlockInspector
+                    scenario={s()}
+                    index={picked.index}
+                    readOnly={readOnly()}
+                    rules={props.rules}
+                    error={error()}
+                    onChange={edit}
+                    onRemove={() => {
+                      remove(picked.index);
+                    }}
+                  />
+                )}
               </Show>
 
               <Show when={!preset()}>
-                <details class="more-d sc-settings">
+                <details class="more-d sc-settings" open={settingsRefused()}>
                   <summary>Scenario settings</summary>
                   <div class="mod-patch">
                     <label class="lbl" for="sc-name">
@@ -557,11 +631,11 @@ export function ScenariosView(props: {
                       autocomplete="off"
                       spellcheck={false}
                       disabled={readOnly()}
-                      aria-describedby="sc-id-hint"
+                      aria-describedby={
+                        idError() || settingError("id") ? "sc-id-hint sc-id-error" : "sc-id-hint"
+                      }
+                      aria-invalid={idError() || settingError("id") ? "true" : undefined}
                       onChange={(ev) => void rename(ev.currentTarget)}
-                      onKeyDown={(ev) => {
-                        if (ev.key === "Enter") void rename(ev.currentTarget);
-                      }}
                     />
                     <p class="hint" id="sc-id-hint">
                       How vulna.toml and the API name it. It plays on when renamed.
@@ -572,6 +646,7 @@ export function ScenariosView(props: {
                     </label>
                     <textarea
                       id="sc-desc"
+                      aria-describedby={settingError("description") ? "sc-desc-error" : undefined}
                       class="mono"
                       rows={2}
                       maxLength={500}

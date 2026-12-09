@@ -84,6 +84,16 @@ describe("timeline", () => {
     });
   });
 
+  test("a block under the minimum never shrinks or pushes into a neighbour", () => {
+    const s = scenario(block("api", 0, 1000), block("api", 1000, 50));
+    expect(resizeBlock(s, 1, "start", 1200).block[1]).toMatchObject({
+      start_ms: 1000,
+      duration_ms: 50,
+    });
+    expect(resizeBlock(s, 1, "end", 900).block[1]?.duration_ms).toBe(50);
+    expect(resizeBlock(s, 1, "end", 1300).block[1]?.duration_ms).toBe(300);
+  });
+
   test("edits never make blocks overlap", () => {
     // A fixed pseudo-random walk over moves, resizes and adds.
     let seed = 7;

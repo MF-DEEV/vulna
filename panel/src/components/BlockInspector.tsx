@@ -4,7 +4,7 @@ import type { ModuleKind } from "../bindings/ModuleKind";
 import type { RuleConfig } from "../bindings/RuleConfig";
 import type { ScenarioConfig } from "../bindings/ScenarioConfig";
 import type { Track } from "../bindings/Track";
-import type { Field } from "../lib/rack";
+import { MODULE_FIELDS } from "../lib/rack";
 import { MODULE_NAME } from "../lib/rules";
 import type { SaveError } from "../lib/scenarios";
 import {
@@ -34,26 +34,6 @@ const KINDS: readonly ModuleKind[] = [
   "mutate",
 ];
 
-/** Vulna's key names for module settings, as the Rack's controls know them. */
-const MODULE_FIELDS: Record<string, Field> = {
-  delay_ms: "delay",
-  jitter_ms: "jitter",
-  probability: "probability",
-  status: "status",
-  mutations: "mutations",
-  rate: "rate",
-  seed: "seed",
-  mode: "mode",
-  after_ms: "after",
-  after_bytes: "afterBytes",
-  profile: "profile",
-  down_kbps: "downKbps",
-  up_kbps: "upKbps",
-  latency_ms: "latencyMs",
-  path: "path",
-  method: "method",
-};
-
 /** Block-level keys this inspector shows its own errors for. */
 const BLOCK_FIELDS = ["name", "start_ms", "duration_ms", "rules", "track"] as const;
 
@@ -71,7 +51,8 @@ export function BlockInspector(props: {
   const [confirming, setConfirming] = createSignal(false);
   const block = () => props.scenario.block[props.index];
   const n = () => String(props.index + 1);
-  const dom = () => `blk-${n()}`;
+  const dom = () => `block@${String(props.index)}`;
+  const [noRules, setNoRules] = createSignal(false);
   const errorHere = () => (props.error?.block === props.index ? props.error : null);
   const errorOn = (field: string) => (errorHere()?.field === field ? errorHere()?.message : null);
   const errorId = (field: string) => (errorOn(field) ? `${dom()}-${field}-error` : undefined);
@@ -144,7 +125,10 @@ export function BlockInspector(props: {
     };
     if (kind === "rules") {
       const first = props.rules[0];
-      if (!first) return;
+      if (!first) {
+        setNoRules(true);
+        return;
+      }
       replace({ ...when, rules: [first.id] }, true);
       return;
     }
@@ -152,7 +136,11 @@ export function BlockInspector(props: {
     // The match carries over; the module's own settings start from the Rack's defaults.
     const match = isRulesBlock(b)
       ? {}
-      : { path: b.path, ...(b.method ? { method: b.method } : {}) };
+      : {
+          path: b.path,
+          ...(b.method ? { method: b.method } : {}),
+          ...(b.header ? { header: b.header } : {}),
+        };
     replace({ ...when, ...fresh, ...match }, true);
   };
 
@@ -283,7 +271,13 @@ export function BlockInspector(props: {
               </div>
             </div>
             <div class="insp-what">
-              <Show when={isRulesBlock(b()) && props.rules.length === 0 ? true : null}>
+              <Show
+                when={
+                  isRulesBlock(b()) && (isRulesBlock(b()) || noRules()) && props.rules.length === 0
+                    ? true
+                    : null
+                }
+              >
                 <p class="note">The Rack has no rules yet.</p>
               </Show>
 

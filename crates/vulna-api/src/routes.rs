@@ -114,10 +114,10 @@ pub(crate) async fn create_rule(
         .store
         .update(move |saved| {
             if saved.rules.iter().any(|r| r.id == rule.id) {
-                return Err(ApiError::conflict(format!(
-                    "rule `{}` already exists",
-                    rule.id
-                )));
+                return Err(
+                    ApiError::conflict(format!("rule `{}` already exists", rule.id))
+                        .at(Some("id"), None),
+                );
             }
             saved.rules.push(rule.clone());
             Ok(rule)
@@ -141,10 +141,10 @@ pub(crate) async fn update_rule(
                 .position(|r| r.id == id)
                 .ok_or_else(|| missing(&id))?;
             if rule.id != id && saved.rules.iter().any(|r| r.id == rule.id) {
-                return Err(ApiError::conflict(format!(
-                    "rule `{}` already exists",
-                    rule.id
-                )));
+                return Err(
+                    ApiError::conflict(format!("rule `{}` already exists", rule.id))
+                        .at(Some("id"), None),
+                );
             }
             saved.rules[index] = rule.clone();
             Ok(rule)
@@ -206,7 +206,8 @@ pub(crate) async fn create_scenario(
                 return Err(ApiError::conflict(format!(
                     "scenario `{}` already exists",
                     scenario.id
-                )));
+                ))
+                .at(Some("id"), None));
             }
             saved.scenarios.push(scenario.clone());
             Ok(scenario)
@@ -234,7 +235,8 @@ pub(crate) async fn update_scenario(
                 return Err(ApiError::conflict(format!(
                     "scenario `{}` already exists",
                     scenario.id
-                )));
+                ))
+                .at(Some("id"), None));
             }
             saved.scenarios[index] = scenario.clone();
             Ok(scenario)

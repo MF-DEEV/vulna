@@ -125,11 +125,14 @@ export function resizeBlock(
   ) ?? [block.start_ms, endOf(block)];
   const [from, to] = room;
   const end = endOf(block);
+  // A block already shorter than the minimum (from vulna.toml) may grow but
+  // never shrinks further, and never pushes past its neighbours.
+  const shortest = Math.min(MIN_BLOCK_MS, block.duration_ms);
   const next =
     edge === "end"
-      ? { ...block, duration_ms: clamp(ms, block.start_ms + MIN_BLOCK_MS, to) - block.start_ms }
+      ? { ...block, duration_ms: clamp(ms, block.start_ms + shortest, to) - block.start_ms }
       : (() => {
-          const start = clamp(ms, from, end - MIN_BLOCK_MS);
+          const start = clamp(ms, from, end - shortest);
           return { ...block, start_ms: start, duration_ms: end - start };
         })();
   if (next.start_ms === block.start_ms && next.duration_ms === block.duration_ms) return s;

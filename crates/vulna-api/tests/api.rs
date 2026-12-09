@@ -987,10 +987,9 @@ async fn scenario_crud_is_saved_and_checked() {
     assert!(text.starts_with("# my rules"), "{text}");
     assert!(text.contains("[[scenario.block]]"), "{text}");
 
-    assert_eq!(
-        api.call("POST", "/api/scenarios", Some(tunnel())).await.0,
-        StatusCode::CONFLICT
-    );
+    let (status, body) = api.call("POST", "/api/scenarios", Some(tunnel())).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(body["field"], "id");
     let (status, body) = api.call("GET", "/api/scenarios/tunnel", None).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["name"], "Tunnel");

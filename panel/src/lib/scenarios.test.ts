@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { createRoot, createSignal } from "solid-js";
 import type { ScenarioConfig } from "../bindings/ScenarioConfig";
 import { createScenarios, type Scenarios } from "./scenarios";
-import { moveBlock } from "./timeline";
+import { addBlock, moveBlock } from "./timeline";
 
 type Handler = (method: string, url: string, body: unknown) => Response | Promise<Response>;
 
@@ -83,6 +83,17 @@ describe("scenario store", () => {
       field: "path",
       block: 0,
     });
+    dispose();
+  });
+
+  test("a refused add doesn't mark a block that is still there", async () => {
+    handler = () =>
+      json(422, { error: "scenario `ride`, block 2: bad", field: "status", block: 1 });
+    const { scenarios, dispose } = setup([ride()]);
+    scenarios.edit("ride", (s) => addBlock(s, "api", 0)?.scenario ?? s, true);
+    await tick(10);
+    expect(scenarios.list()[0]?.block).toHaveLength(1);
+    expect(scenarios.errorFor("ride")).toMatchObject({ field: "status", block: null });
     dispose();
   });
 

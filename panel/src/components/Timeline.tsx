@@ -106,7 +106,12 @@ export function Timeline(props: TimelineProps) {
 
   const startDrag = (ev: PointerEvent, index: number, mode: DragMode) => {
     if (ev.button !== 0) return;
+    // preventDefault below keeps focus from moving, so commit a field still
+    // being typed in (it belongs to the block picked before) by hand.
+    const active = document.activeElement;
+    if (active instanceof HTMLElement && !active.classList.contains("blk-body")) active.blur();
     props.onSelect(index);
+    document.getElementById(`timeline@${String(index)}`)?.focus({ preventScroll: true });
     if (props.readOnly) return;
     ev.preventDefault();
     (ev.currentTarget as HTMLElement).setPointerCapture(ev.pointerId);
@@ -187,13 +192,18 @@ export function Timeline(props: TimelineProps) {
       return;
     }
     setConfirmRemove(null);
-    const step = (ev.altKey ? FINE_STEP_MS : STEP_MS) * (ev.key === "ArrowLeft" ? -1 : 1);
+    // Alt is a finer step for moves; with Shift it picks the start edge instead.
+    const resizing = ev.shiftKey;
+    const fine = ev.altKey && !resizing;
+    const step = (fine ? FINE_STEP_MS : STEP_MS) * (ev.key === "ArrowLeft" ? -1 : 1);
     let next: ScenarioConfig | null;
     if (ev.key === "ArrowUp" || ev.key === "ArrowDown") {
       const row = TRACKS.findIndex((t) => t.track === block.track);
       const to = TRACKS[row + (ev.key === "ArrowUp" ? -1 : 1)];
       next = to ? moveBlock(s, index, block.start_ms, to.track) : s;
-    } else if (ev.shiftKey) {
+    } else if (resizing && ev.altKey) {
+      next = resizeBlock(s, index, "start", block.start_ms + step);
+    } else if (resizing) {
       next = resizeBlock(s, index, "end", endOf(block) + step);
     } else {
       next = moveBlock(s, index, block.start_ms + step);
@@ -347,7 +357,7 @@ export function Timeline(props: TimelineProps) {
                 <button
                   type="button"
                   class="blk-body"
-                  id={`blk-${String(index)}`}
+                  id={`timeline@${String(index)}`}
                   aria-pressed={props.selected === index}
                   aria-label={`Block ${String(index + 1)}${block().name ? `, ${block().name ?? ""}` : ""}: ${describeBlock(block())}, ${where(shown(), index)}${live() ? ", on now" : ""}${props.invalid === index ? ", not saved" : ""}`}
                   onPointerDown={(ev) => {
@@ -374,14 +384,9 @@ export function Timeline(props: TimelineProps) {
                   <Show when={block().name}>
                     <span class="blk-name">{block().name}</span>
                   </Show>
-                  <Show when={live()}>
+                  <Show when={props.invalid === index || live()}>
                     <span class="blk-state mono" aria-hidden="true">
-                      on
-                    </span>
-                  </Show>
-                  <Show when={props.invalid === index}>
-                    <span class="blk-state mono" aria-hidden="true">
-                      not saved
+                      {props.invalid === index ? "not saved" : "on"}
                     </span>
                   </Show>
                 </button>
@@ -429,7 +434,7 @@ export function Timeline(props: TimelineProps) {
       <p class="hint tl-keys" id="tl-keys">
         {props.readOnly
           ? "Pick a block to see what it does."
-          : "Drag a block to move it, or its edges to resize it. With the keyboard: arrows move a block by a second (Alt: a tenth), Shift with arrows changes its length, up and down change its track, Delete twice removes it."}
+          : "Drag a block to move it, or its edges to resize it. With the keyboard: arrows move a block by a second (Alt: a tenth), Shift with arrows moves its end and Shift+Alt its start, up and down change its track, Delete twice removes it."}
       </p>
     </div>
   );

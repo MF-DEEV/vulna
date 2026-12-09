@@ -237,10 +237,10 @@ Open `http://localhost:8090` while Vulna runs. The Monitor view shows:
 
 The Rack view edits the rules live: every rule is a module with a fader, knobs, a status picker, a method and path, an on/off switch and a remove button. A Mutate module has a switch per mutation, a knob for the share of values it changes, a seed field, and "Preview on a sample", which runs the module's settings on a JSON document you can edit and shows it before and after; a seed you like can be kept on the module from there. A Drop module picks how the connection breaks, with a "cut after" field for `mid_body`, and a Timeout module has a fader for the limit and a status picker. A Bandwidth module picks a profile and shows its rates, with fields for the rates and round trip when it is `custom`. "Add module" adds a Latency, Error, Drop, Timeout, Bandwidth, Offline or Mutate module. Changes apply to the running proxy right away and are saved to the config file (unless you pass `--no-save`). If a change is refused (an invalid path, a file edited by hand, or removing a rule a scenario uses), the reason shows next to the control and the module goes back to what Vulna actually runs. The ARM switch in the top bar turns rule application on and off, and ⌘K (Ctrl K) opens a command palette for the common actions.
 
-The Scenarios view lists your scenarios and the presets. It shows the selected one as a timeline with a row per track, a ruler and a playhead, and it has Play, Pause, Stop and a Loop switch. Play starts from the marker on the ruler; click or drag the ruler to move it, or to move the playhead while the scenario plays. Drag a block to move it, along its track or onto another, and drag its edges to change when it starts and ends. Blocks snap to a tenth of a second and stop at their neighbours. With the keyboard:
+The Scenarios view lists your scenarios and the presets. It shows the selected one as a timeline with a row per track, a ruler and a playhead, and it has Play, Pause, Stop and a Loop switch. Play starts from the marker on the ruler; click or drag the ruler to move it, or to move the playhead while the scenario plays. Drag a block to move it, along its track or onto another, and drag its edges to change when it starts and ends. Blocks snap to a tenth of a second and never overlap: a block stops at its neighbour, or lands on the far side when dragged well past it. Blocks narrower than 40 px hide their edge handles; resize those with the keyboard or in the inspector. With the keyboard:
 
 - Tab to a block. The arrows move it by a second (by a tenth with Alt).
-- Shift with the arrows makes it longer or shorter.
+- Shift with the arrows moves its end, and Shift+Alt its start.
 - Up and down move it to another track.
 - Delete or Backspace, pressed twice, removes it.
 - The ruler takes arrows, Page Up/Down, Home and End.
@@ -297,7 +297,7 @@ A rule or scenario change is checked first, then written to `vulna.toml`, and on
 
 Rule ids may use letters, digits, `-`, `_`, `.` and `:`, up to 64 characters.
 
-Errors come back as `{"error": "..."}`. When a refused change is about one key, the body also names it in `field`, as `vulna.toml` spells it (`duration_ms`, `status`). For a scenario block it gives the block's index, counted from 0, in `block`:
+Errors come back as `{"error": "..."}`. When a rule or scenario is refused because of one key (a value out of range, an id that is taken), the body also names that key in `field`, as `vulna.toml` spells it (`duration_ms`, `status`, `id`). For a scenario block it also gives the block's index, counted from 0, in `block`. A request body that isn't valid JSON for the endpoint, such as an unknown key, gets the message only:
 
 ```json
 {"error": "scenario `ride`, block 2: status must be within 400..=599, got 302", "field": "status", "block": 1}

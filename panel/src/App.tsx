@@ -32,6 +32,13 @@ export function App() {
   const rack = createRack(live.rules);
   const scenarios = createScenarios(live.scenarios);
   const [presets, setPresets] = createSignal<ScenarioConfig[]>([]);
+  /** Presets ship with the binary, so they are fetched once and kept. */
+  const loadPresets = () => {
+    if (presets().length > 0) return;
+    void api.presets().then((r) => {
+      if (r.ok) setPresets(r.value);
+    });
+  };
   const [view, setView] = createSignal<View>(viewFromHash("monitor"));
   const [armError, setArmError] = createSignal<string | null>(null);
   const [picked, setPicked] = createSignal<RequestEvent | null>(null);
@@ -69,12 +76,13 @@ export function App() {
         rack.clearErrors();
         scenarios.clearErrors();
       }
-      // Presets ship with the binary; a reconnect may be a newer one.
-      if (now && presets().length === 0) {
-        void api.presets().then((r) => {
-          if (r.ok) setPresets(r.value);
-        });
-      }
+      if (now) loadPresets();
+    }),
+  );
+  // A fetch that failed is tried again on the way into the Scenarios view.
+  createEffect(
+    on(view, (v) => {
+      if (v === "scenarios" && online()) loadPresets();
     }),
   );
   const armed = () => live.status()?.armed ?? false;

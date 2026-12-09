@@ -26,6 +26,26 @@ export type Field =
   | "remove"
   | "add";
 
+/** Vulna's key names for module settings, as the Rack's controls know them. */
+export const MODULE_FIELDS: Record<string, Field> = {
+  delay_ms: "delay",
+  jitter_ms: "jitter",
+  probability: "probability",
+  status: "status",
+  mutations: "mutations",
+  rate: "rate",
+  seed: "seed",
+  mode: "mode",
+  after_ms: "after",
+  after_bytes: "afterBytes",
+  profile: "profile",
+  down_kbps: "downKbps",
+  up_kbps: "upKbps",
+  latency_ms: "latencyMs",
+  path: "path",
+  method: "method",
+};
+
 export interface FieldError {
   field: Field;
   message: string;
@@ -154,7 +174,11 @@ export function createRack(server: Accessor<readonly RuleConfig[]>): Rack {
       result.ok
         ? null
         : {
-            field: fieldOf(result.message) ?? lastField.get(id) ?? "enabled",
+            field:
+              (result.field ? MODULE_FIELDS[result.field] : undefined) ??
+              fieldOf(result.message) ??
+              lastField.get(id) ??
+              "enabled",
             message: result.message,
           },
     );

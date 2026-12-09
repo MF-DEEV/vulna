@@ -57,6 +57,14 @@ export function createScenarios(server: Accessor<readonly ScenarioConfig[]>): Sc
     settled.set(id, JSON.stringify(before ?? null));
     setDrafts((d) => ({ ...d, [id]: saved }));
   };
+  // A scenario deleted elsewhere takes its errors along, so a new one under
+  // the same id starts clean.
+  createEffect(() => {
+    const ids = new Set(server().map((s) => s.id));
+    const stale = Object.keys(errors()).filter((id) => !ids.has(id));
+    if (stale.length > 0)
+      setErrors((all) => Object.fromEntries(Object.entries(all).filter(([id]) => ids.has(id))));
+  });
   createEffect(() => {
     const current = new Map(server().map((s) => [s.id, JSON.stringify(s)]));
     for (const [id, before] of settled) {
@@ -99,7 +107,14 @@ export function createScenarios(server: Accessor<readonly ScenarioConfig[]>): Sc
     // Either way the timeline ends up at what Vulna runs.
     if (result.ok) settle(id, result.value);
     else setDrafts((d) => omit(d, id));
-    setError(id, result.ok ? null : failure(result));
+    // The block index points into the refused draft. Once that is gone it
+    // only names the same block if no block was added or removed.
+    const onServer = server().find((s) => s.id === id);
+    const aligned = onServer?.block.length === draft.block.length;
+    setError(
+      id,
+      result.ok ? null : { ...failure(result), block: aligned ? (result.block ?? null) : null },
+    );
   };
 
   const edit: Scenarios["edit"] = (id, change, immediate = false) => {
