@@ -22,6 +22,10 @@ listen = "127.0.0.1:8090" # panel and control API, the default
 enabled = false           # same as --capture when true
 max_body_kb = 64          # how much of each body is kept, up to 8192
 
+[frontend]
+url = "http://localhost:5173"  # your dev server, for the Device view; same as --frontend
+listen = "127.0.0.1:8070"      # the default
+
 [[upstream]]
 name = "api"
 url = "http://localhost:3000"
@@ -275,13 +279,31 @@ cargo build --release
 
 For panel work, `bun run dev` in `panel/` serves it with hot reload and forwards `/api` to a running `vulna` on port 8090 (set `VULNA_PANEL_URL` for another address).
 
+## Device view
+
+The Device tab shows your app next to its traffic: the app's screen on the left, the chart and the request log on the right. Pick a request and its details open beside the screen, so you can see what the app did with a 500 while the request is still in front of you. Esc or Close puts them away.
+
+Vulna serves your app's frontend on a port of its own, so it needs the frontend's address:
+
+```
+vulna --target http://localhost:3000 --frontend http://localhost:5173
+```
+
+The app then shows up on `http://localhost:8070` (`--frontend-port` moves it) and in the Device tab. Point the app's API calls at the proxy as usual; only those go through the rules. Requests for the frontend itself pass straight through, aren't logged, and never go offline.
+
+On the way back, Vulna removes what would keep the page out of a frame: the `X-Frame-Options` header and the `frame-ancestors` directive of a `Content-Security-Policy` (the rest of the policy stays). A redirect to the frontend's own address stays on Vulna's port. HTML pages get one script tag, `/__vulna/frame.js`, which tells the panel where the page is, so the address bar follows the app as it navigates. A page whose policy rules that script out still works; the address bar then shows only what you typed. To make room for the tag, pages are requested uncompressed. WebSockets, such as a dev server's hot reload, pass through.
+
+The panel frames the app on its own host name: open the panel at `localhost:8090` and the app loads from `localhost:8070`, at `127.0.0.1:8090` it loads from `127.0.0.1:8070`. Ports don't count towards a site, so the panel and the app are the same site, and cookies the app sets, `SameSite=Strict` ones included, behave as they do when you open the app directly. Browsers don't keep cookies apart by port, so the app also shares them with your dev server on the same host name. Local storage is kept per port, though, so the app at `localhost:8070` doesn't see what it stored at `localhost:5173`. The frame is sandboxed without top-level navigation, so frame-busting scripts can't take over the panel.
+
+Above the screen you pick a size (Phone 390 × 844, Tablet 820 × 1180, Laptop 1280 × 800, or Fill for the whole area), rotate it, and see how far it is scaled down to fit. The page gets the size you pick as its viewport, so its media queries see a phone. It is still your browser, though, with its user agent, pixel density and mouse. The address bar takes a path on your app; a full URL keeps only its path. Reload loads the page again, and "Open in a tab" opens it outside the panel. The size choice is remembered in this browser.
+
 ## Control API
 
 The control API runs next to the proxy, on `http://localhost:8090/api` by default, on the same port as the panel.
 
 | Method | Path | |
 |---|---|---|
-| GET | `/api/status` | version, ARM and capture state, proxy and upstream addresses, where edits are saved, the player |
+| GET | `/api/status` | version, ARM and capture state, proxy and upstream addresses, the frontend for the Device view, where edits are saved, the player |
 | PUT | `/api/arm` | `{"armed": true}` or `false` |
 | GET, POST, PUT | `/api/rules` | list rules, add one (same fields as `[[rule]]`, as JSON), replace the whole list to reorder |
 | GET, PUT, DELETE | `/api/rules/{id}` | read, replace (the body may rename it), delete |

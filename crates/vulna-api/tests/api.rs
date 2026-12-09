@@ -12,7 +12,7 @@ use tokio::net::TcpListener;
 use tokio_tungstenite::tungstenite::{self, Message, client::IntoClientRequest};
 use tokio_util::sync::CancellationToken;
 use tower::ServiceExt;
-use vulna_api::{AppState, EventLog, ProxyInfo, ServerMessage, UpstreamInfo, router};
+use vulna_api::{AppState, EventLog, FrontendInfo, ProxyInfo, ServerMessage, UpstreamInfo, router};
 use vulna_core::{
     BodyState, Config, Engine, EventSink, ProxyBody, RequestEvent, RuleSet, UpstreamOutcome, body,
     pipeline,
@@ -66,6 +66,10 @@ impl Api {
                     url: "http://localhost:3000".into(),
                     prefix: "/".into(),
                 }],
+                frontend: Some(FrontendInfo {
+                    upstream: "http://localhost:5173".into(),
+                    url: "http://localhost:8070".into(),
+                }),
             },
             config.clone(),
             Vec::new(),
@@ -151,6 +155,8 @@ async fn reports_status_and_toggles_arm() {
     assert_eq!(body["armed"], false);
     assert_eq!(body["proxy_url"], "http://localhost:8080");
     assert_eq!(body["upstreams"][0]["name"], "api");
+    assert_eq!(body["frontend"]["upstream"], "http://localhost:5173");
+    assert_eq!(body["frontend"]["url"], "http://localhost:8070");
     assert!(
         body["config_path"]
             .as_str()

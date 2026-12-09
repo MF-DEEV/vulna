@@ -1,0 +1,131 @@
+/** Screen sizes the Device view frames the app at. */
+export type Preset = "phone" | "tablet" | "laptop" | "fill";
+
+export interface Size {
+  width: number;
+  height: number;
+}
+
+export interface PresetInfo {
+  id: Preset;
+  label: string;
+  /** CSS pixels in portrait; `null` fills the stage. */
+  size: Size | null;
+  /** Width of the frame drawn around the screen, in CSS pixels. */
+  bezel: number;
+}
+
+export const PRESETS: readonly PresetInfo[] = [
+  { id: "phone", label: "Phone", size: { width: 390, height: 844 }, bezel: 10 },
+  { id: "tablet", label: "Tablet", size: { width: 820, height: 1180 }, bezel: 12 },
+  { id: "laptop", label: "Laptop", size: { width: 1280, height: 800 }, bezel: 6 },
+  { id: "fill", label: "Fill", size: null, bezel: 0 },
+];
+
+export function presetInfo(id: Preset): PresetInfo {
+  return PRESETS.find((p) => p.id === id) ?? (PRESETS[0] as PresetInfo);
+}
+
+/** The screen size for a preset, turned sideways when `rotated`. */
+export function screenSize(id: Preset, rotated: boolean): Size | null {
+  const size = presetInfo(id).size;
+  if (!size) return null;
+  return rotated ? { width: size.height, height: size.width } : size;
+}
+
+/** How much a screen has to shrink to fit `box`; never more than 1. */
+export function fitScale(screen: Size, box: Size): number {
+  if (screen.width <= 0 || screen.height <= 0) return 1;
+  const scale = Math.min(1, box.width / screen.width, box.height / screen.height);
+  return Math.max(0.1, scale);
+}
+
+const isLoopback = (host: string) =>
+  host === "localhost" ||
+  host.endsWith(".localhost") ||
+  host === "[::1]" ||
+  /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(host);
+
+/**
+ * Where the panel frames the frontend. On the panel's own host when both are
+ * local, so the app and the panel are the same site and the app's cookies,
+ * SameSite ones included, work as they do outside the frame.
+ */
+export function frameOrigin(frontendUrl: string, page: { hostname: string }): string | null {
+  let url: URL;
+  try {
+    url = new URL(frontendUrl);
+  } catch {
+    return null;
+  }
+  const own = url.hostname;
+  const everywhere = own === "0.0.0.0" || own === "[::]";
+  const host = everywhere || (isLoopback(own) && isLoopback(page.hostname)) ? page.hostname : own;
+  return `${url.protocol}//${host}${url.port ? `:${url.port}` : ""}`;
+}
+
+/** What the address bar shows for `href`: its path when it is on the frontend. */
+export function addressOf(href: string, origin: string): string {
+  try {
+    const url = new URL(href);
+    return url.origin === new URL(origin).origin ? url.pathname + url.search + url.hash : href;
+  } catch {
+    return href;
+  }
+}
+
+/**
+ * Where the address bar takes the frame. Whatever is typed is a path on the
+ * frontend; a full URL keeps only its path, query and fragment, so pasting
+ * the dev server's own address works too.
+ */
+export function resolveAddress(input: string, origin: string): string {
+  const text = input.trim();
+  let path = text;
+  if (/^[a-z][a-z\d+.-]*:\/\//i.test(text)) {
+    try {
+      const url = new URL(text);
+      path = url.pathname + url.search + url.hash;
+    } catch {
+      // Not a URL after all; take it as a path.
+    }
+  }
+  // A leading `//` would make it another host.
+  return new URL(`/${path.replace(/^[/\\]+/, "")}`, `${origin}/`).href;
+}
+
+/** The address a framed page reports through Vulna's frame script. */
+export function frameMessage(data: unknown): string | null {
+  if (typeof data !== "object" || data === null) return null;
+  const { type, href } = data as { type?: unknown; href?: unknown };
+  return type === "vulna:frame" && typeof href === "string" ? href : null;
+}
+
+const STORAGE_KEY = "vulna.device";
+
+export interface DevicePrefs {
+  preset: Preset;
+  rotated: boolean;
+}
+
+/** The last screen size picked in this browser. */
+export function loadPrefs(): DevicePrefs {
+  const fallback: DevicePrefs = { preset: "phone", rotated: false };
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (!raw) return fallback;
+    const parsed = JSON.parse(raw) as Partial<DevicePrefs>;
+    const preset = PRESETS.find((p) => p.id === parsed.preset)?.id ?? fallback.preset;
+    return { preset, rotated: parsed.rotated === true };
+  } catch {
+    return fallback;
+  }
+}
+
+export function savePrefs(prefs: DevicePrefs): void {
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(prefs));
+  } catch {
+    // Private windows and blocked storage just forget the choice.
+  }
+}

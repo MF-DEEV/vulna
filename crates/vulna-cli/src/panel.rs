@@ -2,8 +2,11 @@
 //! time. Debug builds read the files from disk instead, so a rebuilt panel shows
 //! up without recompiling.
 
+use std::sync::Arc;
+
 use axum::{
     Router,
+    extract::State,
     http::{HeaderValue, Method, StatusCode, Uri, header},
     response::{IntoResponse, Response},
 };
@@ -17,15 +20,29 @@ struct Assets;
 const INDEX: &str = "index.html";
 
 /// The panel's own policy: everything from this origin, styles inline (uPlot sets
-/// element styles), no framing.
+/// element styles), no framing of the panel itself.
 const CSP: &str = "default-src 'self'; connect-src 'self'; img-src 'self' data:; \
                    style-src 'self' 'unsafe-inline'; font-src 'self'; object-src 'none'; \
                    base-uri 'none'; frame-ancestors 'none'";
 
+/// The panel's policy, plus frames from the frontend port when there is one.
+/// The panel frames it on whatever host the panel was opened on, so cookies
+/// the app sets stay first-party; hence any host, on that port only.
+fn policy(frame_port: Option<u16>) -> HeaderValue {
+    let policy = match frame_port {
+        Some(port) => format!("{CSP}; frame-src http://*:{port}"),
+        None => CSP.to_owned(),
+    };
+    HeaderValue::try_from(policy).expect("the policy is ASCII")
+}
+
 /// Serves the panel for every path the API does not handle. Unknown paths get
-/// `index.html`, so client-side routes survive a reload.
-pub(crate) fn router() -> Router {
-    Router::new().fallback(serve)
+/// `index.html`, so client-side routes survive a reload. `frame_port` is the
+/// port the frontend is served on, which the panel may frame.
+pub(crate) fn router(frame_port: Option<u16>) -> Router {
+    Router::new()
+        .fallback(serve)
+        .with_state(Arc::new(policy(frame_port)))
 }
 
 /// Whether this binary was built with the panel inside.
@@ -33,7 +50,7 @@ pub(crate) fn available() -> bool {
     Assets::get(INDEX).is_some()
 }
 
-async fn serve(method: Method, uri: Uri) -> Response {
+async fn serve(State(csp): State<Arc<HeaderValue>>, method: Method, uri: Uri) -> Response {
     if method != Method::GET && method != Method::HEAD {
         return (
             StatusCode::METHOD_NOT_ALLOWED,
@@ -75,10 +92,7 @@ async fn serve(method: Method, uri: Uri) -> Response {
         header::X_CONTENT_TYPE_OPTIONS,
         HeaderValue::from_static("nosniff"),
     );
-    headers.insert(
-        header::CONTENT_SECURITY_POLICY,
-        HeaderValue::from_static(CSP),
-    );
+    headers.insert(header::CONTENT_SECURITY_POLICY, (*csp).clone());
     headers.insert(
         header::REFERRER_POLICY,
         HeaderValue::from_static("no-referrer"),
@@ -103,8 +117,17 @@ mod tests {
 
     use super::*;
 
+    #[test]
+    fn frames_only_the_frontend_port() {
+        let with = policy(Some(8070));
+        let with = with.to_str().unwrap();
+        assert!(with.ends_with("; frame-src http://*:8070"), "{with}");
+        assert!(with.contains("frame-ancestors 'none'"));
+        assert_eq!(policy(None).to_str().unwrap(), CSP);
+    }
+
     async fn status(method: &str, path: &str) -> StatusCode {
-        router()
+        router(None)
             .oneshot(
                 axum::http::Request::builder()
                     .method(method)
@@ -130,7 +153,7 @@ mod tests {
 
     #[tokio::test]
     async fn serves_index_for_unknown_paths_or_explains_why_not() {
-        let res = router()
+        let res = router(None)
             .oneshot(
                 axum::http::Request::get("/monitor")
                     .body(Body::empty())
@@ -146,6 +169,12 @@ mod tests {
             );
             assert_eq!(res.headers()[header::CACHE_CONTROL], "no-cache");
             assert!(res.headers().contains_key(header::CONTENT_SECURITY_POLICY));
+            assert!(
+                !res.headers()[header::CONTENT_SECURITY_POLICY]
+                    .to_str()
+                    .unwrap()
+                    .contains("frame-src")
+            );
         } else {
             assert_eq!(res.status(), StatusCode::SERVICE_UNAVAILABLE);
         }

@@ -11,12 +11,14 @@ function host(url: string): string {
   }
 }
 
-export type View = "monitor" | "rack" | "scenarios";
+export type View = "monitor" | "device" | "rack" | "scenarios";
 
-const VIEWS: readonly { view: View; label: string }[] = [
-  { view: "monitor", label: "MONITOR" },
-  { view: "rack", label: "RACK" },
-  { view: "scenarios", label: "SCENARIOS" },
+/** Device is a layout of the Monitor's panel, so both tabs control it. */
+const VIEWS: readonly { view: View; label: string; panel: string }[] = [
+  { view: "monitor", label: "MONITOR", panel: "view-monitor" },
+  { view: "device", label: "DEVICE", panel: "view-monitor" },
+  { view: "rack", label: "RACK", panel: "view-rack" },
+  { view: "scenarios", label: "SCENARIOS", panel: "view-scenarios" },
 ];
 
 interface Props {
@@ -98,7 +100,7 @@ export function TopBar(props: Props) {
                 role="tab"
                 id={`tab-${v.view}`}
                 aria-selected={props.view === v.view}
-                aria-controls={`view-${v.view}`}
+                aria-controls={v.panel}
                 tabIndex={props.view === v.view ? 0 : -1}
                 onClick={() => {
                   props.onView(v.view);

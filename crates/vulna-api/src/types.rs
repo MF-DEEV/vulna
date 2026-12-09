@@ -15,6 +15,17 @@ pub struct UpstreamInfo {
     pub prefix: String,
 }
 
+/// The app's frontend, served by Vulna for the panel's Device view.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct FrontendInfo {
+    /// Where the frontend itself runs, e.g. `http://localhost:5173`.
+    pub upstream: String,
+    /// Where Vulna serves it, e.g. `http://localhost:8070`. The host is
+    /// `0.0.0.0` or `[::]` when it listens on every address.
+    pub url: String,
+}
+
 /// Everything the panel shows in its top bar.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export)]
@@ -26,6 +37,8 @@ pub struct Status {
     pub armed: bool,
     pub proxy_url: String,
     pub upstreams: Vec<UpstreamInfo>,
+    /// The frontend the Device view frames; `null` without `--frontend`.
+    pub frontend: Option<FrontendInfo>,
     /// File that rule and scenario changes are written to; `null` when saving
     /// is off.
     pub config_path: Option<String>,

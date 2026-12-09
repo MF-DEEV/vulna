@@ -47,8 +47,8 @@ pub use error::ApiError;
 pub use events::{CAPTURE_BUDGET_BYTES, EventLog, MissingExchange};
 pub use store::{ConfigStore, PersistError, Saved, persist};
 pub use types::{
-    CaptureRequest, LoopRequest, MutatePreviewRequest, SeekRequest, ServerMessage, StartRequest,
-    Status, UpstreamInfo,
+    CaptureRequest, FrontendInfo, LoopRequest, MutatePreviewRequest, SeekRequest, ServerMessage,
+    StartRequest, Status, UpstreamInfo,
 };
 
 /// Default number of events kept for panels that connect later.
@@ -60,6 +60,7 @@ const HUB_CAPACITY: usize = 4096;
 pub struct ProxyInfo {
     pub proxy_url: String,
     pub upstreams: Vec<UpstreamInfo>,
+    pub frontend: Option<FrontendInfo>,
 }
 
 #[derive(Clone, Debug)]
@@ -139,6 +140,7 @@ impl AppState {
             armed: self.engine.is_armed(),
             proxy_url: self.info.proxy_url.clone(),
             upstreams: self.info.upstreams.clone(),
+            frontend: self.info.frontend.clone(),
             config_path: self.store.path().map(|p| p.display().to_string()),
             capture: self.engine.capture(),
             playback: self.player.playback(),

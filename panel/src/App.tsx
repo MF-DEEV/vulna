@@ -2,6 +2,7 @@ import { createEffect, createMemo, createSignal, on, onCleanup, onMount, Show } 
 import type { RequestEvent } from "./bindings/RequestEvent";
 import type { ScenarioConfig } from "./bindings/ScenarioConfig";
 import { CommandPalette, type Command } from "./components/CommandPalette";
+import { DeviceStage } from "./components/DeviceStage";
 import { Drawer } from "./components/Drawer";
 import { Log, type SelectedBy } from "./components/Log";
 import { RackView } from "./components/RackView";
@@ -23,6 +24,7 @@ import { NETWORK_PROFILES, withProfile } from "./lib/rules";
 function viewFromHash(current: View): View {
   const hash = window.location.hash.toLowerCase();
   if (!hash.startsWith("#/")) return current;
+  if (hash === "#/device") return "device";
   if (hash === "#/rack") return "rack";
   if (hash === "#/scenarios") return "scenarios";
   return "monitor";
@@ -42,6 +44,14 @@ export function App() {
     });
   };
   const [view, setView] = createSignal<View>(viewFromHash("monitor"));
+  /** Device mode lays the Monitor out around the app's screen. */
+  const deviceMode = () => view() === "device";
+  // The screen mounts on the first visit and stays, so the app keeps its state
+  // across tab switches.
+  const [deviceSeen, setDeviceSeen] = createSignal(deviceMode());
+  createEffect(() => {
+    if (deviceMode()) setDeviceSeen(true);
+  });
   const [armError, setArmError] = createSignal<string | null>(null);
   const [picked, setPicked] = createSignal<RequestEvent | null>(null);
   /** The server run the picked request belongs to. */
@@ -149,11 +159,18 @@ export function App() {
     setPicked(event);
     // On narrow screens the drawer sits below the log; bring it into view for a
     // tap or click. Keyboard users stay in the list and hear the row instead.
-    if (by === "pointer" && stacked.matches) {
+    // In device mode it floats over the page instead.
+    if (by === "pointer" && stacked.matches && !deviceMode()) {
       document
         .getElementById("details")
         ?.scrollIntoView({ block: "start", behavior: reducedMotion ? "auto" : "smooth" });
     }
+  };
+
+  /** Closes the floating drawer and goes back to the log. */
+  const closeDetails = () => {
+    setPicked(null);
+    document.querySelector<HTMLElement>("#log .rows")?.focus();
   };
 
   let openImport: () => void = () => undefined;
@@ -244,6 +261,15 @@ export function App() {
       hint: "view",
       run: () => {
         showView("monitor");
+        focusById("log");
+      },
+    },
+    {
+      id: "device",
+      label: "Go to Device",
+      hint: "view, your app's screen",
+      run: () => {
+        showView("device");
         focusById("log");
       },
     },
@@ -384,53 +410,64 @@ export function App() {
         }}
       />
       <main class="view" classList={{ stale: !online() && live.status() !== null }}>
-        {/* The Monitor stays mounted so its chart and selection survive a tab switch. */}
+        {/* The Monitor stays mounted so its chart and selection survive a tab switch.
+            Device mode is the same panel with the app's screen beside the traffic. */}
         <div
           id="view-monitor"
           role="tabpanel"
-          aria-labelledby="tab-monitor"
-          hidden={view() !== "monitor"}
+          aria-labelledby={deviceMode() ? "tab-device" : "tab-monitor"}
+          hidden={view() !== "monitor" && !deviceMode()}
+          class="mon"
+          classList={{ "device-mode": deviceMode(), "with-details": selected() !== null }}
         >
-          <h1 class="sr-only">Monitor</h1>
-          <Readouts
-            live={online()}
-            samples={live.samples()}
-            rules={live.rules()}
-            armed={armed()}
-            playback={live.status()?.playback ?? null}
-            playbackAt={live.playbackAt()}
-            scenario={loadedScenario()}
-          />
-          <div class="scope-head">
-            <span class="lbl">Traffic, last 60 s</span>
-            <div class="legend" aria-hidden="true">
-              <span>
-                <i class="l-pass" />
-                passed
-              </span>
-              <span>
-                <i class="l-hit" />
-                broken by a module
-              </span>
-            </div>
-          </div>
-          <Scope
-            events={live.events()}
-            selected={selected()}
-            onSelect={select}
-            reducedMotion={reducedMotion}
-            live={online()}
-            marks={chartMarks()}
-          />
-          <div class="split" id="log" tabIndex={-1}>
-            <Log events={live.events()} selected={selected()} onSelect={select} />
-            <Drawer
-              event={selected()}
-              capture={live.status()?.capture ?? null}
-              online={online()}
-              onCapture={capture}
-              runId={selected() ? pickedRun : null}
+          <h1 class="sr-only">{deviceMode() ? "Device" : "Monitor"}</h1>
+          <Show when={deviceSeen()}>
+            <section class="dv-stage" aria-label="Your app" hidden={!deviceMode()}>
+              <DeviceStage frontend={live.status()?.frontend ?? null} />
+            </section>
+          </Show>
+          <div class="mon-main">
+            <Readouts
+              live={online()}
+              samples={live.samples()}
+              rules={live.rules()}
+              armed={armed()}
+              playback={live.status()?.playback ?? null}
+              playbackAt={live.playbackAt()}
+              scenario={loadedScenario()}
             />
+            <div class="scope-head">
+              <span class="lbl">Traffic, last 60 s</span>
+              <div class="legend" aria-hidden="true">
+                <span>
+                  <i class="l-pass" />
+                  passed
+                </span>
+                <span>
+                  <i class="l-hit" />
+                  broken by a module
+                </span>
+              </div>
+            </div>
+            <Scope
+              events={live.events()}
+              selected={selected()}
+              onSelect={select}
+              reducedMotion={reducedMotion}
+              live={online()}
+              marks={chartMarks()}
+            />
+            <div class="split" id="log" tabIndex={-1}>
+              <Log events={live.events()} selected={selected()} onSelect={select} />
+              <Drawer
+                event={selected()}
+                capture={live.status()?.capture ?? null}
+                online={online()}
+                onCapture={capture}
+                runId={selected() ? pickedRun : null}
+                onClose={deviceMode() ? closeDetails : undefined}
+              />
+            </div>
           </div>
         </div>
         <div id="view-rack" role="tabpanel" aria-labelledby="tab-rack" hidden={view() !== "rack"}>

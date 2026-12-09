@@ -11,7 +11,7 @@ use std::{
 use jiff::{Timestamp, tz::TimeZone};
 use tokio::sync::mpsc;
 use vulna_core::{BodyState, Engine, EventSink, RequestEvent};
-use vulna_proxy::Upstreams;
+use vulna_proxy::{Frontend, Upstreams};
 
 /// Events waiting to be printed before new ones are dropped.
 const BACKLOG: usize = 4096;
@@ -22,6 +22,8 @@ pub(crate) struct Banner<'a> {
     /// Whether the binary carries the panel UI or only the API.
     pub(crate) panel_ui: bool,
     pub(crate) upstreams: &'a Upstreams,
+    /// The frontend for the Device view and where it is served.
+    pub(crate) frontend: Option<(&'a Frontend, &'a SocketAddr)>,
     pub(crate) engine: &'a Engine,
     pub(crate) scenarios: usize,
     pub(crate) config: Option<&'a Path>,
@@ -56,6 +58,14 @@ pub(crate) fn banner(b: &Banner<'_>) {
             upstream.prefix(),
             upstream.url(),
             upstream.name()
+        );
+    }
+    if let Some((frontend, addr)) = b.frontend {
+        let _ = writeln!(
+            out,
+            "  frontend  http://{} -> {} (for the Device view)",
+            display_addr(addr),
+            frontend.upstream().url()
         );
     }
     if let Some(path) = b.config {
