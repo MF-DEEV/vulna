@@ -314,6 +314,7 @@ mod tests {
             seq: 0,
             started_at_ms: 1_765_000_000_123,
             method: "GET".into(),
+            version: "HTTP/1.1".into(),
             path: "/api/orders?page=2".into(),
             connection: None,
             upstream: Some("api".into()),

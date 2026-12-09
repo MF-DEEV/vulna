@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { createRoot, createSignal } from "solid-js";
 import type { RuleConfig } from "../bindings/RuleConfig";
-import { errorMessage } from "./api";
+import { errorMessage, harUrl } from "./api";
 import { createRack, type Rack } from "./rack";
 import { defaultRule } from "./rules";
 
@@ -170,5 +170,12 @@ describe("api errors", () => {
     expect(errorMessage(res, { error: { message: "nested" } })).toBe(
       "Vulna answered 502 Bad Gateway.",
     );
+  });
+});
+
+describe("HAR export", () => {
+  test("asks for the broken requests only when the log shows only those", () => {
+    expect(harUrl(false)).toBe("/api/har");
+    expect(harUrl(true)).toBe("/api/har?broken=true");
   });
 });

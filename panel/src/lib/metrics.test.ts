@@ -17,6 +17,7 @@ function event(over: Partial<RequestEvent> = {}): RequestEvent {
     seq: 1,
     started_at_ms: 100_000,
     method: "GET",
+    version: "HTTP/1.1",
     path: "/api/feed?x=1",
     connection: null,
     upstream: "api",

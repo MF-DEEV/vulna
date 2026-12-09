@@ -1,7 +1,10 @@
+use std::sync::Arc;
+
 use axum::{
     Json,
+    body::{Body, Bytes},
     extract::{FromRequest, FromRequestParts, Path, Query, State},
-    http::StatusCode,
+    http::{StatusCode, header},
     response::IntoResponse,
 };
 use serde::Deserialize;
@@ -13,6 +16,7 @@ use crate::{
     AppState,
     error::ApiError,
     events::MissingExchange,
+    har,
     types::{ArmRequest, CaptureRequest, MutatePreviewRequest, ServerMessage, Status},
 };
 
@@ -209,6 +213,76 @@ pub(crate) async fn event_body(
         .await
         .map(Json)
         .map_err(|e| ApiError::internal(format!("failed to read the captured bodies: {e}")))
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct HarQuery {
+    /// Only requests a module fired on or whose body broke off.
+    #[serde(default)]
+    broken: bool,
+}
+
+/// The request log as a HAR file to download.
+pub(crate) async fn har(
+    State(state): State<AppState>,
+    ApiQuery(query): ApiQuery<HarQuery>,
+) -> Result<impl IntoResponse, ApiError> {
+    let (requests, connections) = state.events.requests(query.broken);
+    let proxy_url = state.status().proxy_url;
+    // One export at a time: each decodes captured bodies, and two at once
+    // would only compete for memory.
+    let permit = Arc::clone(&state.exports)
+        .acquire_owned()
+        .await
+        .map_err(|_| ApiError::internal("HAR exports are shut down".to_owned()))?;
+    let (tx, rx) = tokio::sync::mpsc::channel(8);
+    let runtime = tokio::runtime::Handle::current();
+    // Decoding captured bodies takes a moment; keep it off the runtime. The
+    // file goes out as it is written, a request at a time. A reader that
+    // stops reading is dropped, so it can't hold up the exports behind it.
+    tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        let recorded = requests.into_iter().map(|(event, exchange)| har::Recorded {
+            event,
+            // Gone if the capture budget let it go since the export began.
+            exchange: exchange.and_then(|x| x.upgrade()).map(|x| x.snapshot()),
+        });
+        let written = har::write(recorded, &proxy_url, connections, |piece| {
+            let send = tokio::time::timeout(PIECE_WAIT, tx.send(Bytes::from(piece)));
+            matches!(runtime.block_on(send), Ok(Ok(())))
+        });
+        if let Err(err) = written {
+            tracing::warn!(error = %err, "writing the HAR file failed");
+        }
+    });
+    let body = Body::new(har::Stream::new(rx));
+    let stamp: String = har::iso8601(now_ms())
+        .chars()
+        .take(19)
+        .filter(char::is_ascii_digit)
+        .collect();
+    let disposition = format!(
+        "attachment; filename=\"vulna-{}-{}.har\"",
+        &stamp[..8],
+        &stamp[8..]
+    );
+    Ok((
+        [
+            (header::CONTENT_TYPE, "application/json".to_owned()),
+            (header::CONTENT_DISPOSITION, disposition),
+            (header::CACHE_CONTROL, "no-store".to_owned()),
+        ],
+        body,
+    ))
+}
+
+/// How long a HAR download may go without reading before it is dropped.
+const PIECE_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
 }
 
 /// Runs a Mutate rule's settings on a sample, so the Rack can show before and

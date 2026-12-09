@@ -7,7 +7,7 @@ import { RackView } from "./components/RackView";
 import { Readouts } from "./components/Readouts";
 import { Scope } from "./components/Scope";
 import { TopBar, type View } from "./components/TopBar";
-import { api } from "./lib/api";
+import { api, downloadHar } from "./lib/api";
 import { indexOfSeq } from "./lib/buffer";
 import { createLive } from "./lib/live";
 import { focusById, focusModule } from "./lib/focus";
@@ -113,6 +113,15 @@ export function App() {
       hint: "capture headers and bodies",
       disabled: !online(),
       run: () => void capture(!capturing()),
+    },
+    {
+      id: "har",
+      label: "Export the request log as HAR",
+      hint: "download",
+      disabled: !online(),
+      run: () => {
+        downloadHar(false);
+      },
     },
     {
       id: "monitor",

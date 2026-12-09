@@ -1,6 +1,6 @@
 use std::{
     collections::VecDeque,
-    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    sync::{Arc, Mutex, MutexGuard, PoisonError, Weak},
 };
 
 use tokio::sync::broadcast;
@@ -115,6 +115,26 @@ impl EventLog {
             .collect()
     }
 
+    /// Every request in the log, oldest first, with its exchange while it is
+    /// kept, and how many connection events were left out. With
+    /// `faulty_only`, only requests a module fired on or whose body broke off.
+    #[must_use]
+    pub(crate) fn requests(&self, faulty_only: bool) -> (Vec<LoggedRequest>, usize) {
+        let inner = self.lock();
+        let mut connections = 0;
+        let requests = inner
+            .entries
+            .iter()
+            .filter(|e| {
+                let connection = e.event.connection.is_some();
+                connections += usize::from(connection);
+                !connection && (!faulty_only || is_faulty(&e.event))
+            })
+            .map(|e| (e.event.clone(), e.exchange.as_ref().map(Arc::downgrade)))
+            .collect();
+        (requests, connections)
+    }
+
     /// The captured headers and bodies of request `seq`.
     pub fn exchange(&self, seq: u64) -> Result<Arc<Exchange>, MissingExchange> {
         let inner = self.lock();
@@ -188,6 +208,21 @@ impl EventLog {
     }
 }
 
+/// A request from the log, with its exchange while it is kept.
+/// Held weakly, so an export in progress doesn't keep captures the budget
+/// would let go.
+pub(crate) type LoggedRequest = (RequestEvent, Option<Weak<Exchange>>);
+
+/// A module fired on the request, or its body broke off: what the panel's
+/// "Broken only" filter shows.
+fn is_faulty(event: &RequestEvent) -> bool {
+    !event.applied.is_empty()
+        || event
+            .body
+            .as_ref()
+            .is_some_and(|b| b.state == BodyState::Failed)
+}
+
 impl EventSink for EventLog {
     fn record(&self, event: RequestEvent) {
         self.push(event, None);
@@ -237,6 +272,7 @@ mod tests {
             seq: 0,
             started_at_ms: 0,
             method: "GET".into(),
+            version: "HTTP/1.1".into(),
             path: "/".into(),
             connection: None,
             upstream: None,
@@ -252,6 +288,31 @@ mod tests {
             captured: false,
             mutation: None,
         }
+    }
+
+    #[test]
+    fn lists_requests_for_export() {
+        let (hub, _) = broadcast::channel(8);
+        let log = EventLog::new(10, hub);
+        log.record(event(1));
+        log.record(RequestEvent {
+            body: Some(vulna_core::BodyOutcome {
+                state: BodyState::Failed,
+                bytes: 3,
+                ms: 1.0,
+                error: None,
+            }),
+            ..event(2)
+        });
+        log.record(RequestEvent {
+            connection: Some(vulna_core::ConnectionState::New),
+            ..event(0)
+        });
+        let (all, connections) = log.requests(false);
+        assert_eq!(all.iter().map(|(e, _)| e.id).collect::<Vec<_>>(), [1, 2]);
+        assert_eq!(connections, 1);
+        let (broken, _) = log.requests(true);
+        assert_eq!(broken.iter().map(|(e, _)| e.id).collect::<Vec<_>>(), [2]);
     }
 
     #[test]

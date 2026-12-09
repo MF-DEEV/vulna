@@ -124,6 +124,7 @@ fn event(id: u64) -> RequestEvent {
         seq: 0,
         started_at_ms: 1,
         method: "GET".into(),
+        version: "HTTP/1.1".into(),
         path: "/x".into(),
         connection: None,
         upstream: Some("api".into()),
@@ -849,4 +850,94 @@ async fn bandwidth_and_offline_rules_go_through_the_api_and_the_file() {
         assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
         assert!(body["error"].as_str().unwrap().contains(field), "{body}");
     }
+}
+
+#[tokio::test]
+async fn exports_the_log_as_har() {
+    let api = Api::new("har");
+    let sink = api.state.event_sink();
+    through_pipeline(&api.engine, &sink, "/plain?a=1&b=two").await;
+    api.call("PUT", "/api/capture", Some(json!({ "enabled": true })))
+        .await;
+    let (status, _) = api
+        .call(
+            "POST",
+            "/api/rules",
+            Some(json!({ "id": "boom", "module": "error", "path": "/api/**", "status": 503 })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED);
+    api.engine.set_armed(true);
+    through_pipeline(&api.engine, &sink, "/api/orders").await;
+    sink.record(RequestEvent::reset_connection(
+        vulna_core::AppliedModule {
+            rule_id: "net-down".into(),
+            module: vulna_core::ModuleKind::Offline,
+            tag: "offline".into(),
+            path: "**".into(),
+            method: None,
+            probability: 100.0,
+        },
+        vulna_core::ConnectionState::New,
+    ));
+
+    let (status, har) = api.call("GET", "/api/har", None).await;
+    assert_eq!(status, StatusCode::OK);
+    let log = &har["log"];
+    assert_eq!(log["version"], "1.2");
+    assert_eq!(log["creator"]["name"], "Vulna");
+    assert!(log["comment"].as_str().unwrap().contains("1 connection(s)"));
+    let entries = log["entries"].as_array().unwrap();
+    assert_eq!(entries.len(), 2);
+
+    // Not captured: what the event knows.
+    let plain = &entries[0];
+    assert_eq!(plain["request"]["method"], "POST");
+    assert_eq!(
+        plain["request"]["url"],
+        "http://localhost:8080/plain?a=1&b=two"
+    );
+    assert_eq!(plain["request"]["queryString"][1]["value"], "two");
+    assert_eq!(plain["request"]["bodySize"], -1);
+    assert_eq!(plain["response"]["status"], 200);
+    assert_eq!(plain["response"]["statusText"], "OK");
+    assert!(plain["response"]["content"]["comment"].is_string());
+    assert!(plain["startedDateTime"].as_str().unwrap().ends_with('Z'));
+
+    // Captured and replaced: the app's 503, with the upstream's 200 alongside.
+    let broken = &entries[1];
+    assert_eq!(broken["request"]["postData"]["text"], "ping");
+    assert_eq!(broken["request"]["bodySize"], 4);
+    assert_eq!(broken["response"]["status"], 503);
+    assert_eq!(broken["response"]["statusText"], "Service Unavailable");
+    assert!(
+        broken["response"]["content"]["text"]
+            .as_str()
+            .unwrap()
+            .contains("503")
+    );
+    assert_eq!(broken["_vulna"]["applied"][0]["rule_id"], "boom");
+    assert_eq!(broken["_vulna"]["upstreamStatus"], 200);
+    assert_eq!(broken["_vulna"]["upstreamResponse"]["status"], 200);
+    assert_eq!(
+        broken["_vulna"]["upstreamResponse"]["content"]["text"],
+        r#"{"path":"/api/orders"}"#
+    );
+    let time = broken["time"].as_f64().unwrap();
+    let timings = &broken["timings"];
+    assert!(
+        (timings["send"].as_f64().unwrap()
+            + timings["wait"].as_f64().unwrap()
+            + timings["receive"].as_f64().unwrap()
+            - time)
+            .abs()
+            < 1e-9
+    );
+
+    let (_, only) = api.call("GET", "/api/har?broken=true", None).await;
+    let entries = only["log"]["entries"].as_array().unwrap();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0]["response"]["status"], 503);
+    let (status, _) = api.call("GET", "/api/har?broken=maybe", None).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
 }

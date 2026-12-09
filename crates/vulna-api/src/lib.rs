@@ -18,6 +18,7 @@
 mod error;
 mod events;
 mod guard;
+mod har;
 mod routes;
 mod store;
 pub mod types;
@@ -59,6 +60,8 @@ pub struct AppState {
     /// Keeps the broadcast order of ARM and capture switches equal to the order
     /// they were flipped in.
     switch_lock: Arc<tokio::sync::Mutex<()>>,
+    /// Lets one HAR export run at a time.
+    exports: Arc<tokio::sync::Semaphore>,
     run_id: u64,
     shutdown: CancellationToken,
 }
@@ -85,6 +88,7 @@ impl AppState {
             hub,
             info: Arc::new(info),
             switch_lock: Arc::default(),
+            exports: Arc::new(tokio::sync::Semaphore::new(1)),
             // Start time in microseconds: unique per run and needs no RNG.
             run_id: std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -133,6 +137,7 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/events", get(routes::list_events))
         .route("/events/{seq}/body", get(routes::event_body))
+        .route("/har", get(routes::har))
         .route("/mutate/preview", post(routes::mutate_preview))
         .route("/ws", get(ws::upgrade))
         .fallback(routes::not_found)

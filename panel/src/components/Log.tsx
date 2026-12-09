@@ -1,6 +1,7 @@
 import { createVirtualizer, defaultRangeExtractor } from "@tanstack/solid-virtual";
 import { createMemo, createSignal, For, Show } from "solid-js";
 import type { RequestEvent } from "../bindings/RequestEvent";
+import { harUrl } from "../lib/api";
 import {
   chaosLabel,
   formatClock,
@@ -147,7 +148,7 @@ export function Log(props: Props) {
 
   return (
     <div class="log">
-      <div class="log-bar" role="toolbar" aria-label="Log filters">
+      <div class="log-bar" role="toolbar" aria-label="Log tools">
         <button class="chip" aria-pressed={filter() === "all"} onClick={() => setFilter("all")}>
           All
         </button>
@@ -165,6 +166,18 @@ export function Log(props: Props) {
           {rows().length} {rows().length === 1 ? "request" : "requests"}
           {frozen() ? ", frozen" : paused() ? ", paused while you browse" : ""}
         </span>
+        <a
+          class="chip"
+          href={harUrl(filter() === "broken")}
+          download=""
+          title={
+            filter() === "broken"
+              ? "Download the broken requests in Vulna's log as a HAR file"
+              : "Download every request in Vulna's log as a HAR file"
+          }
+        >
+          Export HAR
+        </a>
       </div>
       <div class="rows-head lbl" aria-hidden="true">
         <span class="c-t">Time</span>
