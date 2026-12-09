@@ -89,6 +89,23 @@ pub enum Module {
         #[ts(optional)]
         body: Option<String>,
     },
+    /// Breaks the connection: closes it before the response, cuts the body
+    /// halfway (or after `after_bytes`), or holds it open without answering.
+    Drop {
+        #[serde(default)]
+        mode: DropMode,
+        /// Body bytes sent before a `mid_body` cut; halfway when absent.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        after_bytes: Option<u64>,
+    },
+    /// Gives up `after_ms` after the request arrived and answers `status`
+    /// (504 by default), whether or not the upstream answered in time.
+    Timeout {
+        after_ms: u64,
+        #[serde(default = "gateway_timeout")]
+        status: u16,
+    },
     /// Corrupts JSON response bodies. Other bodies pass through untouched.
     Mutate {
         /// Which corruptions to pick from; all of them by default.
@@ -106,6 +123,35 @@ pub enum Module {
     },
 }
 
+/// How a Drop rule breaks the connection.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum DropMode {
+    /// Close the connection without sending a response.
+    #[default]
+    BeforeHeaders,
+    /// Send the headers and part of the body, then close the connection.
+    MidBody,
+    /// Keep the connection open and never answer.
+    Hang,
+}
+
+impl DropMode {
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::BeforeHeaders => "before_headers",
+            Self::MidBody => "mid_body",
+            Self::Hang => "hang",
+        }
+    }
+}
+
+fn gateway_timeout() -> u16 {
+    504
+}
+
 fn all_mutations() -> Vec<Mutation> {
     Mutation::ALL.to_vec()
 }
@@ -120,6 +166,8 @@ impl Module {
         match self {
             Self::Latency { .. } => ModuleKind::Latency,
             Self::Error { .. } => ModuleKind::Error,
+            Self::Drop { .. } => ModuleKind::Drop,
+            Self::Timeout { .. } => ModuleKind::Timeout,
             Self::Mutate { .. } => ModuleKind::Mutate,
         }
     }
@@ -131,6 +179,8 @@ impl Module {
 pub enum ModuleKind {
     Latency,
     Error,
+    Drop,
+    Timeout,
     Mutate,
 }
 
@@ -140,6 +190,8 @@ impl ModuleKind {
         match self {
             Self::Latency => "latency",
             Self::Error => "error",
+            Self::Drop => "drop",
+            Self::Timeout => "timeout",
             Self::Mutate => "mutate",
         }
     }
@@ -205,6 +257,9 @@ struct RawRule {
     /// probability.
     rate: Option<f64>,
     seed: Option<u64>,
+    mode: Option<DropMode>,
+    after_bytes: Option<u64>,
+    after_ms: Option<u64>,
 }
 
 impl TryFrom<RawRule> for RuleConfig {
@@ -217,7 +272,7 @@ impl TryFrom<RawRule> for RuleConfig {
             |field: &str| format!("rule `{id}`: `{field}` does not apply to {kind} rules");
         let missing = |field: &str| format!("rule `{id}`: `{field}` is required for {kind} rules");
 
-        let set: [(&str, bool); 7] = [
+        let set: [(&str, bool); 10] = [
             ("delay_ms", raw.delay_ms.is_some()),
             ("jitter_ms", raw.jitter_ms.is_some()),
             ("status", raw.status.is_some()),
@@ -225,10 +280,15 @@ impl TryFrom<RawRule> for RuleConfig {
             ("mutations", raw.mutations.is_some()),
             ("rate", raw.rate.is_some()),
             ("seed", raw.seed.is_some()),
+            ("mode", raw.mode.is_some()),
+            ("after_bytes", raw.after_bytes.is_some()),
+            ("after_ms", raw.after_ms.is_some()),
         ];
         let allowed: &[&str] = match kind {
             ModuleKind::Latency => &["delay_ms", "jitter_ms"],
             ModuleKind::Error => &["status", "body"],
+            ModuleKind::Drop => &["mode", "after_bytes"],
+            ModuleKind::Timeout => &["after_ms", "status"],
             ModuleKind::Mutate => &["mutations", "rate", "seed"],
         };
         if let Some((field, _)) = set
@@ -246,6 +306,21 @@ impl TryFrom<RawRule> for RuleConfig {
             ModuleKind::Error => Module::Error {
                 status: raw.status.ok_or_else(|| missing("status"))?,
                 body: raw.body,
+            },
+            ModuleKind::Drop => {
+                if raw.after_bytes.is_some() && raw.mode != Some(DropMode::MidBody) {
+                    return Err(format!(
+                        "rule `{id}`: `after_bytes` only applies to `mode = \"mid_body\"`"
+                    ));
+                }
+                Module::Drop {
+                    mode: raw.mode.unwrap_or_default(),
+                    after_bytes: raw.after_bytes,
+                }
+            }
+            ModuleKind::Timeout => Module::Timeout {
+                after_ms: raw.after_ms.ok_or_else(|| missing("after_ms"))?,
+                status: raw.status.unwrap_or_else(gateway_timeout),
             },
             ModuleKind::Mutate => Module::Mutate {
                 mutations: raw.mutations.unwrap_or_else(all_mutations),
@@ -313,12 +388,16 @@ pub enum RuleError {
         field: &'static str,
         value: u64,
     },
-    #[error("rule `{id}`: error status must be within 400..=599, got {status}")]
+    #[error("rule `{id}`: status must be within 400..=599, got {status}")]
     Status { id: String, status: u16 },
     #[error("rule `{id}`: mutations must list at least one mutation, each once")]
     Mutations { id: String },
     #[error("rule `{id}`: seed must be at most {MAX_SEED}, got {seed}")]
     Seed { id: String, seed: u64 },
+    #[error("rule `{id}`: after_bytes must be at most {MAX_SEED}, got {value}")]
+    AfterBytes { id: String, value: u64 },
+    #[error("rule `{id}`: after_ms must be within 1..={MAX_DELAY_MS} ms, got {value}")]
+    AfterMs { id: String, value: u64 },
 }
 
 #[derive(Clone, Debug)]
@@ -377,6 +456,14 @@ pub(crate) enum CompiledModule {
     Error {
         status: StatusCode,
         body: Arc<str>,
+    },
+    Drop {
+        mode: DropMode,
+        after_bytes: Option<u64>,
+    },
+    Timeout {
+        after: Duration,
+        status: StatusCode,
     },
     Mutate {
         mutations: Arc<[Mutation]>,
@@ -488,6 +575,8 @@ impl Rule {
         match self.module {
             CompiledModule::Latency { .. } => ModuleKind::Latency,
             CompiledModule::Error { .. } => ModuleKind::Error,
+            CompiledModule::Drop { .. } => ModuleKind::Drop,
+            CompiledModule::Timeout { .. } => ModuleKind::Timeout,
             CompiledModule::Mutate { .. } => ModuleKind::Mutate,
         }
     }
@@ -542,14 +631,29 @@ fn compile_module(id: &str, module: &Module) -> Result<CompiledModule, RuleError
                 jitter: Duration::from_millis(jitter_ms),
             }
         }
-        Module::Error { status, body } => {
-            let code = StatusCode::from_u16(*status)
-                .ok()
-                .filter(|s| s.is_client_error() || s.is_server_error())
-                .ok_or_else(|| RuleError::Status {
+        &Module::Drop { mode, after_bytes } => {
+            if let Some(value) = after_bytes.filter(|v| *v > MAX_SEED) {
+                return Err(RuleError::AfterBytes {
                     id: id.to_owned(),
-                    status: *status,
-                })?;
+                    value,
+                });
+            }
+            CompiledModule::Drop { mode, after_bytes }
+        }
+        &Module::Timeout { after_ms, status } => {
+            if after_ms == 0 || after_ms > MAX_DELAY_MS {
+                return Err(RuleError::AfterMs {
+                    id: id.to_owned(),
+                    value: after_ms,
+                });
+            }
+            CompiledModule::Timeout {
+                after: Duration::from_millis(after_ms),
+                status: error_status(id, status)?,
+            }
+        }
+        Module::Error { status, body } => {
+            let code = error_status(id, *status)?;
             let body = body.clone().unwrap_or_else(|| default_error_body(code));
             CompiledModule::Error {
                 status: code,
@@ -587,7 +691,18 @@ fn compile_module(id: &str, module: &Module) -> Result<CompiledModule, RuleError
     })
 }
 
-fn default_error_body(status: StatusCode) -> String {
+/// A 4xx or 5xx status.
+fn error_status(id: &str, status: u16) -> Result<StatusCode, RuleError> {
+    StatusCode::from_u16(status)
+        .ok()
+        .filter(|s| s.is_client_error() || s.is_server_error())
+        .ok_or_else(|| RuleError::Status {
+            id: id.to_owned(),
+            status,
+        })
+}
+
+pub(crate) fn default_error_body(status: StatusCode) -> String {
     let reason = status.canonical_reason().unwrap_or("Error");
     format!(r#"{{"error":"{reason}","status":{}}}"#, status.as_u16())
 }
@@ -919,6 +1034,90 @@ mod tests {
             seed: Some(MAX_SEED + 1),
         };
         assert!(matches!(Rule::compile(&cfg), Err(RuleError::Seed { .. })));
+    }
+
+    #[test]
+    fn drop_and_timeout_rules_parse_and_validate() {
+        let parse =
+            |toml_src: &str| toml::from_str::<RuleConfig>(toml_src).map_err(|e| e.to_string());
+        let rule = parse("id = \"d\"\nmodule = \"drop\"\n").unwrap();
+        assert_eq!(
+            rule.module,
+            Module::Drop {
+                mode: DropMode::BeforeHeaders,
+                after_bytes: None
+            }
+        );
+        let rule = parse("id = \"d\"\nmodule = \"drop\"\nmode = \"mid_body\"\nafter_bytes = 512\n")
+            .unwrap();
+        assert_eq!(
+            rule.module,
+            Module::Drop {
+                mode: DropMode::MidBody,
+                after_bytes: Some(512)
+            }
+        );
+        assert_eq!(parse(&toml::to_string(&rule).unwrap()).unwrap(), rule);
+        assert!(
+            parse("id = \"d\"\nmodule = \"drop\"\nmode = \"hang\"\nafter_bytes = 5\n")
+                .unwrap_err()
+                .contains("only applies to `mode = \"mid_body\"`")
+        );
+        assert!(parse("id = \"d\"\nmodule = \"drop\"\nmode = \"sideways\"\n").is_err());
+
+        let rule = parse("id = \"t\"\nmodule = \"timeout\"\nafter_ms = 3000\n").unwrap();
+        assert_eq!(
+            rule.module,
+            Module::Timeout {
+                after_ms: 3000,
+                status: 504
+            }
+        );
+        assert_eq!(parse(&toml::to_string(&rule).unwrap()).unwrap(), rule);
+        assert!(
+            parse("id = \"t\"\nmodule = \"timeout\"\n")
+                .unwrap_err()
+                .contains("`after_ms` is required for timeout rules")
+        );
+        assert!(
+            parse("id = \"t\"\nmodule = \"timeout\"\nafter_ms = 5\nbody = \"x\"\n")
+                .unwrap_err()
+                .contains("`body` does not apply to timeout rules")
+        );
+
+        let compile = |module: Module| {
+            let mut cfg = rule.clone();
+            cfg.module = module;
+            Rule::compile(&cfg)
+        };
+        assert!(matches!(
+            compile(Module::Timeout {
+                after_ms: 0,
+                status: 504
+            }),
+            Err(RuleError::AfterMs { .. })
+        ));
+        assert!(matches!(
+            compile(Module::Timeout {
+                after_ms: MAX_DELAY_MS + 1,
+                status: 504
+            }),
+            Err(RuleError::AfterMs { .. })
+        ));
+        assert!(matches!(
+            compile(Module::Timeout {
+                after_ms: 10,
+                status: 200
+            }),
+            Err(RuleError::Status { status: 200, .. })
+        ));
+        assert!(matches!(
+            compile(Module::Drop {
+                mode: DropMode::MidBody,
+                after_bytes: Some(MAX_SEED + 1)
+            }),
+            Err(RuleError::AfterBytes { .. })
+        ));
     }
 
     #[test]

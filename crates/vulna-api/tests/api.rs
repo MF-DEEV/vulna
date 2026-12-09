@@ -768,3 +768,40 @@ async fn mutate_rules_go_through_the_api_and_the_file() {
         "{text}"
     );
 }
+
+#[tokio::test]
+async fn drop_and_timeout_rules_go_through_the_api_and_the_file() {
+    let api = Api::new("drop-timeout");
+    for rule in [
+        json!({ "id": "DRP-01", "module": "drop", "mode": "mid_body", "after_bytes": 512 }),
+        json!({ "id": "TMO-01", "module": "timeout", "after_ms": 3000 }),
+    ] {
+        let (status, body) = api.call("POST", "/api/rules", Some(rule)).await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+    }
+    let (_, rules) = api.call("GET", "/api/rules", None).await;
+    assert_eq!(rules[0]["mode"], "mid_body");
+    assert_eq!(rules[0]["after_bytes"], 512);
+    assert_eq!(rules[1]["status"], 504);
+    let text = std::fs::read_to_string(api.config.as_ref().unwrap()).unwrap();
+    assert!(text.contains("mode = \"mid_body\""), "{text}");
+    assert!(text.contains("after_ms = 3000"), "{text}");
+
+    let (status, body) = api
+        .call(
+            "PUT",
+            "/api/rules/TMO-01",
+            Some(json!({ "id": "TMO-01", "module": "timeout", "after_ms": 0 })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(body["error"].as_str().unwrap().contains("after_ms"));
+    let (status, _) = api
+        .call(
+            "PUT",
+            "/api/rules/DRP-01",
+            Some(json!({ "id": "DRP-01", "module": "drop", "mode": "hang", "after_bytes": 5 })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+}

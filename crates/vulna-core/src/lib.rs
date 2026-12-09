@@ -13,14 +13,15 @@
 //!
 //! A module that acts on the response (delay, status, body, throttling, cutting the
 //! stream) is a [`Module`] variant, an [`Effect`] and a layer added in [`pipeline`];
-//! the transport in `vulna-proxy` does not change. Modules that act on the
-//! connection itself, such as refusing connections (Offline) or resetting a socket
-//! before any response, will need a hook in the transport.
+//! the transport in `vulna-proxy` does not change. A module that has to close
+//! or hold the connection instead of answering leaves a [`ConnectionFate`] in
+//! the response, and the server acts on it.
 
 pub mod body;
 pub mod capture;
 pub mod codec;
 pub mod config;
+pub mod connection;
 pub mod engine;
 pub mod event;
 pub mod headers;
@@ -35,10 +36,13 @@ pub use capture::{
     Exchange,
 };
 pub use config::{CaptureConfig, Config, ConfigError, PanelConfig, ProxyConfig, UpstreamConfig};
+pub use connection::ConnectionFate;
 pub use engine::{Applied, Decision, Effect, Engine};
 pub use event::{
     AppliedModule, BodyOutcome, BodyState, EventSink, NoopSink, RequestEvent, Tee, UpstreamOutcome,
 };
 pub use layer::{Pipeline, pipeline};
 pub use mutate::{Mutation, MutationChange, MutationPreview, MutationReport};
-pub use rule::{HeaderMatch, Module, ModuleKind, Percent, Rule, RuleConfig, RuleError, RuleSet};
+pub use rule::{
+    DropMode, HeaderMatch, Module, ModuleKind, Percent, Rule, RuleConfig, RuleError, RuleSet,
+};

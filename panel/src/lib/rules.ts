@@ -1,3 +1,4 @@
+import type { DropMode } from "../bindings/DropMode";
 import type { ModuleKind } from "../bindings/ModuleKind";
 import type { Mutation } from "../bindings/Mutation";
 import type { RuleConfig } from "../bindings/RuleConfig";
@@ -7,7 +8,23 @@ export type LatencyRule = Extract<RuleConfig, { module: "latency" }>;
 export type ErrorRule = Extract<RuleConfig, { module: "error" }>;
 export type MutateRule = Extract<RuleConfig, { module: "mutate" }>;
 
-const PREFIX: Record<ModuleKind, string> = { latency: "LAT", error: "ERR", mutate: "MUT" };
+const PREFIX: Record<ModuleKind, string> = {
+  latency: "LAT",
+  error: "ERR",
+  drop: "DRP",
+  timeout: "TMO",
+  mutate: "MUT",
+};
+
+/** How a Drop module breaks the connection, with the Rack's labels. */
+export const DROP_MODES: readonly { value: DropMode; label: string }[] = [
+  { value: "before_headers", label: "before headers" },
+  { value: "mid_body", label: "mid-body" },
+  { value: "hang", label: "hang" },
+];
+
+/** Status codes offered by the Timeout module. */
+export const TIMEOUT_STATUSES = [504, 408, 503] as const;
 
 /** Every mutation, in the order the Rack lists them, with a short label. */
 export const MUTATIONS: readonly { kind: Mutation; label: string }[] = [
@@ -26,6 +43,8 @@ export const MAX_SEED = Number.MAX_SAFE_INTEGER;
 export const MODULE_NAME: Record<ModuleKind, string> = {
   latency: "Latency",
   error: "Error",
+  drop: "Drop",
+  timeout: "Timeout",
   mutate: "Mutate",
 };
 
@@ -52,6 +71,10 @@ export function defaultRule(kind: ModuleKind, id: string): RuleConfig {
       return { ...common, module: "latency", delay_ms: 500, jitter_ms: 100 };
     case "error":
       return { ...common, module: "error", status: 500, probability: 10 };
+    case "drop":
+      return { ...common, module: "drop", mode: "mid_body", probability: 10 };
+    case "timeout":
+      return { ...common, module: "timeout", after_ms: 5000, status: 504, probability: 10 };
     case "mutate":
       return {
         ...common,

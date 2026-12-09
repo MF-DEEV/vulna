@@ -25,8 +25,9 @@ started_at_ms: number, method: string,
  */
 path: string, upstream: string | null, upstream_status: number | null, 
 /**
- * Status the client actually received; empty when the client went away
- * before a response was sent.
+ * Status the client actually received; empty when no response was sent,
+ * because the client went away first or a Drop rule closed or held the
+ * connection.
  */
 status: number | null, upstream_ms: number, injected_ms: number, total_ms: number, applied: Array<AppliedModule>, error: string | null, 
 /**

@@ -89,6 +89,8 @@ describe("labels", () => {
     expect(chaosLabel(event({ body: cut }))).toBe("body cut off");
     const mutate = { ...slow, module: "mutate" as const, tag: "mutated 3" };
     expect(chaosLabel(event({ applied: [slow, mutate] }))).toBe("+1200ms · mutated 3");
+    const drop = { ...slow, module: "drop" as const, tag: "cut mid-body" };
+    expect(chaosLabel(event({ applied: [drop], body: cut }))).toBe("cut mid-body");
     expect(isFaulty(event({ body: cut }))).toBe(true);
     expect(isBroken(event({ body: cut }))).toBe(false);
     expect(isFaulty(event({ body: { ...cut, state: "abandoned" } }))).toBe(false);

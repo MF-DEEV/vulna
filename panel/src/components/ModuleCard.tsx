@@ -3,24 +3,29 @@ import type { RuleConfig } from "../bindings/RuleConfig";
 import { formatMs, formatPercent } from "../lib/events";
 import type { Field, Rack } from "../lib/rack";
 import {
+  DROP_MODES,
   ERROR_STATUSES,
+  TIMEOUT_STATUSES,
   MAX_SEED,
   MODULE_NAME,
   MUTATIONS,
   patchLabel,
   toggleMutation,
 } from "../lib/rules";
+import { Choice, type Option } from "./Choice";
 import { Fader } from "./Fader";
 import { Knob } from "./Knob";
 import { MutatePreview } from "./MutatePreview";
+import { WholeNumberField } from "./WholeNumberField";
 
 const METHODS = ["", "GET", "POST", "PUT", "PATCH", "DELETE"];
 
 /** The usual choices, plus whatever vulna.toml uses that isn't among them. */
-const statusChoices = (current: number): number[] =>
-  (ERROR_STATUSES as readonly number[]).includes(current)
-    ? [...ERROR_STATUSES]
-    : [...ERROR_STATUSES, current];
+const statusChoices = (usual: readonly number[], current: number): Option<number>[] =>
+  (usual.includes(current) ? usual : [...usual, current]).map((s) => ({
+    value: s,
+    label: String(s),
+  }));
 const methodChoices = (current: string | undefined): string[] =>
   current && !METHODS.includes(current) ? [...METHODS, current] : METHODS;
 
@@ -64,44 +69,10 @@ export function ModuleCard(props: {
   // turning it down never takes away the way back up.
   let delayMax = 5000;
   let jitterMax = 1000;
+  let afterMax = 30000;
   const grow = (current: number, value: number) => Math.max(current, value);
   const name = () => MODULE_NAME[props.rule.module];
   let openPreview: () => void = () => undefined;
-  const [seedError, setSeedError] = createSignal<string | null>(null);
-
-  /** An empty seed means random; anything but digits within range is refused. */
-  const commitSeed = (input: HTMLInputElement) => {
-    if (props.rule.module !== "mutate") return;
-    const text = input.value.trim();
-    const current = props.rule.seed;
-    setSeedError(null);
-    if (text === "") {
-      if (current !== undefined)
-        props.rack.edit(
-          id(),
-          "seed",
-          (r) => {
-            const next = { ...r };
-            if (next.module === "mutate") delete next.seed;
-            return next;
-          },
-          true,
-        );
-      return;
-    }
-    const seed = /^\d+$/.test(text) ? Number(text) : NaN;
-    if (!Number.isSafeInteger(seed) || seed > MAX_SEED) {
-      input.value = current === undefined ? "" : String(current);
-      setSeedError(`A seed is a whole number from 0 to ${String(MAX_SEED)}.`);
-      return;
-    }
-    // `007` is stored as 7; show it that way.
-    input.value = String(seed);
-    if (seed !== current) {
-      props.rack.edit(id(), "seed", (r) => (r.module === "mutate" ? { ...r, seed } : r), true);
-    }
-  };
-
   const commitPath = (input: HTMLInputElement) => {
     const path = input.value.trim() || "**";
     if (path !== props.rule.path) props.rack.edit(id(), "path", (r) => ({ ...r, path }), true);
@@ -173,55 +144,92 @@ export function ModuleCard(props: {
         <Show when={props.rule.module === "error" ? props.rule : null}>
           {(r) => (
             <div class="ctl">
-              <div
-                class="seg"
-                role="radiogroup"
-                aria-label={`${id()} status code`}
-                aria-describedby={errorId("status")}
-                onKeyDown={(ev) => {
-                  const choices = statusChoices(r().status);
-                  const index = choices.indexOf(r().status);
-                  const delta: Record<string, number> = {
-                    ArrowRight: 1,
-                    ArrowDown: 1,
-                    ArrowLeft: -1,
-                    ArrowUp: -1,
-                  };
-                  const step = delta[ev.key];
-                  if (step === undefined) return;
-                  ev.preventDefault();
-                  const status = choices[(index + step + choices.length) % choices.length];
-                  if (status === undefined) return;
+              <Choice
+                label={`${id()} status code`}
+                options={statusChoices(ERROR_STATUSES, r().status)}
+                value={r().status}
+                disabled={!props.online}
+                describedBy={errorId("status")}
+                onPick={(status) => {
                   props.rack.edit(id(), "status", (x) => ({ ...x, status }), true);
-                  // Captured now: with delegated events `currentTarget` changes later.
-                  const group = ev.currentTarget as HTMLElement;
-                  requestAnimationFrame(() => {
-                    group.querySelector<HTMLElement>(`[data-status="${String(status)}"]`)?.focus();
-                  });
                 }}
-              >
-                <For each={statusChoices(r().status)}>
-                  {(status) => (
-                    <button
-                      type="button"
-                      role="radio"
-                      data-status={status}
-                      aria-checked={r().status === status}
-                      tabIndex={r().status === status ? 0 : -1}
-                      disabled={!props.online}
-                      onClick={() => {
-                        props.rack.edit(id(), "status", (x) => ({ ...x, status }), true);
-                      }}
-                    >
-                      {status}
-                    </button>
-                  )}
-                </For>
-              </div>
+              />
               <span class="lbl" aria-hidden="true">
                 Status
               </span>
             </div>
+          )}
+        </Show>
+        <Show when={props.rule.module === "drop" ? props.rule : null}>
+          {(r) => (
+            <div class="ctl">
+              <Choice
+                label={`${id()} how the connection breaks`}
+                options={DROP_MODES}
+                value={r().mode}
+                disabled={!props.online}
+                describedBy={errorId("mode")}
+                onPick={(mode) => {
+                  props.rack.edit(
+                    id(),
+                    "mode",
+                    (x) => {
+                      if (x.module !== "drop") return x;
+                      const next = { ...x, mode };
+                      // `after_bytes` only goes with a mid-body cut.
+                      if (mode !== "mid_body") delete next.after_bytes;
+                      return next;
+                    },
+                    true,
+                  );
+                }}
+              />
+              <span class="lbl" aria-hidden="true">
+                Breaks
+              </span>
+            </div>
+          )}
+        </Show>
+        <Show when={props.rule.module === "timeout" ? props.rule : null}>
+          {(r) => (
+            <>
+              <Fader
+                label="After"
+                name={`${id()} gives up after`}
+                disabled={!props.online}
+                value={r().after_ms}
+                min={50}
+                max={(afterMax = grow(afterMax, r().after_ms))}
+                step={50}
+                format={formatMs}
+                describedBy={errorId("after")}
+                onChange={(v) => {
+                  props.rack.edit(id(), "after", (x) =>
+                    x.module === "timeout" ? { ...x, after_ms: v } : x,
+                  );
+                }}
+              />
+              <div class="ctl">
+                <Choice
+                  label={`${id()} status code`}
+                  options={statusChoices(TIMEOUT_STATUSES, r().status)}
+                  value={r().status}
+                  disabled={!props.online}
+                  describedBy={errorId("status")}
+                  onPick={(status) => {
+                    props.rack.edit(
+                      id(),
+                      "status",
+                      (x) => (x.module === "timeout" ? { ...x, status } : x),
+                      true,
+                    );
+                  }}
+                />
+                <span class="lbl" aria-hidden="true">
+                  Answers
+                </span>
+              </div>
+            </>
           )}
         </Show>
         <Show when={props.rule.module === "mutate" ? props.rule : null}>
@@ -311,6 +319,8 @@ export function ModuleCard(props: {
           <FieldError rack={props.rack} rule={props.rule} field="probability" />
           <FieldError rack={props.rack} rule={props.rule} field="mutations" />
           <FieldError rack={props.rack} rule={props.rule} field="rate" />
+          <FieldError rack={props.rack} rule={props.rule} field="mode" />
+          <FieldError rack={props.rack} rule={props.rule} field="after" />
         </div>
         <Show when={props.rule.module === "mutate" ? props.rule : null}>
           {(r) => (
@@ -401,38 +411,68 @@ export function ModuleCard(props: {
         <Show when={props.rule.module === "mutate" ? props.rule : null}>
           {(r) => (
             <>
-              <label class="lbl seed-l" for={`${id()}-seed`}>
-                Seed
-              </label>
-              <input
+              <WholeNumberField
                 id={`${id()}-seed`}
-                class="mono"
-                inputmode="numeric"
-                autocomplete="off"
+                label="Seed"
+                name={`${id()} seed`}
                 placeholder="random"
-                value={r().seed ?? ""}
-                aria-label={`${id()} seed`}
-                aria-describedby={`${id()}-seed-hint ${errorId("seed") ?? ""} ${seedError() ? `${id()}-seed-local` : ""}`.trim()}
-                aria-invalid={errorId("seed") || seedError() ? "true" : undefined}
+                hint="A seed makes every response change the same way."
+                noun="A seed"
+                max={MAX_SEED}
+                value={r().seed}
                 disabled={!props.online}
-                onChange={(ev) => {
-                  commitSeed(ev.currentTarget);
-                }}
-                onKeyDown={(ev) => {
-                  if (ev.key === "Enter") commitSeed(ev.currentTarget);
+                serverError={errorId("seed")}
+                onCommit={(seed) => {
+                  props.rack.edit(
+                    id(),
+                    "seed",
+                    (x) => {
+                      if (x.module !== "mutate") return x;
+                      const next = { ...x };
+                      if (seed === undefined) delete next.seed;
+                      else next.seed = seed;
+                      return next;
+                    },
+                    true,
+                  );
                 }}
               />
-              <p class="hint" id={`${id()}-seed-hint`}>
-                A seed makes every response change the same way.
-              </p>
               <FieldError rack={props.rack} rule={props.rule} field="seed" />
-              <Show when={seedError()}>
-                {(message) => (
-                  <p class="field-error" role="alert" id={`${id()}-seed-local`}>
-                    {message()}
-                  </p>
-                )}
-              </Show>
+            </>
+          )}
+        </Show>
+        <Show
+          when={props.rule.module === "drop" && props.rule.mode === "mid_body" ? props.rule : null}
+        >
+          {(r) => (
+            <>
+              <WholeNumberField
+                id={`${id()}-after-bytes`}
+                label="Cut after"
+                name={`${id()} bytes sent before the cut`}
+                placeholder="halfway"
+                hint="Body bytes sent before the cut. Empty: halfway through."
+                noun="A byte count"
+                max={MAX_SEED}
+                value={r().after_bytes}
+                disabled={!props.online}
+                serverError={errorId("afterBytes")}
+                onCommit={(after) => {
+                  props.rack.edit(
+                    id(),
+                    "afterBytes",
+                    (x) => {
+                      if (x.module !== "drop") return x;
+                      const next = { ...x };
+                      if (after === undefined) delete next.after_bytes;
+                      else next.after_bytes = after;
+                      return next;
+                    },
+                    true,
+                  );
+                }}
+              />
+              <FieldError rack={props.rack} rule={props.rule} field="afterBytes" />
             </>
           )}
         </Show>

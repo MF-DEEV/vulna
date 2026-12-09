@@ -24,6 +24,7 @@ use crate::{
     codec::{self, DecodeEnd},
     engine::Decision,
     mutate::{MAX_MUTATE_BYTES, Mutation, MutationReport, mutate_json},
+    rule::DropMode,
 };
 
 /// Bodies parsed at the same time. A parsed document takes many times its
@@ -63,7 +64,8 @@ struct Plan {
     mutations: Arc<[Mutation]>,
     rate: f64,
     seed: u64,
-    replaced: bool,
+    /// Why the app will not get the upstream's body, if it won't.
+    replaced: Option<&'static str>,
     head: bool,
 }
 
@@ -87,7 +89,18 @@ where
                 mutations: Arc::clone(mutations),
                 rate,
                 seed,
-                replaced: d.replacement().is_some(),
+                replaced: if d.timeout().is_some() {
+                    Some("a Timeout rule replaced the response")
+                } else if d.replacement().is_some() {
+                    Some("an Error rule replaced the response")
+                } else if matches!(
+                    d.drop_mode(),
+                    Some((DropMode::BeforeHeaders | DropMode::Hang, _))
+                ) {
+                    Some("a Drop rule kept the response from the app")
+                } else {
+                    None
+                },
                 head: req.method() == Method::HEAD,
             })
         });
@@ -124,8 +137,8 @@ fn skip(mut res: Response<ProxyBody>, reason: impl Into<String>) -> Response<Pro
 
 async fn mutate(res: Response<ProxyBody>, plan: Plan) -> Response<ProxyBody> {
     let status = res.status();
-    if plan.replaced {
-        return skip(res, "an Error rule replaced the response");
+    if let Some(reason) = plan.replaced {
+        return skip(res, reason);
     }
     if plan.head
         || status.is_informational()

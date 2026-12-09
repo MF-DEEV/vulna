@@ -1240,7 +1240,7 @@ input.fader:focus-visible {
   border: 1px solid var(--line-2);
   border-radius: 0;
 }
-.mod-patch .seed-l {
+.mod-patch .num-l {
   align-self: center;
 }
 .mod-patch .hint,

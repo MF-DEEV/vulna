@@ -920,3 +920,372 @@ async fn the_global_seed_reproduces_unseeded_mutations() {
     let (b, _) = mutated(rules(), "GET", "/api/user").await;
     assert_eq!(a.body(), b.body());
 }
+
+fn drop_rule(mode: crate::rule::DropMode, after_bytes: Option<u64>) -> RuleConfig {
+    rule("drop", Module::Drop { mode, after_bytes })
+}
+
+/// Sends `body` with the given status, with or without a content-length.
+fn sized(status: u16, body: &'static str, with_length: bool) -> Response<ProxyBody> {
+    let mut res = Response::new(if with_length {
+        body::full(body)
+    } else {
+        chunked_owned(body.as_bytes().chunks(4).map(<[u8]>::to_vec).collect())
+    });
+    *res.status_mut() = StatusCode::from_u16(status).unwrap();
+    if with_length {
+        res.headers_mut()
+            .insert("content-length", body.len().to_string().parse().unwrap());
+    }
+    res.extensions_mut().insert(UpstreamOutcome {
+        upstream: Some("api".into()),
+        status: Some(status),
+        elapsed: Duration::from_millis(1),
+        error: None,
+    });
+    res
+}
+
+async fn send(
+    rules: Vec<RuleConfig>,
+    method: &str,
+    upstream: impl Fn() -> Response<ProxyBody> + Clone + Send + 'static,
+) -> (Response<ProxyBody>, Arc<Recorder>) {
+    let (engine, _) = setup(rules);
+    let sink = Arc::new(Recorder::default());
+    let svc = pipeline(engine, Arc::clone(&sink) as Arc<dyn EventSink>).service(service_fn(
+        move |_: Request<ProxyBody>| {
+            let upstream = upstream.clone();
+            async move { Ok::<_, Infallible>(upstream()) }
+        },
+    ));
+    let res = svc
+        .oneshot(
+            Request::builder()
+                .method(method)
+                .uri("/api/x")
+                .body(body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    (res, sink)
+}
+
+/// Reads a body to its end or its error: the bytes, and the error if any.
+async fn drain(mut body: ProxyBody) -> (Vec<u8>, Option<String>) {
+    let mut out = Vec::new();
+    while let Some(frame) = body.frame().await {
+        match frame {
+            Ok(frame) => out.extend_from_slice(&frame.into_data().unwrap_or_default()),
+            Err(e) => return (out, Some(e.to_string())),
+        }
+    }
+    (out, None)
+}
+
+#[tokio::test(start_paused = true)]
+async fn drop_before_headers_and_hang_hand_the_connection_to_the_server() {
+    use crate::{connection::ConnectionFate, rule::DropMode};
+
+    for (mode, fate, text) in [
+        (
+            DropMode::BeforeHeaders,
+            ConnectionFate::Close,
+            "closed the connection",
+        ),
+        (
+            DropMode::Hang,
+            ConnectionFate::Hang,
+            "holding the connection",
+        ),
+    ] {
+        let (res, sink) = send(vec![drop_rule(mode, None)], "GET", || {
+            sized(200, r#"{"ok":true}"#, true)
+        })
+        .await;
+        assert_eq!(res.extensions().get::<ConnectionFate>(), Some(&fate));
+        let event = sink.recorded.lock().unwrap()[0].clone();
+        assert_eq!(event.status, None);
+        assert_eq!(
+            event.upstream_status,
+            Some(200),
+            "the upstream was still called"
+        );
+        assert!(event.error.unwrap().contains(text));
+        assert_eq!(event.body, None);
+        assert_eq!(event.applied[0].module, ModuleKind::Drop);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn drop_mid_body_cuts_halfway_or_after_the_given_bytes() {
+    use crate::rule::DropMode;
+
+    let body = "0123456789abcdef";
+    let (res, _) = send(vec![drop_rule(DropMode::MidBody, None)], "GET", move || {
+        sized(200, body, true)
+    })
+    .await;
+    assert_eq!(res.headers()["content-length"], "16");
+    let (bytes, error) = drain(res.into_body()).await;
+    assert_eq!(bytes, b"01234567");
+    assert_eq!(
+        error.as_deref(),
+        Some("Vulna cut the connection after sending 8 bytes")
+    );
+
+    let (res, sink) = send(
+        vec![drop_rule(DropMode::MidBody, Some(3))],
+        "GET",
+        move || sized(200, body, true),
+    )
+    .await;
+    let (bytes, _) = drain(res.into_body()).await;
+    assert_eq!(bytes, b"012");
+    let finished = sink.finished.lock().unwrap()[0].body.clone().unwrap();
+    assert_eq!(finished.state, BodyState::Failed);
+    assert_eq!(finished.bytes, 3);
+
+    // `after_bytes` past the end still holds back the last byte.
+    let (res, _) = send(
+        vec![drop_rule(DropMode::MidBody, Some(100))],
+        "GET",
+        move || sized(200, body, true),
+    )
+    .await;
+    assert_eq!(drain(res.into_body()).await.0.len(), 15);
+
+    // Without a length, everything but the end goes out.
+    let (res, sink) = send(vec![drop_rule(DropMode::MidBody, None)], "GET", move || {
+        sized(200, body, false)
+    })
+    .await;
+    assert_eq!(
+        sink.recorded.lock().unwrap()[0].applied[0].tag,
+        "cut before the end"
+    );
+    let (bytes, error) = drain(res.into_body()).await;
+    assert_eq!(bytes, body.as_bytes());
+    assert!(error.is_some());
+
+    // An empty body loses its length so the cut can show.
+    let (res, _) = send(vec![drop_rule(DropMode::MidBody, None)], "GET", || {
+        sized(200, "", true)
+    })
+    .await;
+    assert!(!res.headers().contains_key("content-length"));
+    assert!(drain(res.into_body()).await.1.is_some());
+}
+
+#[tokio::test(start_paused = true)]
+async fn drop_mid_body_without_a_body_closes_the_connection() {
+    use crate::{connection::ConnectionFate, rule::DropMode};
+
+    for (method, status) in [("HEAD", 200), ("GET", 204), ("GET", 304)] {
+        let (res, _) = send(
+            vec![drop_rule(DropMode::MidBody, None)],
+            method,
+            move || sized(status, "", false),
+        )
+        .await;
+        assert_eq!(
+            res.extensions().get::<ConnectionFate>(),
+            Some(&ConnectionFate::Close),
+            "{method} {status}"
+        );
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn timeout_answers_at_the_limit_whether_or_not_the_upstream_did() {
+    let timeout = |after_ms| {
+        rule(
+            "slow-gw",
+            Module::Timeout {
+                after_ms,
+                status: 504,
+            },
+        )
+    };
+
+    // The upstream answers after 5 ms; Vulna still waits for the full second.
+    let (engine, events) = setup(vec![timeout(1000)]);
+    let started = tokio::time::Instant::now();
+    let (status, body) = call(&engine, &events, "/api/x").await;
+    assert_eq!(status, StatusCode::GATEWAY_TIMEOUT);
+    assert_eq!(body, r#"{"error":"Gateway Timeout","status":504}"#);
+    assert_eq!(started.elapsed(), Duration::from_secs(1));
+    let e = events.lock().unwrap()[0].clone();
+    assert_eq!(e.upstream_status, Some(200));
+    assert_eq!(e.injected_ms, 995.0);
+    assert_eq!(e.applied[0].tag, "timeout 1000ms");
+
+    // The upstream is slower than the limit: it is abandoned.
+    let (engine, _) = setup(vec![timeout(50)]);
+    let sink = Arc::new(Recorder::default());
+    let svc = pipeline(engine, Arc::clone(&sink) as Arc<dyn EventSink>).service(service_fn(
+        |_: Request<ProxyBody>| async {
+            tokio::time::sleep(Duration::from_secs(3600)).await;
+            Ok::<_, Infallible>(sized(200, "late", true))
+        },
+    ));
+    let started = tokio::time::Instant::now();
+    let res = svc
+        .oneshot(
+            Request::get("/api/x")
+                .header("origin", "http://localhost:5173")
+                .body(body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(started.elapsed(), Duration::from_millis(50));
+    assert_eq!(res.status(), StatusCode::GATEWAY_TIMEOUT);
+    assert_eq!(
+        res.headers()["access-control-allow-origin"],
+        "http://localhost:5173"
+    );
+    let e = sink.recorded.lock().unwrap()[0].clone();
+    assert_eq!(e.upstream_status, None);
+    assert_eq!(e.injected_ms, 50.0);
+    assert!(e.error.unwrap().contains("had not answered after 50 ms"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn timeout_wins_over_error_and_latency_adds_to_it() {
+    let (engine, events) = setup(vec![
+        rule(
+            "gw",
+            Module::Timeout {
+                after_ms: 100,
+                status: 408,
+            },
+        ),
+        rule(
+            "boom",
+            Module::Error {
+                status: 500,
+                body: None,
+            },
+        ),
+        rule(
+            "slow",
+            Module::Latency {
+                delay_ms: 200,
+                jitter_ms: 0,
+            },
+        ),
+    ]);
+    let started = tokio::time::Instant::now();
+    let (status, _) = call(&engine, &events, "/api/x").await;
+    assert_eq!(status, StatusCode::REQUEST_TIMEOUT);
+    assert_eq!(started.elapsed(), Duration::from_millis(300));
+    assert_eq!(events.lock().unwrap()[0].injected_ms, 295.0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_cut_on_http_1_0_without_a_length_closes_before_the_headers() {
+    use crate::{connection::ConnectionFate, rule::DropMode};
+
+    let (engine, _) = setup(vec![drop_rule(DropMode::MidBody, None)]);
+    let sink = Arc::new(Recorder::default());
+    let svc = pipeline(engine, Arc::clone(&sink) as Arc<dyn EventSink>).service(service_fn(
+        |_: Request<ProxyBody>| async { Ok::<_, Infallible>(sized(200, "abcdefgh", false)) },
+    ));
+    let res = svc
+        .oneshot(
+            Request::get("/api/x")
+                .version(http::Version::HTTP_10)
+                .body(body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        res.extensions().get::<ConnectionFate>(),
+        Some(&ConnectionFate::Close)
+    );
+    assert_eq!(sink.recorded.lock().unwrap()[0].applied[0].tag, "dropped");
+}
+
+#[tokio::test(start_paused = true)]
+async fn tags_only_list_what_reached_the_app() {
+    use crate::rule::DropMode;
+
+    let error = || {
+        rule(
+            "boom",
+            Module::Error {
+                status: 500,
+                body: None,
+            },
+        )
+    };
+    let timeout = || {
+        rule(
+            "gw",
+            Module::Timeout {
+                after_ms: 100,
+                status: 408,
+            },
+        )
+    };
+    let tags = |sink: &Arc<Recorder>| -> Vec<String> {
+        sink.recorded.lock().unwrap()[0]
+            .applied
+            .iter()
+            .map(|a| a.tag.clone())
+            .collect()
+    };
+
+    // A timeout answers instead of the error, and the mutation never shows.
+    let (res, sink) = send(
+        vec![
+            timeout(),
+            error(),
+            rule("m", mutate(&[Mutation::Null], None)),
+        ],
+        "GET",
+        || sized(200, r#"{"a":1}"#, true),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::REQUEST_TIMEOUT);
+    assert_eq!(tags(&sink), ["timeout 100ms"]);
+    let report = sink.recorded.lock().unwrap()[0].mutation.clone().unwrap();
+    assert!(report.skipped.unwrap().contains("Timeout"));
+
+    // A dropped connection hides everything but the drop (and a delay).
+    let (_, sink) = send(
+        vec![
+            drop_rule(DropMode::BeforeHeaders, None),
+            error(),
+            timeout(),
+            rule(
+                "slow",
+                Module::Latency {
+                    delay_ms: 10,
+                    jitter_ms: 0,
+                },
+            ),
+        ],
+        "GET",
+        || sized(200, "x", true),
+    )
+    .await;
+    assert_eq!(tags(&sink), ["dropped", "timeout 100ms", "+10ms"]);
+
+    // Without a length, a cut point past the end can only be an upper bound.
+    let (_, sink) = send(vec![drop_rule(DropMode::MidBody, Some(500))], "GET", || {
+        sized(200, "0123456789", false)
+    })
+    .await;
+    assert_eq!(tags(&sink), ["cut by 500 B"]);
+
+    // A mid-body drop on a response without a body says it dropped it.
+    let (_, sink) = send(vec![drop_rule(DropMode::MidBody, None)], "GET", || {
+        sized(204, "", false)
+    })
+    .await;
+    assert_eq!(tags(&sink), ["dropped"]);
+}

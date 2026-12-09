@@ -59,6 +59,18 @@ async fn upstream_handler(req: Request<Incoming>) -> Result<Response<TestBody>, 
         return Ok(res);
     }
 
+    if req.uri().path() == "/slow" {
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        return Ok(Response::new(full("late")));
+    }
+
+    if req.uri().path() == "/big" {
+        return Ok(Response::builder()
+            .header("content-length", 256 * 1024)
+            .body(full(vec![b'x'; 256 * 1024]))
+            .unwrap());
+    }
+
     if req.uri().path() == "/count" {
         let mut body = req.into_body();
         let (mut bytes, mut frames) = (0usize, 0usize);
@@ -971,4 +983,209 @@ async fn a_body_cut_under_a_mutate_rule_still_delivers_what_arrived() {
     assert!(report.skipped.unwrap().contains("broke off"));
     assert_eq!(events[0].body.as_ref().unwrap().state, BodyState::Failed);
     assert_eq!(events[0].applied, []);
+}
+
+fn drop_rule(mode: vulna_core::DropMode, after_bytes: Option<u64>) -> RuleConfig {
+    rule("drop", "/api/**", 100.0, Module::Drop { mode, after_bytes })
+}
+
+/// Sends a raw HTTP/1.1 request and returns everything the proxy wrote back
+/// before closing, or `None` if nothing arrived within `wait`.
+async fn raw_get(addr: SocketAddr, path: &str, wait: Duration) -> Option<Vec<u8>> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+    stream
+        .write_all(
+            format!("GET {path} HTTP/1.1\r\nhost: x\r\nconnection: close\r\n\r\n").as_bytes(),
+        )
+        .await
+        .unwrap();
+    let mut out = Vec::new();
+    match tokio::time::timeout(wait, stream.read_to_end(&mut out)).await {
+        Ok(_) => Some(out),
+        Err(_) => None,
+    }
+}
+
+#[tokio::test]
+async fn drop_before_headers_closes_without_a_response() {
+    let h = Harness::with_http_upstream(
+        vec![drop_rule(vulna_core::DropMode::BeforeHeaders, None)],
+        0,
+    )
+    .await;
+    let written = raw_get(h.addr, "/api/orders", Duration::from_secs(2)).await;
+    assert_eq!(written.as_deref(), Some(&b""[..]), "nothing but a close");
+    // The connection is gone, but the proxy keeps serving.
+    let (status, _, _) = h.get("/health").await;
+    assert_eq!(status, StatusCode::OK);
+
+    let events = h.events();
+    assert_eq!(events[0].status, None);
+    assert_eq!(events[0].upstream_status, Some(200));
+    assert_eq!(events[0].applied[0].tag, "dropped");
+}
+
+#[tokio::test]
+async fn drop_mid_body_cuts_the_body_on_the_wire() {
+    let h =
+        Harness::with_http_upstream(vec![drop_rule(vulna_core::DropMode::MidBody, Some(10))], 0)
+            .await;
+    let written = raw_get(h.addr, "/api/orders", Duration::from_secs(2))
+        .await
+        .unwrap();
+    let text = String::from_utf8_lossy(&written);
+    let (head, body) = text.split_once("\r\n\r\n").unwrap();
+    assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+    let length: usize = head
+        .lines()
+        .find_map(|l| l.strip_prefix("content-length: "))
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert_eq!(body.len(), 10);
+    assert!(length > 10);
+
+    let events = h
+        .wait_for(|e| {
+            e.first()
+                .and_then(|e| e.body.as_ref())
+                .is_some_and(|b| b.state != BodyState::Streaming)
+        })
+        .await;
+    let body = events[0].body.clone().unwrap();
+    assert_eq!(body.state, BodyState::Failed);
+    assert_eq!(body.bytes, 10);
+    assert_eq!(
+        body.error.as_deref(),
+        Some("Vulna cut the connection after sending 10 bytes")
+    );
+}
+
+#[tokio::test]
+async fn drop_hang_holds_the_connection_and_logs_right_away() {
+    let h = Harness::with_http_upstream(vec![drop_rule(vulna_core::DropMode::Hang, None)], 0).await;
+    let started = Instant::now();
+    assert_eq!(
+        raw_get(h.addr, "/api/orders", Duration::from_millis(500)).await,
+        None,
+        "nothing may arrive"
+    );
+    assert!(started.elapsed() >= Duration::from_millis(500));
+    // Logged while the connection is still held, not only when the app gives up.
+    let events = h.events();
+    assert_eq!(events.len(), 1);
+    assert!(events[0].error.as_deref().unwrap().contains("holding"));
+    assert_eq!(events[0].applied[0].tag, "hung");
+}
+
+#[tokio::test]
+async fn timeout_holds_a_fast_answer_until_the_limit() {
+    let h = Harness::with_http_upstream(
+        vec![rule(
+            "gw",
+            "/sse",
+            100.0,
+            Module::Timeout {
+                after_ms: 300,
+                status: 504,
+            },
+        )],
+        0,
+    )
+    .await;
+    // `/sse` answers at once; the timeout still holds it to 300 ms.
+    let (status, body, took) = h.get("/sse").await;
+    assert_eq!(status, StatusCode::GATEWAY_TIMEOUT);
+    assert!(body.contains("Gateway Timeout"));
+    assert!(took >= Duration::from_millis(300), "{took:?}");
+    assert!(took < Duration::from_millis(1000), "{took:?}");
+    let e = &h.events()[0];
+    assert_eq!(e.upstream_status, Some(200));
+    assert_eq!(e.applied[0].tag, "timeout 300ms");
+}
+
+#[tokio::test]
+async fn timeout_abandons_a_slow_upstream_and_lets_the_page_read_it() {
+    let h = Harness::with_http_upstream(
+        vec![rule(
+            "gw",
+            "/slow",
+            100.0,
+            Module::Timeout {
+                after_ms: 300,
+                status: 504,
+            },
+        )],
+        0,
+    )
+    .await;
+    let req = Request::get(h.url("/slow"))
+        .header("origin", "http://localhost:5173")
+        .body(Full::default())
+        .unwrap();
+    let (res, took) = h.request(req).await;
+    assert_eq!(res.status(), StatusCode::GATEWAY_TIMEOUT);
+    assert!(took < Duration::from_millis(1500), "{took:?}");
+    assert_eq!(
+        res.headers()["access-control-allow-origin"],
+        "http://localhost:5173"
+    );
+    assert_eq!(res.headers()["access-control-allow-credentials"], "true");
+    let e = &h.events()[0];
+    assert_eq!(e.upstream_status, None);
+    assert!(e.error.as_deref().unwrap().contains("had not answered"));
+}
+
+#[tokio::test]
+async fn a_large_cut_delivers_every_byte_up_to_the_cut() {
+    let cut = rule(
+        "cut",
+        "/big",
+        100.0,
+        Module::Drop {
+            mode: vulna_core::DropMode::MidBody,
+            after_bytes: None,
+        },
+    );
+    let h = Harness::with_http_upstream(vec![cut], 0).await;
+    for http2 in [false, true] {
+        let client = Client::builder(TokioExecutor::new())
+            .http2_only(http2)
+            .build_http::<Full<Bytes>>();
+        let res = client
+            .request(Request::get(h.url("/big")).body(Full::default()).unwrap())
+            .await
+            .unwrap();
+        let mut body = res.into_body();
+        let mut received = 0;
+        // A slow reader, so the proxy still holds bytes when it reaches the cut.
+        while let Some(Ok(frame)) = body.frame().await {
+            received += frame.into_data().map_or(0, |d| d.len());
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+        assert_eq!(received, 128 * 1024, "http2: {http2}");
+    }
+}
+
+#[tokio::test]
+async fn shutdown_lets_go_of_held_connections() {
+    let h = Harness::with_http_upstream(vec![drop_rule(vulna_core::DropMode::Hang, None)], 0).await;
+    let addr = h.addr;
+    let held = tokio::spawn(async move { raw_get(addr, "/api/x", Duration::from_secs(10)).await });
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let started = Instant::now();
+    drop(h);
+    let written = held.await.unwrap();
+    assert_eq!(
+        written.as_deref(),
+        Some(&b""[..]),
+        "closed without an answer"
+    );
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "{:?}",
+        started.elapsed()
+    );
 }

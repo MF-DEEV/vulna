@@ -1,6 +1,6 @@
 # Vulna
 
-Vulna is a local reverse proxy for breaking your app's API traffic on purpose. You put it between your app and its API, add latency, return 500s or mangle the JSON it sends back, and watch how the app copes. A web panel shows the traffic live. Dropped connections, slow networks and offline mode are planned; see the roadmap in [docs/PLAN.md](docs/PLAN.md).
+Vulna is a local reverse proxy for breaking your app's API traffic on purpose. You put it between your app and its API, add latency, return 500s, drop connections, time out, or mangle the JSON it sends back, and watch how the app copes. A web panel shows the traffic live. Slow networks and offline mode are planned; see the roadmap in [docs/PLAN.md](docs/PLAN.md).
 
 ```
 vulna --target https://api.example.com
@@ -51,6 +51,21 @@ header = { name = "x-beta", value = "1" }  # optional
 enabled = true            # the default
 
 [[rule]]
+id = "flaky-upload"
+module = "drop"
+path = "/api/upload"
+probability = 20
+mode = "mid_body"         # before_headers (the default), mid_body or hang
+after_bytes = 1024        # mid_body only; halfway through when left out
+
+[[rule]]
+id = "slow-gateway"
+module = "timeout"
+path = "/api/search"
+after_ms = 5000           # give up 5 s after the request arrived
+status = 504              # the default; any 4xx or 5xx
+
+[[rule]]
 id = "profile-junk"
 module = "mutate"
 path = "/api/user/*"
@@ -61,6 +76,30 @@ seed = 7                  # optional: change every response the same way
 ```
 
 Vulna starts in SAFE mode and passes traffic through untouched. Start it with `--arm` (or set `armed = true`) to apply the rules. Each rule rolls its own probability, and at most one rule per module fires on a request, so a request can be both slow and failing. The injected error still goes to the upstream first, so the log shows what the upstream answered next to what your app got. CORS headers from the upstream are kept on injected errors, and rules without a `method` leave CORS preflights alone, so a browser app sees the real status instead of a network error. Unknown or misspelled keys in `vulna.toml` are an error.
+
+## Drop and Timeout
+
+A Drop rule breaks the connection instead of the response. The request still reaches the upstream first, so it looks like an answer that got lost on its way back, the same as for Error. There are three modes:
+
+- `before_headers` closes the connection without writing anything. curl reports "empty reply from server", Node "socket hang up", and a browser a network error. Clients retry a request whose reused keep-alive connection closes without a reply (curl and browsers do it even for POST), so the upstream can see such a request twice, and with a `probability` below 100 the retry may get through.
+- `mid_body` sends the headers and part of the body, then closes the connection. With a `content-length`, the cut comes halfway (or after `after_bytes`, and always at least one byte short), so the app gets a body shorter than announced. Without one, every byte goes out (up to `after_bytes`, if set) but the end of the chunked body never does. The log tags it `cut by N B` or `cut before the end`. An endless stream (server-sent events, say) is therefore only cut with `after_bytes`. Vulna waits a second after the last byte before cutting, so the connection can write it out. A client that reads more slowly than that may get fewer bytes than the log says were sent. A response that has no body (HEAD, 204, 304), or a body of unknown length to an HTTP/1.0 client, is closed before the headers instead, since a cut couldn't be seen there.
+- `hang` keeps the connection open and never answers. The request shows up in the log as soon as Vulna starts holding it, and the app waits until it gives up. Vulna lets go after 10 minutes, or when it shuts down.
+
+Over HTTP/2 (h2c), closing and cutting reset only that request's stream, and the connection carries on.
+
+A Timeout rule gives up `after_ms` after the request arrived and answers `status` (504 Gateway Timeout by default). The answer is a small JSON error, `{"error":"Gateway Timeout","status":504}`, sent with `cache-control: no-store`. It's what a gateway in front of a slow backend does.
+- If the upstream answers in time, its response is held until the limit and then replaced, and the log shows what it answered.
+- If it doesn't, Vulna stops waiting for it and lets that request go.
+- The answer keeps the upstream's CORS headers. When there are none (the upstream never answered, or couldn't be reached), it allows the request's `Origin`, credentials included, so a browser app sees the status and not a CORS error.
+
+When several kinds fire on one request:
+- Timeout's answer replaces Error's.
+- Latency adds its delay on top of Drop or Timeout, and a Timeout's wait still happens before a Drop closes or holds the connection.
+- Drop applies to whatever comes back from below. A `mid_body` cut can land in a Timeout or Error answer or in a mutated body. `before_headers` and `hang` mean nothing reaches the app at all.
+- Mutate steps aside when Error, Timeout or a closing Drop means its body would never be seen.
+- The log tags only what the app actually got.
+
+With capture on, Error, Timeout and Drop still read the upstream's body in the background, so the drawer shows what the upstream sent.
 
 ## Mutate
 
@@ -75,7 +114,7 @@ A Mutate rule corrupts JSON responses. Each time it fires it changes about `rate
 | `long_string` | a string becomes at least 10,000 characters long, and always longer than it was |
 | `odd_chars` | a string gets emoji, a right-to-left override, zero-width spaces, combining marks, quotes and markup, or a NUL mixed in |
 
-Only bodies with a JSON `content-type` (`application/json`, `text/json` or `*+json`) are touched. Everything else passes through as is, and so do bodies over 4 MiB, bodies that are not valid JSON or use an encoding Vulna can't decode (zstd), bodies that break off or are still streaming after 10 s, HEAD, 204, 206 and 304 responses, and responses an Error rule replaced. Nothing outside the changed values moves: key order, duplicate keys and numbers are written back exactly as the upstream sent them, only without whitespace. When a key appears twice, only the last one (the one parsers keep) is changed, and it is never removed, since that would uncover the earlier one. A gzip, deflate or br body is decoded first and sent uncompressed. A mutated response gets a new `content-length` and `cache-control: no-store`, and loses the upstream's `etag`, `last-modified`, `expires`, `age`, `trailer` and digest headers, so no cache keeps the corrupted copy. At most 500 values change per response, spread over the whole body, and changes that would make the body more than 2 MiB bigger are skipped. Documents nested more than 128 levels deep are left alone.
+Only bodies with a JSON `content-type` (`application/json`, `text/json` or `*+json`) are touched. Everything else passes through as is, and so do bodies over 4 MiB, bodies that are not valid JSON or use an encoding Vulna can't decode (zstd), bodies that break off or are still streaming after 10 s, HEAD, 204, 206 and 304 responses, and responses that an Error or Timeout rule replaced or a Drop rule kept from the app. Nothing outside the changed values moves: key order, duplicate keys and numbers are written back exactly as the upstream sent them, only without whitespace. When a key appears twice, only the last one (the one parsers keep) is changed, and it is never removed, since that would uncover the earlier one. A gzip, deflate or br body is decoded first and sent uncompressed. A mutated response gets a new `content-length` and `cache-control: no-store`, and loses the upstream's `etag`, `last-modified`, `expires`, `age`, `trailer` and digest headers, so no cache keeps the corrupted copy. At most 500 values change per response, spread over the whole body, and changes that would make the body more than 2 MiB bigger are skipped. Documents nested more than 128 levels deep are left alone.
 
 Without a `seed` on the rule, the changes come from the global `seed` (when set), so a run with the same requests in the same order is reproducible. With one, every response changes the same way. The order of `mutations` doesn't matter. The log tags a mutated request `mutated 3`, and the detail drawer lists the changed values by JSON pointer (`/user/name null`), the first 50 of them. If a Mutate rule matched but had nothing to change (not JSON, say), the drawer says why and the request counts as untouched.
 
@@ -83,7 +122,7 @@ WebSockets and server-sent events are passed through. A request is logged when i
 
 ## Body capture
 
-Pass `--capture` (or set `[capture] enabled = true`, or flip it in the panel) and Vulna keeps the headers and bodies of each request: what the app sent, what the upstream answered, and what the app received. It keeps the first 64 KiB of each body (`max_body_kb`) and counts the rest. When an Error rule replaces a response, Vulna still reads the upstream's body in the background, so the drawer can show both. Bodies compressed with gzip, deflate or br are decoded for display; other encodings, such as zstd, are shown as base64. Captures for all requests share a 64 MiB budget, and the oldest finished ones are dropped first when it fills up. Capture applies to requests that start after it is turned on, and like ARM it is never saved to `vulna.toml`. Captured headers include `Authorization` and cookies, and the API that serves them has no login, so keep the panel on `127.0.0.1` while capture is on.
+Pass `--capture` (or set `[capture] enabled = true`, or flip it in the panel) and Vulna keeps the headers and bodies of each request: what the app sent, what the upstream answered, and what the app received. It keeps the first 64 KiB of each body (`max_body_kb`) and counts the rest. When an Error, Timeout or Drop rule keeps the upstream's response from the app, Vulna still reads its body in the background, so the drawer can show both. Bodies compressed with gzip, deflate or br are decoded for display; other encodings, such as zstd, are shown as base64. Captures for all requests share a 64 MiB budget, and the oldest finished ones are dropped first when it fills up. Capture applies to requests that start after it is turned on, and like ARM it is never saved to `vulna.toml`. Captured headers include `Authorization` and cookies, and the API that serves them has no login, so keep the panel on `127.0.0.1` while capture is on.
 
 ## Panel
 
@@ -93,7 +132,7 @@ Open `http://localhost:8090` while Vulna runs. The Monitor view shows:
 - a log you can filter and freeze
 - a detail drawer with the original and delivered status, upstream time next to the delay Vulna added, the rule that fired, and, with body capture on, the body the upstream sent next to the body the app received, with changed lines marked `-` and `+`
 
-The Rack view edits the rules live: every rule is a module with a fader, knobs, a status picker, a method and path, an on/off switch and a remove button. A Mutate module has a switch per mutation, a knob for the share of values it changes, a seed field, and "Preview on a sample", which runs the module's settings on a JSON document you can edit and shows it before and after; a seed you like can be kept on the module from there. "Add module" adds a Latency, Error or Mutate module. Changes apply to the running proxy right away and are saved to the config file (unless you pass `--no-save`). If a change is refused (an invalid path, or a file edited by hand), the reason shows next to the control and the module goes back to what Vulna actually runs. The ARM switch in the top bar turns rule application on and off, and ⌘K (Ctrl K) opens a command palette for the common actions.
+The Rack view edits the rules live: every rule is a module with a fader, knobs, a status picker, a method and path, an on/off switch and a remove button. A Mutate module has a switch per mutation, a knob for the share of values it changes, a seed field, and "Preview on a sample", which runs the module's settings on a JSON document you can edit and shows it before and after; a seed you like can be kept on the module from there. A Drop module picks how the connection breaks, with a "cut after" field for `mid_body`, and a Timeout module has a fader for the limit and a status picker. "Add module" adds a Latency, Error, Drop, Timeout or Mutate module. Changes apply to the running proxy right away and are saved to the config file (unless you pass `--no-save`). If a change is refused (an invalid path, or a file edited by hand), the reason shows next to the control and the module goes back to what Vulna actually runs. The ARM switch in the top bar turns rule application on and off, and ⌘K (Ctrl K) opens a command palette for the common actions.
 
 Broken requests always carry a text tag, so nothing depends on colour. A body that broke off is tagged `body cut off` in the log even when no module fired. ⌘K also turns body capture on and off. The panel works from about 400 px wide and with the keyboard alone: arrow keys move through the log, and knobs and faders take arrows, Page Up/Down, Home and End as well as dragging and the scroll wheel.
 

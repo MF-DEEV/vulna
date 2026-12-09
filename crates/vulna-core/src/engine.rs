@@ -17,7 +17,7 @@ use rand::{Rng, RngExt, SeedableRng, rngs::StdRng};
 use crate::{
     capture::{CaptureSettings, CaptureUsage, DEFAULT_MAX_BODY_BYTES, MAX_BODY_BYTES},
     mutate::Mutation,
-    rule::{CompiledModule, ModuleKind, Percent, RuleSet},
+    rule::{CompiledModule, DropMode, ModuleKind, Percent, RuleSet},
 };
 
 /// The concrete effect of a fired rule, with randomness already resolved.
@@ -27,6 +27,16 @@ pub enum Effect {
     Replace {
         status: StatusCode,
         body: Bytes,
+    },
+    /// Break the connection.
+    Drop {
+        mode: DropMode,
+        after_bytes: Option<u64>,
+    },
+    /// Answer `status` once `after` has passed since the request arrived.
+    Timeout {
+        after: Duration,
+        status: StatusCode,
     },
     /// Corrupt a JSON body, changing about `rate` (0.0..=1.0) of its values,
     /// with randomness from `seed`.
@@ -58,6 +68,14 @@ impl Applied {
             Effect::Delay(d) => format!("+{}ms", d.as_millis()),
             Effect::Replace { status, .. } => status.as_str().to_owned(),
             Effect::Mutate { .. } => "mutated".to_owned(),
+            // The observer replaces these with what actually happened.
+            Effect::Drop { mode, .. } => match mode {
+                DropMode::BeforeHeaders => "dropped",
+                DropMode::MidBody => "cut mid-body",
+                DropMode::Hang => "hung",
+            }
+            .to_owned(),
+            Effect::Timeout { after, .. } => format!("timeout {}ms", after.as_millis()),
         }
     }
 }
@@ -103,6 +121,24 @@ impl Decision {
     pub fn replacement(&self) -> Option<(StatusCode, &Bytes)> {
         self.applied.iter().find_map(|a| match &a.effect {
             Effect::Replace { status, body } => Some((*status, body)),
+            _ => None,
+        })
+    }
+
+    /// How to break the connection, if a Drop rule fired.
+    #[must_use]
+    pub fn drop_mode(&self) -> Option<(DropMode, Option<u64>)> {
+        self.applied.iter().find_map(|a| match a.effect {
+            Effect::Drop { mode, after_bytes } => Some((mode, after_bytes)),
+            _ => None,
+        })
+    }
+
+    /// When to give up and what to answer, if a Timeout rule fired.
+    #[must_use]
+    pub fn timeout(&self) -> Option<(Duration, StatusCode)> {
+        self.applied.iter().find_map(|a| match a.effect {
+            Effect::Timeout { after, status } => Some((after, status)),
             _ => None,
         })
     }
@@ -247,6 +283,8 @@ impl Engine {
                     status: *status,
                     body: Bytes::copy_from_slice(body.as_bytes()),
                 },
+                &CompiledModule::Drop { mode, after_bytes } => Effect::Drop { mode, after_bytes },
+                &CompiledModule::Timeout { after, status } => Effect::Timeout { after, status },
                 CompiledModule::Mutate {
                     mutations,
                     rate,

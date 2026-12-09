@@ -53,4 +53,16 @@ describe("rules", () => {
     expect(toggleMutation(["null", "odd_chars"], "null")).toEqual(["odd_chars"]);
     expect(toggleMutation(["odd_chars"], "odd_chars")).toEqual(["odd_chars"]);
   });
+
+  test("new Drop and Timeout modules start off", () => {
+    expect(nextId("drop", [])).toBe("DRP-01");
+    expect(nextId("timeout", [])).toBe("TMO-01");
+    const drop = defaultRule("drop", "DRP-01");
+    const timeout = defaultRule("timeout", "TMO-01");
+    expect(drop.enabled || timeout.enabled).toBe(false);
+    if (drop.module !== "drop" || timeout.module !== "timeout") throw new Error("kinds");
+    expect(drop.mode).toBe("mid_body");
+    expect(timeout.after_ms).toBe(5000);
+    expect(timeout.status).toBe(504);
+  });
 });

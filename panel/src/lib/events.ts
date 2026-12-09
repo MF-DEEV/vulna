@@ -24,7 +24,8 @@ export function bodyLabel(e: RequestEvent): string | null {
 
 /** Text label for the log's chaos column. Never empty for a broken request. */
 export function chaosLabel(e: RequestEvent): string {
-  const body = bodyLabel(e);
+  // A Drop rule's own tag already says the body was cut.
+  const body = e.applied.some((a) => a.module === "drop") ? null : bodyLabel(e);
   if (e.applied.length > 0)
     return [...e.applied.map(moduleTag), ...(body ? [body] : [])].join(" · ");
   if (e.status === null) return "client left";
