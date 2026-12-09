@@ -1,0 +1,235 @@
+# Vulna's settings for the Halftone shop. Start the shop with `bun start`,
+# then run `vulna` in this folder and open http://localhost:8090.
+#
+# Every rule starts switched off. Arm Vulna, switch one on in the Rack and
+# see what the shop does. The README walks through them.
+
+[proxy]
+listen = "127.0.0.1:8080"
+
+[panel]
+listen = "127.0.0.1:8090"
+
+[capture]
+enabled = true
+
+[frontend]
+url = "http://127.0.0.1:5173"
+listen = "127.0.0.1:8070"
+
+[[upstream]]
+name = "shop-api"
+url = "http://127.0.0.1:3000"
+
+# The catalogue takes its time. Watch the skeletons.
+[[rule]]
+id = "slow-catalog"
+module = "latency"
+method = "GET"
+path = "/api/products"
+delay_ms = 1500
+jitter_ms = 500
+enabled = false
+
+# Search answers come back in any order.
+[[rule]]
+id = "search-jitter"
+module = "latency"
+method = "GET"
+path = "/api/products"
+delay_ms = 100
+jitter_ms = 900
+enabled = false
+
+[[rule]]
+id = "catalog-500"
+module = "error"
+method = "GET"
+path = "/api/products"
+status = 500
+enabled = false
+
+# Retried twice, then the shop gives up.
+[[rule]]
+id = "catalog-busy"
+module = "error"
+method = "GET"
+path = "/api/products"
+status = 503
+probability = 50
+enabled = false
+
+[[rule]]
+id = "catalog-cut"
+module = "drop"
+method = "GET"
+path = "/api/products"
+mode = "mid_body"
+enabled = false
+
+[[rule]]
+id = "product-hang"
+module = "drop"
+method = "GET"
+path = "/api/products/*"
+mode = "hang"
+enabled = false
+
+[[rule]]
+id = "reviews-hang"
+module = "drop"
+method = "GET"
+path = "/api/products/*/reviews"
+mode = "hang"
+enabled = false
+
+[[rule]]
+id = "product-junk"
+module = "mutate"
+method = "GET"
+path = "/api/products/*"
+mutations = ["null", "wrong_type"]
+rate = 50
+enabled = false
+
+[[rule]]
+id = "catalog-junk"
+module = "mutate"
+method = "GET"
+path = "/api/products"
+mutations = ["null", "wrong_type", "missing_key"]
+rate = 15
+enabled = false
+
+[[rule]]
+id = "checkout-slow"
+module = "latency"
+method = "POST"
+path = "/api/orders"
+delay_ms = 3000
+enabled = false
+
+# The order reaches the shop's API, then the answer is lost on the way back.
+[[rule]]
+id = "checkout-502"
+module = "error"
+method = "POST"
+path = "/api/orders"
+status = 502
+enabled = false
+
+[[rule]]
+id = "checkout-timeout"
+module = "timeout"
+method = "POST"
+path = "/api/orders"
+after_ms = 16000
+enabled = false
+
+[[rule]]
+id = "slow-images"
+module = "bandwidth"
+path = "/img/**"
+profile = "edge"
+enabled = false
+
+[[rule]]
+id = "images-404"
+module = "error"
+path = "/img/**"
+status = 404
+probability = 40
+enabled = false
+
+[[rule]]
+id = "api-down"
+module = "offline"
+enabled = false
+
+# A busy sale: everything slows down, then the catalogue starts turning
+# people away and checkout crawls, then it calms down again.
+[[scenario]]
+id = "flash-sale"
+name = "Flash sale"
+description = "Slow pages, then 429s on the catalogue and a crawling checkout, then calm."
+length_ms = 60000
+
+[[scenario.block]]
+name = "rush"
+track = "network"
+start_ms = 0
+duration_ms = 45000
+module = "latency"
+method = "GET"
+path = "/api/**"
+delay_ms = 600
+jitter_ms = 400
+
+[[scenario.block]]
+name = "turned away"
+track = "api"
+start_ms = 15000
+duration_ms = 20000
+module = "error"
+method = "GET"
+path = "/api/products"
+status = 429
+probability = 40
+
+[[scenario.block]]
+name = "checkout crawl"
+track = "data"
+start_ms = 15000
+duration_ms = 30000
+rules = ["checkout-slow"]
+
+# A train ride with the shop open: 3G, a tunnel, then EDGE, over and over.
+[[scenario]]
+id = "train-ride"
+name = "Train ride"
+description = "3G, a 10 s tunnel, then EDGE. Loops."
+loop = true
+
+[[scenario.block]]
+name = "3g"
+track = "network"
+start_ms = 0
+duration_ms = 20000
+module = "bandwidth"
+profile = "3g"
+
+[[scenario.block]]
+name = "tunnel"
+track = "network"
+start_ms = 20000
+duration_ms = 10000
+module = "offline"
+
+[[scenario.block]]
+name = "edge"
+track = "network"
+start_ms = 30000
+duration_ms = 20000
+module = "bandwidth"
+profile = "edge"
+
+# A release that went out with a bug: product pages get broken data while
+# the reviews service restarts.
+[[scenario]]
+id = "bad-release"
+name = "Bad release"
+description = "Broken product data and a reviews service that hangs, for 30 s."
+
+[[scenario.block]]
+name = "broken data"
+track = "data"
+start_ms = 0
+duration_ms = 30000
+rules = ["product-junk"]
+
+[[scenario.block]]
+name = "reviews down"
+track = "api"
+start_ms = 5000
+duration_ms = 20000
+rules = ["reviews-hang"]
