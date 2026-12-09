@@ -1,4 +1,26 @@
+import {
+  IconAdjustmentsHorizontal,
+  IconChevronRight,
+  IconDeviceMobile,
+  IconDownload,
+  IconFileImport,
+  IconFileText,
+  IconGauge,
+  IconLayoutDashboard,
+  IconPlayerPause,
+  IconPlayerPlay,
+  IconPlayerStop,
+  IconPower,
+  IconSearch,
+  IconShield,
+  IconSparkles,
+  IconTimeline,
+} from "@tabler/icons-solidjs";
 import { createEffect, createMemo, createSignal, For, onCleanup, onMount, Show } from "solid-js";
+import { Dynamic } from "solid-js/web";
+import type { ModuleKind } from "../bindings/ModuleKind";
+import { MODULE_ICON } from "./ui/moduleIcons";
+import type { Icon } from "./ui/StatusChip";
 
 export interface Command {
   id: string;
@@ -19,6 +41,33 @@ export function matchCommands(commands: readonly Command[], query: string): Comm
 }
 
 export const isMac = () => /Mac|iPhone|iPad/.test(navigator.platform);
+
+const ICONS: Record<string, Icon> = {
+  "scenario-pause": IconPlayerPause,
+  "scenario-resume": IconPlayerPlay,
+  "scenario-stop": IconPlayerStop,
+  arm: IconShield,
+  capture: IconFileText,
+  motion: IconSparkles,
+  har: IconDownload,
+  monitor: IconLayoutDashboard,
+  device: IconDeviceMobile,
+  rack: IconAdjustmentsHorizontal,
+  scenarios: IconTimeline,
+  "import-scenario": IconFileImport,
+};
+
+/** An icon for a command, from its id. Decorative: the label says what it does. */
+export function commandIcon(id: string): Icon {
+  if (Object.hasOwn(ICONS, id)) return ICONS[id] ?? IconChevronRight;
+  const kind = id.slice(4);
+  if (id.startsWith("add-") && Object.hasOwn(MODULE_ICON, kind))
+    return MODULE_ICON[kind as ModuleKind];
+  if (id.startsWith("scenario-play-")) return IconPlayerPlay;
+  if (id.startsWith("profile-")) return IconGauge;
+  if (id.startsWith("toggle-")) return IconPower;
+  return IconChevronRight;
+}
 
 /**
  * ⌘K / Ctrl+K: a filterable list of actions in a modal dialog. The input is a
@@ -96,26 +145,41 @@ export function CommandPalette(props: {
           if (ev.target === dialog) close();
         }}
       >
-        <input
-          ref={input}
-          class="mono"
-          role="combobox"
-          aria-expanded="true"
-          aria-controls="palette-list"
-          aria-autocomplete="list"
-          aria-activedescendant={
-            results()[activeIndex()] ? `cmd-${results()[activeIndex()]?.id ?? ""}` : undefined
-          }
-          aria-label="Type a command"
-          placeholder="Type a command"
-          value={query()}
-          onInput={(ev) => {
-            setQuery(ev.currentTarget.value);
-            setActive(0);
+        {/* A click beside the input (the icon, the esc cap) keeps typing in it. */}
+        <div
+          class="palette-search"
+          onMouseDown={(ev) => {
+            if (ev.target === input) return;
+            ev.preventDefault();
+            input.focus();
           }}
-          onKeyDown={onInputKey}
-        />
-        <ul id="palette-list" role="listbox" aria-label="Commands">
+        >
+          <IconSearch size={18} strokeWidth={1.5} aria-hidden="true" />
+          <input
+            ref={input}
+            class="mono"
+            role="combobox"
+            aria-expanded={results().length > 0}
+            aria-controls="palette-list"
+            aria-autocomplete="list"
+            aria-activedescendant={
+              results()[activeIndex()] ? `cmd-${results()[activeIndex()]?.id ?? ""}` : undefined
+            }
+            aria-label="Type a command"
+            placeholder="Type a command"
+            value={query()}
+            onInput={(ev) => {
+              setQuery(ev.currentTarget.value);
+              setActive(0);
+            }}
+            onKeyDown={onInputKey}
+          />
+          <kbd class="palette-esc" aria-hidden="true">
+            esc
+          </kbd>
+        </div>
+        {/* Not a Tab stop: the arrows in the input move through it. */}
+        <ul id="palette-list" role="listbox" aria-label="Commands" tabIndex={-1}>
           <For each={results()}>
             {(command, i) => (
               <li
@@ -128,7 +192,14 @@ export function CommandPalette(props: {
                   run(command);
                 }}
               >
-                <span>{command.label}</span>
+                <Dynamic
+                  component={commandIcon(command.id)}
+                  size={16}
+                  strokeWidth={1.5}
+                  aria-hidden="true"
+                  class="palette-i"
+                />
+                <span class="palette-l">{command.label}</span>
                 <span class="lbl">{command.hint}</span>
               </li>
             )}
@@ -139,6 +210,25 @@ export function CommandPalette(props: {
             No command matches.
           </p>
         </Show>
+        <p
+          class="palette-keys mono"
+          aria-hidden="true"
+          onMouseDown={(ev) => {
+            ev.preventDefault();
+            input.focus();
+          }}
+        >
+          <span>
+            <kbd>↑</kbd>
+            <kbd>↓</kbd> move
+          </span>
+          <span>
+            <kbd>↵</kbd> run
+          </span>
+          <span>
+            <kbd>esc</kbd> close
+          </span>
+        </p>
       </dialog>
     </>
   );

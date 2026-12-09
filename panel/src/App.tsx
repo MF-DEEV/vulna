@@ -116,6 +116,8 @@ export function App() {
     return now?.id === p.id && now.started_at_ms === p.started_at_ms ? now : p;
   });
   const stacked = window.matchMedia("(max-width: 1100px)");
+  /** Where the Device view's drawer moves below the log (as in the CSS). */
+  const deviceStacked = window.matchMedia("(max-width: 1360px)");
   const online = () => live.connection() === "open";
   let openPalette: (query?: string) => void = () => undefined;
   // Errors from before a disconnect may no longer hold once Vulna is back.
@@ -386,12 +388,13 @@ export function App() {
     if (deviceMode()) setSeek({ atMs: momentOf(event), key: ++seeks });
     // On narrow screens the drawer sits below the log; bring it into view for a
     // tap or click. Keyboard users stay in the list and hear the row instead.
-    // In device mode it floats over the page instead.
-    if (by === "jump" && !deviceMode()) {
+    // In device mode it sits beside the screen, or below the log under 1360 px.
+    const below = deviceMode() ? deviceStacked.matches : stacked.matches;
+    if (by === "jump" && (!deviceMode() || below)) {
       document
         .getElementById("details")
         ?.scrollIntoView({ block: "nearest", behavior: reducedMotion() ? "auto" : "smooth" });
-    } else if (by === "pointer" && stacked.matches && !deviceMode()) {
+    } else if (by === "pointer" && below) {
       document
         .getElementById("details")
         ?.scrollIntoView({ block: "start", behavior: reducedMotion() ? "auto" : "smooth" });
@@ -726,6 +729,7 @@ export function App() {
                 marks={breakMarks()}
                 screenshots={live.screenshots()}
                 onShot={pickShot}
+                feed={feed}
               />
             </section>
           </Show>

@@ -16,7 +16,7 @@ The top of the Monitor is a dashboard:
 Below the dashboard:
 
 - A request log you can filter to broken requests only, and freeze.
-- A detail drawer for the request you pick: the original and the delivered status, the upstream's time next to the delay Vulna added, the rule that fired, and, with [body capture](#body-capture) on, the body the upstream sent next to the body the app received, with changed lines marked `-` and `+`.
+- A detail drawer for the request you pick, headed by what happened to it in a word (PASSED, SLOWED, BROKEN, MUTATED, CUT SHORT, NO RESPONSE, CLIENT LEFT, UPSTREAM DOWN or RESET): the original and the delivered status, the upstream's time next to the delay Vulna added, the rule that fired, and, with [body capture](#body-capture) on, the body the upstream sent next to the body the app received, with changed lines marked `-` and `+`.
 - Endpoints: each endpoint's requests in the last 60 s, the last 5 minutes or the whole log, with how many reached the app whole (as a ring of ticks), how many a module broke, the p95, and "Inspect", which opens its newest broken request. Paths are grouped the way rules write them: a place that holds ids, or many slugs or file names, becomes `*`.
 
 Broken requests always carry a text tag (`500 injected`, `+1200ms`, `mutated 3`, `cut after 512 B`), so nothing depends on colour. A body that broke off is tagged `body cut off` even when no module fired.
@@ -44,7 +44,7 @@ The panel works from about 400 px wide and with the keyboard alone.
 
 - The arrow keys move through the log.
 - Knobs and faders take the arrows, Page Up/Down, Home and End, as well as dragging and the scroll wheel.
-- ⌘K opens a palette that arms and disarms Vulna, switches tabs, adds modules, turns rules on and off, moves a Bandwidth module to another profile, turns body capture on and off, exports the log as HAR, plays, pauses, resumes and stops scenarios, opens the scenario import, and pauses the panel's motion.
+- ⌘K opens a palette (the arrows move, Enter runs, Esc closes) that arms and disarms Vulna, switches tabs, adds modules, turns rules on and off, moves a Bandwidth module to another profile, turns body capture on and off, exports the log as HAR, plays, pauses, resumes and stops scenarios, opens the scenario import, and pauses the panel's motion.
 - The Activity list holds still while focus is in it, as the request log does.
 
 `prefers-reduced-motion`, or "Pause the panel's motion" in ⌘K, turns the panel's motion off: the particle spheres hold still and redraw only when the traffic they show changes, and the waveform stops. Without WebGL, or on a GPU too slow to animate them, the spheres are a still picture. They stop drawing while they are scrolled out of view or the tab is hidden.

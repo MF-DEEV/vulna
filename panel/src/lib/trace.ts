@@ -1,8 +1,7 @@
 import type { AppliedModule } from "../bindings/AppliedModule";
-import type { ModuleKind } from "../bindings/ModuleKind";
 import type { RequestEvent } from "../bindings/RequestEvent";
 import type { RuleConfig } from "../bindings/RuleConfig";
-import { moduleTag } from "./events";
+import { breaksRequests, moduleTag } from "./events";
 import { scenarioKey } from "./timeline";
 
 /** One thing Vulna did, for the Monitor's activity trace. */
@@ -27,10 +26,7 @@ export const MAX_TRACE = 60;
 /** Fires of one rule within this long of the first are counted as one item. */
 export const BURST_MS = 5_000;
 
-/** Modules whose firing means the app got no proper answer. */
-const BREAKS: ReadonlySet<ModuleKind> = new Set(["error", "drop", "timeout", "offline"]);
-
-export const breaksRequests = (module: ModuleKind): boolean => BREAKS.has(module);
+export { breaksRequests } from "./events";
 
 let nextId = 1;
 const id = () => nextId++;

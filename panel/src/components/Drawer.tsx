@@ -1,4 +1,12 @@
+import {
+  IconActivity,
+  IconAlertTriangle,
+  IconCircleCheck,
+  IconPlugConnectedX,
+  IconX,
+} from "@tabler/icons-solidjs";
 import { For, Show } from "solid-js";
+import { Dynamic } from "solid-js/web";
 import type { CaptureSettings } from "../bindings/CaptureSettings";
 import type { MutationReport } from "../bindings/MutationReport";
 import { describeThrottleTag, MUTATIONS } from "../lib/rules";
@@ -6,16 +14,25 @@ import type { RequestEvent } from "../bindings/RequestEvent";
 import { formatBytes } from "../lib/diff";
 import { BodyDiff } from "./BodyDiff";
 import { FrameImage } from "./FrameImage";
+import { MODULE_ICON } from "./ui/moduleIcons";
+import { StatusChip } from "./ui/StatusChip";
 import {
   describeRule,
   formatClock,
   formatMs,
   isConnectionEvent,
   moduleTag,
+  outcome,
   replacedStatus,
   statusText,
   throughputLabel,
 } from "../lib/events";
+
+const OUTCOME_ICON = {
+  on: IconActivity,
+  idle: IconCircleCheck,
+  fail: IconAlertTriangle,
+} as const;
 
 function Timing(props: { event: RequestEvent }) {
   const scale = () => Math.max(props.event.total_ms, 1500);
@@ -182,6 +199,7 @@ export function Drawer(props: {
             props.onClose?.();
           }}
         >
+          <IconX size={16} strokeWidth={1.6} aria-hidden="true" />
           Close
           <span class="sr-only"> the request details</span>
         </button>
@@ -197,7 +215,13 @@ export function Drawer(props: {
       >
         {(e) => (
           <>
-            <section class="d-sec">
+            <section class="d-sec d-head">
+              <StatusChip
+                class="d-chip"
+                tone={outcome(e()).tone}
+                label={outcome(e()).label}
+                icon={isConnectionEvent(e()) ? IconPlugConnectedX : OUTCOME_ICON[outcome(e()).tone]}
+              />
               <h2 class="d-title">
                 <span class="m">{e().method}</span>
                 <span>{e().path}</span>
@@ -205,7 +229,7 @@ export function Drawer(props: {
               <div class="d-meta">
                 <div>
                   <span class="lbl">Status</span>
-                  <span class="v">
+                  <span class="v" classList={{ bad: outcome(e()).badStatus }}>
                     <Show when={replacedStatus(e())}>
                       {(orig) => (
                         <>
@@ -245,7 +269,9 @@ export function Drawer(props: {
                   <For each={e().applied}>
                     {(a) => (
                       <li class="applied">
-                        <span class="jack" aria-hidden="true" />
+                        <span class="applied-i" aria-hidden="true">
+                          <Dynamic component={MODULE_ICON[a.module]} size={16} strokeWidth={1.5} />
+                        </span>
                         <span>
                           <b>{a.rule_id}</b> {describeRule(a)}
                         </span>

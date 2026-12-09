@@ -1,6 +1,6 @@
 # Device view
 
-The Device tab shows your app next to its traffic: the app's screen on the left, the chart and the request log on the right. Pick a request and its details (the drawer from the Monitor) open next to the screen (over it, on screens narrower than about 1360 px), so you can see what the app did with a 500 while the request is still in front of you. Esc or Close puts them away.
+The Device tab shows your app next to its traffic: the app's screen on the left, the chart and the request log on the right. Pick a request and its details (the drawer from the Monitor) open next to the screen (under the log, on screens narrower than about 1360 px), so you can see what the app did with a 500 while the request is still in front of you. Esc or Close puts them away.
 
 The screen comes from one of four places, picked above it:
 
@@ -108,7 +108,7 @@ Chromium, Android and iOS each record what the device shows, with the time of ev
 - Android records the H.264 the device sends, with a key frame every second. Vulna can't decode H.264 itself: a moment of the recording is a short clip from the key frame before it, which the panel decodes.
 - iOS records its screenshots as JPEG frames. Each one is timed at the middle of the screenshot call, which is when the screen looked like that.
 
-The bar under the screen scrubs through the recording in tenths of a second, steps a frame at a time, and marks each broken request. Pick a request in the log or on the chart and the screen jumps to what the app showed 0.6 s after the response arrived. A picked request also shows that frame in its details, on the Monitor too, as long as the recording covers it. "Live" goes back to the live screen. A request is shown from the recording of the device used last, or from another one when that device recorded nothing at all. The recording stays after the device stops, until Vulna does.
+A chip on the screen says what it shows: LIVE, REPLAY for a moment in the recording (also after the device stops), SCREENSHOTS while the gallery is open, STARTING, FAILED, OFFLINE while the panel is disconnected, or STOPPED. The frame's chip says IN A FRAME, NO APP, OUT OF REACH or OFFLINE. The bar under the screen scrubs through the recording in tenths of a second, steps a frame at a time, and marks each broken request. Pick a request in the log or on the chart and the screen jumps to what the app showed 0.6 s after the response arrived. A picked request also shows that frame in its details, on the Monitor too, as long as the recording covers it. "Live" goes back to the live screen. A request is shown from the recording of the device used last, or from another one when that device recorded nothing at all. The recording stays after the device stops, until Vulna does.
 
 ## Screenshots
 

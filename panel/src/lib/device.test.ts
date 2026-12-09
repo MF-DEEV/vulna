@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
   addressOf,
+  cornerRadius,
   fitScale,
   frameMessage,
   frameOrigin,
@@ -114,5 +115,18 @@ describe("screen", () => {
     expect(msg({ type: "vulna:frame", href: 1 })).toBeNull();
     expect(msg("vulna:frame")).toBeNull();
     expect(msg(null)).toBeNull();
+  });
+});
+
+describe("cornerRadius", () => {
+  test("shrinks with the screen, not below 12 px", () => {
+    expect(cornerRadius("phone", 1)).toBe(46);
+    expect(cornerRadius("phone", 0.5)).toBe(23);
+    expect(cornerRadius("phone", 0.1)).toBe(12);
+    expect(cornerRadius("tablet", 0.25)).toBe(12);
+  });
+  test("a laptop stays at its own radius and Fill has none", () => {
+    expect(cornerRadius("laptop", 0.3)).toBe(10);
+    expect(cornerRadius("fill", 1)).toBe(0);
   });
 });

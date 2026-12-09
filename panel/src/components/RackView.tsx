@@ -1,15 +1,4 @@
-import {
-  IconAlertTriangle,
-  IconBraces,
-  IconClockHour4,
-  IconGauge,
-  IconHourglass,
-  IconPlus,
-  IconPower,
-  IconScissors,
-  IconShield,
-  IconWifiOff,
-} from "@tabler/icons-solidjs";
+import { IconPlus, IconPower, IconShield } from "@tabler/icons-solidjs";
 import { createMemo, createSignal, For, onCleanup, onMount, Show } from "solid-js";
 import { Dynamic } from "solid-js/web";
 import type { ModuleKind } from "../bindings/ModuleKind";
@@ -19,22 +8,33 @@ import { shownIds, type RackFilter } from "../lib/rackFilter";
 import type { FireSource } from "./MiniSphere";
 import { ModuleCard } from "./ModuleCard";
 import { SavedTo } from "./SavedTo";
+import { MODULE_ICON } from "./ui/moduleIcons";
 import { StatusChip, type Icon } from "./ui/StatusChip";
 
 /** The kinds "Add module" offers, in the Rack's order, with what each one does. */
 const KINDS: readonly { kind: ModuleKind; name: string; does: string; icon: Icon }[] = [
-  { kind: "latency", name: "Latency", does: "adds a delay, with jitter", icon: IconClockHour4 },
+  {
+    kind: "latency",
+    name: "Latency",
+    does: "adds a delay, with jitter",
+    icon: MODULE_ICON.latency,
+  },
   {
     kind: "error",
     name: "Error",
     does: "answers 500, 503, 429 and the like",
-    icon: IconAlertTriangle,
+    icon: MODULE_ICON.error,
   },
-  { kind: "drop", name: "Drop", does: "cuts or holds the connection", icon: IconScissors },
-  { kind: "timeout", name: "Timeout", does: "holds, then answers 504", icon: IconHourglass },
-  { kind: "bandwidth", name: "Bandwidth", does: "throttles to 3G, EDGE and more", icon: IconGauge },
-  { kind: "offline", name: "Offline", does: "resets connections", icon: IconWifiOff },
-  { kind: "mutate", name: "Mutate", does: "corrupts JSON values", icon: IconBraces },
+  { kind: "drop", name: "Drop", does: "cuts or holds the connection", icon: MODULE_ICON.drop },
+  { kind: "timeout", name: "Timeout", does: "holds, then answers 504", icon: MODULE_ICON.timeout },
+  {
+    kind: "bandwidth",
+    name: "Bandwidth",
+    does: "throttles to 3G, EDGE and more",
+    icon: MODULE_ICON.bandwidth,
+  },
+  { kind: "offline", name: "Offline", does: "resets connections", icon: MODULE_ICON.offline },
+  { kind: "mutate", name: "Mutate", does: "corrupts JSON values", icon: MODULE_ICON.mutate },
 ];
 
 export function RackView(props: {

@@ -1,5 +1,5 @@
 import { createVirtualizer, defaultRangeExtractor } from "@tanstack/solid-virtual";
-import { createMemo, createSignal, For, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, on, onCleanup, Show } from "solid-js";
 import type { RequestEvent } from "../bindings/RequestEvent";
 import { harUrl } from "../lib/api";
 import {
@@ -14,7 +14,10 @@ import {
 type Filter = "all" | "broken";
 export type SelectedBy = "pointer" | "keyboard";
 
+/** Rows are 34 px, and 44 px where fingers pick them (as in the CSS). */
 const ROW_HEIGHT = 34;
+const TOUCH_ROW_HEIGHT = 44;
+const TOUCH_QUERY = "(max-width: 720px), (pointer: coarse)";
 
 interface Props {
   events: readonly RequestEvent[];
@@ -57,12 +60,21 @@ export function Log(props: Props) {
     return index === -1 ? (list.length > 0 ? 0 : -1) : index;
   });
 
+  const touchQuery = window.matchMedia(TOUCH_QUERY);
+  const [touch, setTouch] = createSignal(touchQuery.matches);
+  const onTouchChange = (ev: MediaQueryListEvent) => setTouch(ev.matches);
+  touchQuery.addEventListener("change", onTouchChange);
+  onCleanup(() => {
+    touchQuery.removeEventListener("change", onTouchChange);
+  });
+  const rowHeight = () => (touch() ? TOUCH_ROW_HEIGHT : ROW_HEIGHT);
+
   const virtualizer = createVirtualizer({
     get count() {
       return rows().length;
     },
     getScrollElement: () => scroller,
-    estimateSize: () => ROW_HEIGHT,
+    estimateSize: () => rowHeight(),
     getItemKey: (index) => rows()[index]?.seq ?? index,
     overscan: 12,
     // Keep the active row rendered so `aria-activedescendant` always resolves.
@@ -76,6 +88,19 @@ export function Log(props: Props) {
       return indexes;
     },
   });
+
+  createEffect(
+    on(
+      rowHeight,
+      () => {
+        virtualizer.measure();
+        // The scroll offset stays in pixels; bring the active row back.
+        const active = activeIndex();
+        if (active >= 0) virtualizer.scrollToIndex(active, { align: "auto" });
+      },
+      { defer: true },
+    ),
+  );
 
   interface Placed {
     event: RequestEvent;
@@ -107,7 +132,7 @@ export function Log(props: Props) {
   };
 
   const onKeyDown = (ev: KeyboardEvent) => {
-    const page = Math.max(1, Math.floor(scroller.clientHeight / ROW_HEIGHT) - 1);
+    const page = Math.max(1, Math.floor(scroller.clientHeight / rowHeight()) - 1);
     // With nothing selected yet, the first move selects the active (top) row.
     const selected = rows()[activeIndex()]?.seq === props.selected?.seq;
     const current = selected ? activeIndex() : activeIndex() - (ev.key === "ArrowDown" ? 1 : 0);

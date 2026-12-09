@@ -1,8 +1,14 @@
 import type { AppliedModule } from "../bindings/AppliedModule";
+import type { ModuleKind } from "../bindings/ModuleKind";
 import type { RequestEvent } from "../bindings/RequestEvent";
 
 /** A module fired on the request. */
 export const isBroken = (e: RequestEvent): boolean => e.applied.length > 0;
+
+/** Modules whose firing means the app got no proper answer. */
+const BREAKS: ReadonlySet<ModuleKind> = new Set(["error", "drop", "timeout", "offline"]);
+
+export const breaksRequests = (module: ModuleKind): boolean => BREAKS.has(module);
 
 /**
  * The app did not get a whole response: a module fired, or the body broke off
@@ -85,4 +91,33 @@ export function throughputLabel(bytes: number, ms: number): string | null {
   if (bytes <= 0 || ms < 50) return null;
   const kbps = (bytes * 8) / ms;
   return kbps >= 1000 ? `≈ ${(kbps / 1000).toFixed(1)} Mbps` : `≈ ${String(Math.round(kbps))} kbps`;
+}
+
+export interface Outcome {
+  tone: "on" | "idle" | "fail";
+  label: string;
+  /** The status the app got is itself the problem (shown in red). */
+  badStatus: boolean;
+}
+
+/**
+ * What happened to a request, in a word, for the drawer's chip, in the log's
+ * terms: broken (no proper answer, a changed status or a changed body),
+ * slowed (a module fired but the answer is whole), the client leaving, the
+ * upstream down, or passed.
+ */
+export function outcome(e: RequestEvent): Outcome {
+  if (isConnectionEvent(e)) return { tone: "fail", label: "RESET", badStatus: true };
+  if (e.status === null)
+    return e.applied.length > 0
+      ? { tone: "fail", label: "NO RESPONSE", badStatus: true }
+      : { tone: "idle", label: "CLIENT LEFT", badStatus: false };
+  if (e.applied.some((a) => breaksRequests(a.module)) || replacedStatus(e) !== null)
+    return { tone: "fail", label: "BROKEN", badStatus: true };
+  if (e.mutation && e.mutation.skipped === null)
+    return { tone: "fail", label: "MUTATED", badStatus: false };
+  if (e.body?.state === "failed") return { tone: "fail", label: "CUT SHORT", badStatus: false };
+  if (e.applied.length > 0) return { tone: "on", label: "SLOWED", badStatus: false };
+  if (e.upstream_status === null) return { tone: "fail", label: "UPSTREAM DOWN", badStatus: true };
+  return { tone: "idle", label: "PASSED", badStatus: false };
 }

@@ -5,6 +5,7 @@ import type { FrontendInfo } from "../bindings/FrontendInfo";
 import type { ScreenshotInfo } from "../bindings/ScreenshotInfo";
 import {
   addressOf,
+  cornerRadius,
   fitScale,
   frameMessage,
   frameOrigin,
@@ -19,8 +20,20 @@ import {
   type Size,
   type Source,
 } from "../lib/device";
+import {
+  IconAppWindow,
+  IconBrandAndroid,
+  IconBrandApple,
+  IconBrowser,
+  IconExternalLink,
+  IconRefresh,
+  IconRotateClockwise2,
+} from "@tabler/icons-solidjs";
+import type { EventFeed } from "../lib/feed";
 import { DeviceScreen, type Mark, type Seek } from "./DeviceScreen";
 import { Choice } from "./Choice";
+import { StatusChip } from "./ui/StatusChip";
+import { LiveWave } from "./ui/LiveWave";
 
 function host(url: string): string {
   try {
@@ -42,6 +55,8 @@ export function DeviceStage(props: {
   marks: readonly Mark[];
   screenshots: readonly ScreenshotInfo[];
   onShot: (shot: ScreenshotInfo) => void;
+  /** New events, for the waveform under the screen. */
+  feed: EventFeed;
 }) {
   const prefs = loadPrefs();
   const [preset, setPreset] = createSignal<Preset>(prefs.preset);
@@ -82,13 +97,15 @@ export function DeviceStage(props: {
   });
   let input!: HTMLInputElement;
   let frame: HTMLIFrameElement | undefined;
+  /** Someone is typing an address that hasn't been sent: leave it alone. */
+  let typing = false;
 
   const go = (url: string) => {
     setLoad({ url });
     setAt(url);
     setQuietPage(false);
     const o = origin();
-    if (o && document.activeElement !== input) setAddress(addressOf(url, o));
+    if (o && !typing) setAddress(addressOf(url, o));
   };
   createEffect(
     on(origin, (o) => {
@@ -107,7 +124,7 @@ export function DeviceStage(props: {
       heard = true;
       setQuietPage(false);
       // Don't overwrite what someone is typing.
-      if (document.activeElement !== input) setAddress(addressOf(href, o));
+      if (!typing) setAddress(addressOf(href, o));
     };
     window.addEventListener("message", onMessage);
     onCleanup(() => {
@@ -138,6 +155,14 @@ export function DeviceStage(props: {
     const b = bezel() * 2;
     return fitScale(s, { width: box().width - b, height: box().height - b });
   };
+  /** The frame's chip: whether it shows the app. */
+  const frameChip = () => {
+    if (!load()) return { tone: "idle" as const, label: "NO APP" };
+    if (props.frontend && frameOutOfReach(props.frontend.url, window.location))
+      return { tone: "fail" as const, label: "OUT OF REACH" };
+    if (!props.online) return { tone: "idle" as const, label: "OFFLINE" };
+    return { tone: "on" as const, label: "IN A FRAME" };
+  };
   /** The screen in CSS pixels as the page sees it. */
   const viewport = (): Size => screen() ?? box();
 
@@ -147,10 +172,10 @@ export function DeviceStage(props: {
         <Choice
           label="What shows the app"
           options={[
-            { value: "frame", label: "Frame" },
-            { value: "chromium", label: "Chromium" },
-            { value: "android", label: "Android" },
-            { value: "ios", label: "iOS" },
+            { value: "frame", label: "Frame", icon: IconAppWindow },
+            { value: "chromium", label: "Chromium", icon: IconBrowser },
+            { value: "android", label: "Android", icon: IconBrandAndroid },
+            { value: "ios", label: "iOS", icon: IconBrandApple },
           ]}
           value={source()}
           disabled={false}
@@ -177,14 +202,9 @@ export function DeviceStage(props: {
               setPicks((n) => n + 1);
             }}
           >
+            <IconRotateClockwise2 size={16} strokeWidth={1.5} aria-hidden="true" />
             Rotate
           </button>
-        </Show>
-        <Show when={source() === "frame" && load()}>
-          <span class="dv-size mono">
-            {Math.round(viewport().width)} × {Math.round(viewport().height)}
-            <Show when={scale() < 1}> at {Math.round(scale() * 100)}%</Show>
-          </span>
         </Show>
       </div>
       <Show
@@ -214,9 +234,9 @@ export function DeviceStage(props: {
             class="dv-nav"
             onSubmit={(ev) => {
               ev.preventDefault();
+              typing = false;
               const o = origin();
               if (o) go(resolveAddress(address(), o));
-              input.blur();
             }}
           >
             <button
@@ -227,7 +247,8 @@ export function DeviceStage(props: {
                 if (url) go(url);
               }}
             >
-              Reload
+              <IconRefresh size={16} strokeWidth={1.5} aria-hidden="true" />
+              <span class="btn-l">Reload</span>
             </button>
             <label class="sr-only" for="dv-address">
               Address in your app
@@ -241,15 +262,27 @@ export function DeviceStage(props: {
               autocomplete="off"
               autocapitalize="off"
               enterkeyhint="go"
-              onInput={(ev) => setAddress(ev.currentTarget.value)}
+              onInput={(ev) => {
+                typing = true;
+                setAddress(ev.currentTarget.value);
+              }}
               onBlur={() => {
+                typing = false;
                 const o = origin();
                 const url = at();
                 if (o && url) setAddress(addressOf(url, o));
               }}
               onKeyDown={(ev) => {
                 if (ev.key !== "Escape") return;
-                ev.currentTarget.blur();
+                // Back to where the app is, with focus kept in the field.
+                typing = false;
+                const o = origin();
+                const url = at();
+                if (o && url) setAddress(addressOf(url, o));
+                const field = ev.currentTarget;
+                requestAnimationFrame(() => {
+                  field.select();
+                });
               }}
             />
             <a
@@ -258,7 +291,8 @@ export function DeviceStage(props: {
               target="_blank"
               rel="noopener"
             >
-              Open in a tab
+              <span class="btn-l">Open in a tab</span>
+              <IconExternalLink size={16} strokeWidth={1.5} aria-hidden="true" />
             </a>
           </form>
         </Show>
@@ -281,6 +315,18 @@ export function DeviceStage(props: {
           </p>
         </Show>
         <div class="dv-body" ref={stage}>
+          <StatusChip
+            class="dv-chip"
+            tone={frameChip().tone}
+            label={frameChip().label}
+            icon={IconAppWindow}
+          />
+          <Show when={load()}>
+            <span class="dv-size mono">
+              {Math.round(viewport().width)} × {Math.round(viewport().height)}
+              <Show when={scale() < 1}> at {Math.round(scale() * 100)}%</Show>
+            </span>
+          </Show>
           <Show
             when={load()}
             keyed
@@ -307,6 +353,7 @@ export function DeviceStage(props: {
                         width: `${String(viewport().width * scale() + bezel() * 2)}px`,
                         height: `${String(viewport().height * scale() + bezel() * 2)}px`,
                         "border-width": `${String(bezel())}px`,
+                        "border-radius": `${String(cornerRadius(preset(), scale()))}px`,
                       }
                     : {}
                 }
@@ -342,9 +389,15 @@ export function DeviceStage(props: {
         </div>
         <Show when={props.frontend}>
           {(f) => (
-            <p class="dv-src mono">
-              {host(f().upstream)} through Vulna at {origin() ? host(origin() ?? "") : f().url}
-            </p>
+            <div class="dv-foot">
+              <p class="dv-src mono">
+                {host(f().upstream)} through Vulna at {origin() ? host(origin() ?? "") : f().url}
+              </p>
+              <span class="hero-live" aria-hidden="true">
+                <LiveWave feed={props.feed} live={props.online} />
+                <span class="mono">{props.online ? "LIVE" : "PAUSED"}</span>
+              </span>
+            </div>
           )}
         </Show>
       </Show>
