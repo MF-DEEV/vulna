@@ -1,6 +1,21 @@
 import { describe, expect, test } from "bun:test";
 import type { RuleConfig } from "../bindings/RuleConfig";
-import { clamp, defaultRule, MUTATIONS, nextId, patchLabel, snap, toggleMutation } from "./rules";
+import {
+  clamp,
+  defaultRule,
+  describeNetwork,
+  describeThrottleTag,
+  formatKbps,
+  MUTATIONS,
+  nextId,
+  patchLabel,
+  snap,
+  takesNetworkDown,
+  toggleMutation,
+  withNetworkNumber,
+  withProfile,
+} from "./rules";
+import { throughputLabel } from "./events";
 
 const rule = (id: string): RuleConfig => defaultRule("latency", id);
 
@@ -64,5 +79,61 @@ describe("rules", () => {
     expect(drop.mode).toBe("mid_body");
     expect(timeout.after_ms).toBe(5000);
     expect(timeout.status).toBe(504);
+  });
+
+  test("new Bandwidth and Offline modules start off", () => {
+    expect(nextId("bandwidth", [])).toBe("NET-01");
+    expect(nextId("offline", [])).toBe("OFF-01");
+    const net = defaultRule("bandwidth", "NET-01");
+    const off = defaultRule("offline", "OFF-01");
+    expect(net.enabled || off.enabled).toBe(false);
+    if (net.module !== "bandwidth") throw new Error("kind");
+    expect(net.profile).toBe("3g");
+    expect(describeNetwork(net)).toBe("780 kbps down, 330 kbps up, +100 ms");
+  });
+
+  test("switching profiles keeps custom numbers only for custom", () => {
+    const net = defaultRule("bandwidth", "NET-01");
+    if (net.module !== "bandwidth") throw new Error("kind");
+    const custom = withProfile(net, "custom");
+    if (custom.module !== "bandwidth") throw new Error("kind");
+    // Custom starts from the preset it replaces.
+    expect([custom.down_kbps, custom.up_kbps, custom.latency_ms]).toEqual([780, 330, 100]);
+    const slower = withNetworkNumber(
+      withNetworkNumber(custom, "down_kbps", 64),
+      "up_kbps",
+      undefined,
+    );
+    if (slower.module !== "bandwidth") throw new Error("kind");
+    expect(describeNetwork(slower)).toBe("64 kbps down, 64 kbps up, +100 ms");
+    const edge = withProfile(slower, "edge");
+    expect(edge).toEqual({ ...net, profile: "edge" });
+    expect(withProfile(defaultRule("latency", "LAT-01"), "edge").module).toBe("latency");
+  });
+
+  test("describes rates and throttle tags", () => {
+    expect(formatKbps(240)).toBe("240 kbps");
+    expect(formatKbps(50_000)).toBe("50 Mbps");
+    expect(formatKbps(1500)).toBe("1.5 Mbps");
+    expect(describeThrottleTag("throttled EDGE")).toBe(
+      "EDGE (240 kbps down, 200 kbps up, 400 ms round trip)",
+    );
+    expect(describeThrottleTag("throttled 512 kbps")).toBe("a 512 kbps download rate");
+    expect(describeThrottleTag("+200ms")).toBeNull();
+    expect(throughputLabel(100_000, 1000)).toBe("≈ 800 kbps");
+    expect(throughputLabel(1_000_000, 1000)).toBe("≈ 8.0 Mbps");
+    expect(throughputLabel(10, 10)).toBeNull();
+  });
+
+  test("only a sure catch-all Offline rule takes the network down", () => {
+    const off = defaultRule("offline", "OFF-01");
+    // A new Offline module starts as the whole network going down, switched off.
+    expect(off.probability).toBe(100);
+    expect(takesNetworkDown(off)).toBe(true);
+    expect(takesNetworkDown({ ...off, probability: 100 })).toBe(true);
+    expect(takesNetworkDown({ ...off, probability: 50 })).toBe(false);
+    expect(takesNetworkDown({ ...off, probability: 100, path: "/api/**" })).toBe(false);
+    expect(takesNetworkDown({ ...off, probability: 100, method: "GET" })).toBe(false);
+    expect(takesNetworkDown({ ...defaultRule("latency", "LAT-01"), probability: 100 })).toBe(false);
   });
 });

@@ -12,6 +12,7 @@ import { indexOfSeq } from "./lib/buffer";
 import { createLive } from "./lib/live";
 import { focusById, focusModule } from "./lib/focus";
 import { createRack } from "./lib/rack";
+import { NETWORK_PROFILES, withProfile } from "./lib/rules";
 
 /** Only `#/…` hashes are routes; plain anchors (skip links) leave the view alone. */
 function viewFromHash(current: View): View {
@@ -159,6 +160,8 @@ export function App() {
       [
         ["drop", "Add a Drop module"],
         ["timeout", "Add a Timeout module"],
+        ["bandwidth", "Add a Bandwidth module"],
+        ["offline", "Add an Offline module"],
       ] as const
     ).map(([kind, label]) => ({
       id: `add-${kind}`,
@@ -184,6 +187,21 @@ export function App() {
         });
       },
     },
+    ...rack.rules().flatMap((rule) =>
+      rule.module === "bandwidth"
+        ? NETWORK_PROFILES.filter((p) => p.value !== "custom" && p.value !== rule.profile).map(
+            (p) => ({
+              id: `profile-${rule.id}-${p.value}`,
+              label: `Throttle ${rule.id} to ${p.label}`,
+              hint: "bandwidth module",
+              disabled: !online(),
+              run: () => {
+                rack.edit(rule.id, "profile", (x) => withProfile(x, p.value), true);
+              },
+            }),
+          )
+        : [],
+    ),
     ...rack.rules().map((rule) => ({
       id: `toggle-${rule.id}`,
       label: `Turn ${rule.id} ${rule.enabled ? "off" : "on"}`,

@@ -25,11 +25,12 @@ use hyper_util::{
 use tower::Service;
 use tracing::debug;
 use vulna_core::{
-    BoxError, ProxyBody, UpstreamOutcome,
+    BoxError, ConnectionState, OfflineReset, ProxyBody, UpstreamOutcome,
     body::{self, describe_error},
     headers::upgrade_protocol,
 };
 
+use crate::server::{OfflineRule, OnReset};
 use crate::upstream::Upstreams;
 
 /// Address of the client connection, inserted into request extensions by the server.
@@ -75,6 +76,7 @@ impl Forward {
 
         let upgrade = upgrade_protocol(req.headers());
         let client_upgrade = upgrade.is_some().then(|| hyper::upgrade::on(&mut req));
+        let going_offline = req.extensions().get::<GoingOffline>().cloned();
 
         let original_host = req.headers().get(HOST).cloned().or_else(|| {
             req.uri()
@@ -120,7 +122,12 @@ impl Forward {
         let upgraded = client_upgrade.is_some();
         if let Some(client_upgrade) = client_upgrade {
             let upstream_upgrade = hyper::upgrade::on(&mut res);
-            tokio::spawn(tunnel(client_upgrade, upstream_upgrade, Arc::clone(&name)));
+            tokio::spawn(tunnel(
+                client_upgrade,
+                upstream_upgrade,
+                Arc::clone(&name),
+                going_offline,
+            ));
         }
 
         let response_upgrade = upgraded
@@ -159,10 +166,46 @@ impl Service<Request<ProxyBody>> for Forward {
     }
 }
 
+/// What a connection, and a tunnel on it, need to go down with the network:
+/// put in the request extensions by the server.
+#[derive(Clone)]
+pub(crate) struct GoingOffline {
+    pub(crate) offline: OfflineRule,
+    pub(crate) reset: OfflineReset,
+    pub(crate) on_reset: OnReset,
+}
+
+impl fmt::Debug for GoingOffline {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("GoingOffline")
+            .field("offline", &*self.offline.borrow())
+            .field("reset", &self.reset)
+            .finish_non_exhaustive()
+    }
+}
+
+impl GoingOffline {
+    /// Resolves once the network goes offline, after marking the connection
+    /// as reset (so requests still on it see why they stopped) and reporting
+    /// it. Never resolves if Vulna stops watching first.
+    pub(crate) async fn wait(mut self) {
+        let rule = match self.offline.wait_for(Option::is_some).await {
+            Ok(rule) => rule.clone(),
+            Err(_) => None,
+        };
+        let Some(rule) = rule else {
+            return std::future::pending().await;
+        };
+        self.reset.set(rule.clone());
+        (self.on_reset)(ConnectionState::Open, &rule);
+    }
+}
+
 async fn tunnel(
     client: hyper::upgrade::OnUpgrade,
     upstream: hyper::upgrade::OnUpgrade,
     name: Arc<str>,
+    going_offline: Option<GoingOffline>,
 ) {
     let (client, upstream) = match tokio::try_join!(client, upstream) {
         Ok(pair) => pair,
@@ -173,8 +216,20 @@ async fn tunnel(
     };
     let mut client = TokioIo::new(client);
     let mut upstream = TokioIo::new(upstream);
-    if let Err(err) = tokio::io::copy_bidirectional(&mut client, &mut upstream).await {
-        debug!(upstream = %name, error = %err, "upgraded connection closed with error");
+    let offline = async {
+        match going_offline {
+            Some(going_offline) => going_offline.wait().await,
+            None => std::future::pending().await,
+        }
+    };
+    // Dropping the client side resets it once the flag is up.
+    tokio::select! {
+        result = tokio::io::copy_bidirectional(&mut client, &mut upstream) => {
+            if let Err(err) = result {
+                debug!(upstream = %name, error = %err, "upgraded connection closed with error");
+            }
+        }
+        () = offline => debug!(upstream = %name, "upgraded connection reset, the network is offline"),
     }
 }
 

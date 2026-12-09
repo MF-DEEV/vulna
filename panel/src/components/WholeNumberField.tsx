@@ -15,6 +15,8 @@ export function WholeNumberField(props: {
   hint: string;
   /** What the value is, starting the error sentence, e.g. "A seed". */
   noun: string;
+  /** Smallest value taken; 0 when absent. */
+  min?: number;
   max: number;
   value: number | undefined;
   disabled: boolean;
@@ -31,9 +33,10 @@ export function WholeNumberField(props: {
       return;
     }
     const value = /^\d+$/.test(text) ? Number(text) : NaN;
-    if (!Number.isSafeInteger(value) || value > props.max) {
+    const min = props.min ?? 0;
+    if (!Number.isSafeInteger(value) || value < min || value > props.max) {
       input.value = props.value === undefined ? "" : String(props.value);
-      setError(`${props.noun} is a whole number from 0 to ${String(props.max)}.`);
+      setError(`${props.noun} is a whole number from ${String(min)} to ${String(props.max)}.`);
       return;
     }
     // `007` is stored as 7; show it that way.

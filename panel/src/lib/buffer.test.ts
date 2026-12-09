@@ -8,6 +8,7 @@ const ev = (seq: number): RequestEvent => ({
   started_at_ms: seq,
   method: "GET",
   path: "/",
+  connection: null,
   upstream: "api",
   upstream_status: 200,
   status: 200,
@@ -88,12 +89,28 @@ describe("EventBuffer", () => {
     b.push([1, 2, 3].map(ev));
     const before = b.all[1];
     const body = { state: "failed" as const, bytes: 9, ms: 2, error: "eof" };
-    b.body(2, body);
+    b.body(2, body, []);
     expect(b.all[1]?.body).toEqual(body);
     expect(b.all[1]).not.toBe(before);
     expect(b.all[0]?.body).toBeNull();
-    b.body(99, body);
+    b.body(99, body, []);
     expect(seqs(b)).toEqual([1, 2, 3]);
+  });
+
+  test("a body cut off by Offline brings the rule along", () => {
+    const b = new EventBuffer(100);
+    b.push([1, 2].map(ev));
+    const offline = {
+      rule_id: "net-down",
+      module: "offline" as const,
+      tag: "offline",
+      path: "**",
+      method: null,
+      probability: 100,
+    };
+    const body = { state: "failed" as const, bytes: 9, ms: 2, error: "reset" };
+    b.body(2, body, [offline]);
+    expect(b.all[1]?.applied).toEqual([offline]);
   });
 
   test("a snapshot updates the body of an event we already hold", () => {
@@ -113,7 +130,7 @@ describe("EventBuffer", () => {
     b.hello(1, [ev(1)]);
     const gap = b.hello(1, [ev(4)]);
     if (!gap) throw new Error("expected a gap");
-    b.body(2, failed);
+    b.body(2, failed, []);
     b.fill(gap, [{ ...ev(2), body: streaming }, ev(3)]);
     expect(b.all.find((e) => e.seq === 2)?.body).toEqual(failed);
   });
@@ -122,10 +139,10 @@ describe("EventBuffer", () => {
     const b = new EventBuffer(100);
     b.hello(1, [ev(500)]);
     const failed = { state: "failed" as const, bytes: 9, ms: 2, error: "eof" };
-    for (let seq = 1; seq < 500; seq++) b.body(seq, failed);
+    for (let seq = 1; seq < 500; seq++) b.body(seq, failed, []);
     const gap = b.hello(1, [ev(600)]);
     if (!gap) throw new Error("expected a gap");
-    b.body(550, failed);
+    b.body(550, failed, []);
     b.fill(gap, [{ ...ev(550), body: { ...failed, state: "streaming", error: null } }]);
     expect(b.all.find((e) => e.seq === 550)?.body).toEqual(failed);
   });
@@ -145,5 +162,12 @@ describe("EventBuffer", () => {
     b.hello(1, []);
     b.push([ev(1)]);
     expect(seqs(b)).toEqual([1]);
+  });
+
+  test("keeps reset connections in the log but out of the readouts", () => {
+    const b = new EventBuffer(10);
+    b.push([ev(1), { ...ev(2), method: "-", path: "(new connection)", connection: "new" }]);
+    expect(seqs(b)).toEqual([1, 2]);
+    expect(b.samples.length).toBe(1);
   });
 });

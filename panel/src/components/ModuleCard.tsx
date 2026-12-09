@@ -3,7 +3,13 @@ import type { RuleConfig } from "../bindings/RuleConfig";
 import { formatMs, formatPercent } from "../lib/events";
 import type { Field, Rack } from "../lib/rack";
 import {
+  describeNetwork,
   DROP_MODES,
+  MAX_KBPS,
+  NETWORK_PROFILES,
+  takesNetworkDown,
+  withNetworkNumber,
+  withProfile,
   ERROR_STATUSES,
   TIMEOUT_STATUSES,
   MAX_SEED,
@@ -232,6 +238,35 @@ export function ModuleCard(props: {
             </>
           )}
         </Show>
+        <Show when={props.rule.module === "bandwidth" ? props.rule : null}>
+          {(r) => (
+            <div class="ctl net">
+              <Choice
+                label={`${id()} network`}
+                options={NETWORK_PROFILES}
+                value={r().profile}
+                disabled={!props.online}
+                describedBy={`${id()}-network ${errorId("profile") ?? ""}`.trim()}
+                onPick={(profile) => {
+                  props.rack.edit(id(), "profile", (x) => withProfile(x, profile), true);
+                }}
+              />
+              <span class="lbl" aria-hidden="true">
+                Network
+              </span>
+              <p class="readout mono" id={`${id()}-network`}>
+                {describeNetwork(r())}
+              </p>
+            </div>
+          )}
+        </Show>
+        <Show when={props.rule.module === "offline" ? props.rule : null}>
+          <p class="readout offline-note" id={`${id()}-offline`}>
+            {takesNetworkDown(props.rule)
+              ? "Takes the network down: resets new connections and the ones already open. Nothing reaches the upstream."
+              : "Resets the connection of each matching request. Nothing reaches the upstream."}
+          </p>
+        </Show>
         <Show when={props.rule.module === "mutate" ? props.rule : null}>
           {(r) => (
             <>
@@ -321,6 +356,7 @@ export function ModuleCard(props: {
           <FieldError rack={props.rack} rule={props.rule} field="rate" />
           <FieldError rack={props.rack} rule={props.rule} field="mode" />
           <FieldError rack={props.rack} rule={props.rule} field="after" />
+          <FieldError rack={props.rack} rule={props.rule} field="profile" />
         </div>
         <Show when={props.rule.module === "mutate" ? props.rule : null}>
           {(r) => (
@@ -475,6 +511,71 @@ export function ModuleCard(props: {
               <FieldError rack={props.rack} rule={props.rule} field="afterBytes" />
             </>
           )}
+        </Show>
+        <Show
+          when={
+            props.rule.module === "bandwidth" && props.rule.profile === "custom" ? props.rule : null
+          }
+        >
+          {(r) => {
+            const set =
+              (key: "down_kbps" | "up_kbps" | "latency_ms") => (value: number | undefined) => {
+                props.rack.edit(
+                  id(),
+                  key === "down_kbps" ? "downKbps" : key === "up_kbps" ? "upKbps" : "latencyMs",
+                  (x) => withNetworkNumber(x, key, value),
+                  true,
+                );
+              };
+            return (
+              <>
+                <WholeNumberField
+                  id={`${id()}-down`}
+                  label="Down kbps"
+                  name={`${id()} download rate in kilobits per second`}
+                  placeholder="required"
+                  hint="Download rate, 1 to 10 000 000 kbps."
+                  noun="A rate"
+                  min={1}
+                  max={MAX_KBPS}
+                  value={r().down_kbps}
+                  disabled={!props.online}
+                  serverError={errorId("downKbps")}
+                  onCommit={set("down_kbps")}
+                />
+                <FieldError rack={props.rack} rule={props.rule} field="downKbps" />
+                <WholeNumberField
+                  id={`${id()}-up`}
+                  label="Up kbps"
+                  name={`${id()} upload rate in kilobits per second`}
+                  placeholder="same as down"
+                  hint="Upload rate. Empty: the download rate."
+                  noun="A rate"
+                  min={1}
+                  max={MAX_KBPS}
+                  value={r().up_kbps}
+                  disabled={!props.online}
+                  serverError={errorId("upKbps")}
+                  onCommit={set("up_kbps")}
+                />
+                <FieldError rack={props.rack} rule={props.rule} field="upKbps" />
+                <WholeNumberField
+                  id={`${id()}-rtt`}
+                  label="Round trip ms"
+                  name={`${id()} round trip in milliseconds`}
+                  placeholder="0"
+                  hint="Added before each response. Empty: none."
+                  noun="A round trip"
+                  max={3_600_000}
+                  value={r().latency_ms}
+                  disabled={!props.online}
+                  serverError={errorId("latencyMs")}
+                  onCommit={set("latency_ms")}
+                />
+                <FieldError rack={props.rack} rule={props.rule} field="latencyMs" />
+              </>
+            );
+          }}
         </Show>
         <FieldError rack={props.rack} rule={props.rule} field="method" />
         <FieldError rack={props.rack} rule={props.rule} field="path" />

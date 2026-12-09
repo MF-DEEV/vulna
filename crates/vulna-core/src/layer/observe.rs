@@ -19,8 +19,8 @@ use super::{BoxFuture, CutAt, TimedOut, capture::PartTap};
 use crate::{
     body::{self, BoxError, End, ProxyBody, Tap, TapBody},
     capture::{Exchange, Side},
-    connection::ConnectionFate,
-    engine::Decision,
+    connection::{ConnectionFate, OfflineReset},
+    engine::{Applied, Decision},
     event::{AppliedModule, BodyOutcome, BodyState, EventSink, RequestEvent, UpstreamOutcome},
     headers::upgrade_protocol,
     mutate::MutationReport,
@@ -106,6 +106,7 @@ where
             .get::<Arc<Decision>>()
             .cloned()
             .unwrap_or_default();
+        let reset = req.extensions().get::<OfflineReset>().cloned();
         let id = self.layer.next_id.fetch_add(1, Ordering::Relaxed);
         let event = new_event(id, &req, &decision);
         let head = req.method() == Method::HEAD;
@@ -129,6 +130,7 @@ where
                 ..event
             }),
             exchange: exchange.clone(),
+            reset: reset.clone(),
         };
         let fut = self.inner.call(req);
 
@@ -164,6 +166,7 @@ where
                 event,
                 exchange,
                 ends_when_dropped,
+                reset,
                 bytes: 0,
                 since: Instant::now(),
             };
@@ -203,19 +206,30 @@ fn note_response(event: &mut RequestEvent, res: &Response<ProxyBody>) -> bool {
     }
     if let Some(fate) = res.extensions().get::<ConnectionFate>() {
         event.status = None;
-        let (error, tag) = match fate {
-            ConnectionFate::Close => ("Vulna closed the connection without a response", "dropped"),
-            ConnectionFate::Hang => (
+        if *fate == ConnectionFate::Reset {
+            // Nothing else happened: the request never left.
+            event.error = Some(OFFLINE_RESET.to_owned());
+            event.applied.retain(|a| a.module == ModuleKind::Offline);
+            event.injected_ms = 0.0;
+            return true;
+        }
+        let (error, tag) = if *fate == ConnectionFate::Hang {
+            (
                 "Vulna is holding the connection open and will not answer",
                 "hung",
-            ),
+            )
+        } else {
+            ("Vulna closed the connection without a response", "dropped")
         };
         event.error = Some(error.to_owned());
         // Only the waits and the drop itself reached the app.
         event.applied.retain(|a| {
             matches!(
                 a.module,
-                ModuleKind::Latency | ModuleKind::Timeout | ModuleKind::Drop
+                ModuleKind::Latency
+                    | ModuleKind::Bandwidth
+                    | ModuleKind::Timeout
+                    | ModuleKind::Drop
             )
         });
         set_drop_tag(event, tag.to_owned());
@@ -250,24 +264,14 @@ fn new_event<B>(id: u64, req: &Request<B>, decision: &Decision) -> RequestEvent 
             .uri()
             .path_and_query()
             .map_or_else(|| req.uri().path().to_owned(), ToString::to_string),
+        connection: None,
         upstream: None,
         upstream_status: None,
         status: None,
         upstream_ms: 0.0,
-        injected_ms: decision.delay().map_or(0.0, millis),
+        injected_ms: millis(decision.added_latency()),
         total_ms: 0.0,
-        applied: decision
-            .applied()
-            .iter()
-            .map(|a| AppliedModule {
-                rule_id: a.rule_id.to_string(),
-                module: a.kind,
-                tag: a.tag(),
-                path: a.path.to_string(),
-                method: a.method.as_deref().map(str::to_owned),
-                probability: a.probability.get(),
-            })
-            .collect(),
+        applied: decision.applied().iter().map(Applied::to_event).collect(),
         error: None,
         upgrade: upgrade_protocol(req.headers()).is_some(),
         body: None,
@@ -316,6 +320,7 @@ struct Delivered {
     exchange: Option<Arc<Exchange>>,
     /// Dropping the body before its end is still a complete response.
     ends_when_dropped: bool,
+    reset: Option<OfflineReset>,
     bytes: u64,
     since: Instant,
 }
@@ -329,9 +334,19 @@ impl Tap for Delivered {
     }
 
     fn end(mut self, end: End) {
+        let reset_by = match end {
+            End::Dropped => self.reset.as_ref().and_then(OfflineReset::rule).cloned(),
+            _ => None,
+        };
+        if let Some(rule) = &reset_by {
+            blame(&mut self.event, rule);
+        }
         let (state, error) = match end {
             End::Complete => (BodyState::Complete, None),
             End::Failed(error) => (BodyState::Failed, Some(error)),
+            End::Dropped if reset_by.is_some() => {
+                (BodyState::Failed, Some(OFFLINE_RESET.to_owned()))
+            }
             End::Dropped if self.ends_when_dropped => (BodyState::Complete, None),
             End::Dropped => (
                 BodyState::Abandoned,
@@ -359,6 +374,22 @@ struct Pending {
     started: Instant,
     event: Option<RequestEvent>,
     exchange: Option<Arc<Exchange>>,
+    reset: Option<OfflineReset>,
+}
+
+/// Why a request or body stopped when an Offline rule reset its connection.
+const OFFLINE_RESET: &str = "an Offline rule reset the connection";
+
+/// Lists the Offline rule that reset the connection under a request: it may
+/// have fired on another request, or for the whole network.
+fn blame(event: &mut RequestEvent, rule: &AppliedModule) {
+    if !event
+        .applied
+        .iter()
+        .any(|a| a.module == ModuleKind::Offline)
+    {
+        event.applied.push(rule.clone());
+    }
 }
 
 impl Drop for Pending {
@@ -368,9 +399,14 @@ impl Drop for Pending {
             // Only part of a planned delay can have elapsed, and no body was
             // mutated, since no response went out.
             event.injected_ms = event.injected_ms.min(event.total_ms);
-            event.applied.retain(|a| a.module == ModuleKind::Latency);
+            event
+                .applied
+                .retain(|a| matches!(a.module, ModuleKind::Latency | ModuleKind::Bandwidth));
             event.error = Some(if std::thread::panicking() {
                 "the proxy failed while handling the request".to_owned()
+            } else if let Some(rule) = self.reset.as_ref().and_then(OfflineReset::rule) {
+                blame(&mut event, rule);
+                OFFLINE_RESET.to_owned()
             } else {
                 "client closed the connection before the response".to_owned()
             });

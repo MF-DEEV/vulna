@@ -213,11 +213,16 @@ impl EventSink for EventLog {
         };
         let seq = entry.event.seq;
         entry.event.body = Some(body.clone());
+        entry.event.applied.clone_from(&event.applied);
         // Panels only act on a body that broke off, or on a captured one whose
         // bodies they may show; the rest would double the feed for nothing.
         // Snapshots and `/api/events` always carry the final state.
         if entry.event.captured || body.state != BodyState::Complete {
-            let _ = self.hub.send(ServerMessage::Body { seq, body });
+            let _ = self.hub.send(ServerMessage::Body {
+                seq,
+                body,
+                applied: event.applied,
+            });
         }
     }
 }
@@ -233,6 +238,7 @@ mod tests {
             started_at_ms: 0,
             method: "GET".into(),
             path: "/".into(),
+            connection: None,
             upstream: None,
             upstream_status: None,
             status: Some(200),
@@ -322,17 +328,31 @@ mod tests {
             ms: 1.0,
             error: Some("cut".into()),
         };
+        // An Offline rule that reset the connection joins the fired rules.
+        let offline = vulna_core::AppliedModule {
+            rule_id: "net-down".into(),
+            module: vulna_core::ModuleKind::Offline,
+            tag: "offline".into(),
+            path: "**".into(),
+            method: None,
+            probability: 100.0,
+        };
         log.finish(RequestEvent {
             body: Some(cut.clone()),
+            applied: vec![offline.clone()],
             ..event(7)
         });
         let stored = log.recent(10);
         assert_eq!(stored[0].seq, 1);
         assert_eq!(stored[0].body.as_ref(), Some(&cut));
+        assert_eq!(stored[0].applied, std::slice::from_ref(&offline));
         assert_eq!(stored[1].body, None);
 
         let messages: Vec<ServerMessage> = std::iter::from_fn(|| rx.try_recv().ok()).collect();
-        assert!(matches!(&messages[2], ServerMessage::Body { seq: 1, body } if *body == cut));
+        assert!(matches!(
+            &messages[2],
+            ServerMessage::Body { seq: 1, body, applied } if *body == cut && *applied == [offline]
+        ));
 
         // A clean end of an uncaptured body is stored but not broadcast.
         log.finish(RequestEvent {

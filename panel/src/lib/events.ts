@@ -10,6 +10,9 @@ export const isBroken = (e: RequestEvent): boolean => e.applied.length > 0;
  */
 export const isFaulty = (e: RequestEvent): boolean => isBroken(e) || e.body?.state === "failed";
 
+/** A connection an Offline rule reset as a whole, logged without a request. */
+export const isConnectionEvent = (e: RequestEvent): boolean => e.connection !== null;
+
 /** Text label for one fired module, e.g. `+1200ms` or `500 injected`. */
 export function moduleTag(a: AppliedModule): string {
   return a.module === "error" ? `${a.tag} injected` : a.tag;
@@ -75,4 +78,11 @@ export function formatPercent(p: number): string {
   if (p < 0.1) return "<0.1%";
   if (p > 99.9) return ">99.9%";
   return `${p.toFixed(1)}%`;
+}
+
+/** Average rate of `bytes` over `ms`, e.g. `≈ 812 kbps`; `null` when too short to tell. */
+export function throughputLabel(bytes: number, ms: number): string | null {
+  if (bytes <= 0 || ms < 50) return null;
+  const kbps = (bytes * 8) / ms;
+  return kbps >= 1000 ? `≈ ${(kbps / 1000).toFixed(1)} Mbps` : `≈ ${String(Math.round(kbps))} kbps`;
 }

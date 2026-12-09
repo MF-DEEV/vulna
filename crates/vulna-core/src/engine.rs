@@ -13,9 +13,12 @@ use arc_swap::ArcSwap;
 use bytes::Bytes;
 use http::{Request, StatusCode};
 use rand::{Rng, RngExt, SeedableRng, rngs::StdRng};
+use tokio::sync::watch;
 
 use crate::{
+    bandwidth::Link,
     capture::{CaptureSettings, CaptureUsage, DEFAULT_MAX_BODY_BYTES, MAX_BODY_BYTES},
+    event::AppliedModule,
     mutate::Mutation,
     rule::{CompiledModule, DropMode, ModuleKind, Percent, RuleSet},
 };
@@ -38,6 +41,13 @@ pub enum Effect {
         after: Duration,
         status: StatusCode,
     },
+    /// Pace bodies through `link` and add its round trip.
+    Bandwidth {
+        link: Arc<Link>,
+        label: Arc<str>,
+    },
+    /// Reset the connection without calling the upstream.
+    Offline,
     /// Corrupt a JSON body, changing about `rate` (0.0..=1.0) of its values,
     /// with randomness from `seed`.
     Mutate {
@@ -61,6 +71,19 @@ pub struct Applied {
 }
 
 impl Applied {
+    /// The rule as it appears in an event, with its provisional tag.
+    #[must_use]
+    pub fn to_event(&self) -> AppliedModule {
+        AppliedModule {
+            rule_id: self.rule_id.to_string(),
+            module: self.kind,
+            tag: self.tag(),
+            path: self.path.to_string(),
+            method: self.method.as_deref().map(str::to_owned),
+            probability: self.probability.get(),
+        }
+    }
+
     /// Short human-readable label, e.g. `+1200ms` or `500`.
     #[must_use]
     pub fn tag(&self) -> String {
@@ -76,6 +99,8 @@ impl Applied {
             }
             .to_owned(),
             Effect::Timeout { after, .. } => format!("timeout {}ms", after.as_millis()),
+            Effect::Bandwidth { label, .. } => label.to_string(),
+            Effect::Offline => "offline".to_owned(),
         }
     }
 }
@@ -125,6 +150,31 @@ impl Decision {
         })
     }
 
+    /// The slow link, if a Bandwidth rule fired.
+    #[must_use]
+    pub fn bandwidth(&self) -> Option<&Arc<Link>> {
+        self.applied.iter().find_map(|a| match &a.effect {
+            Effect::Bandwidth { link, .. } => Some(link),
+            _ => None,
+        })
+    }
+
+    /// Whether an Offline rule fired.
+    #[must_use]
+    pub fn offline(&self) -> bool {
+        self.applied.iter().any(|a| a.effect == Effect::Offline)
+    }
+
+    /// Time added before the response: a Latency delay plus a slow network's
+    /// round trip.
+    #[must_use]
+    pub fn added_latency(&self) -> Duration {
+        self.delay().unwrap_or_default()
+            + self
+                .bandwidth()
+                .map_or(Duration::ZERO, |link| link.network().latency)
+    }
+
     /// How to break the connection, if a Drop rule fired.
     #[must_use]
     pub fn drop_mode(&self) -> Option<(DropMode, Option<u64>)> {
@@ -172,6 +222,8 @@ pub struct Engine {
     max_body_bytes: AtomicUsize,
     capture_usage: CaptureUsage,
     rng: Mutex<DynRng>,
+    /// The Offline rule that takes the whole network down right now, if any.
+    offline: watch::Sender<Option<AppliedModule>>,
 }
 
 impl fmt::Debug for Engine {
@@ -193,6 +245,7 @@ impl Engine {
             max_body_bytes: AtomicUsize::new(DEFAULT_MAX_BODY_BYTES),
             capture_usage: CaptureUsage::default(),
             rng: Mutex::new(Box::new(rng)),
+            offline: watch::Sender::new(None),
         }
     }
 
@@ -210,6 +263,7 @@ impl Engine {
 
     pub fn set_armed(&self, armed: bool) {
         self.armed.store(armed, Ordering::Relaxed);
+        self.update_offline();
     }
 
     #[must_use]
@@ -242,8 +296,53 @@ impl Engine {
         self.rules.load_full()
     }
 
-    pub fn replace_rules(&self, rules: RuleSet) {
+    pub fn replace_rules(&self, mut rules: RuleSet) {
+        rules.keep_links(&self.rules.load());
         self.rules.store(Arc::new(rules));
+        self.update_offline();
+    }
+
+    /// The Offline rule that takes the whole network down: enabled, matching
+    /// every request, firing every time, with Vulna armed. While there is one,
+    /// connections are reset as soon as they open, and open ones are reset too.
+    #[must_use]
+    pub fn offline_everywhere(&self) -> Option<AppliedModule> {
+        if !self.is_armed() {
+            return None;
+        }
+        let rules = self.rules.load();
+        let rule = rules.rules().iter().find(|r| {
+            r.enabled()
+                && r.kind() == ModuleKind::Offline
+                && r.matches_everything()
+                && r.probability().fraction() >= 1.0
+        })?;
+        let applied = Applied {
+            rule_id: Arc::clone(rule.id()),
+            kind: ModuleKind::Offline,
+            effect: Effect::Offline,
+            path: Arc::clone(rule.path_glob()),
+            method: None,
+            probability: rule.probability(),
+        };
+        Some(applied.to_event())
+    }
+
+    /// Follows [`Engine::offline_everywhere`] as rules and ARM change.
+    #[must_use]
+    pub fn watch_offline(&self) -> watch::Receiver<Option<AppliedModule>> {
+        self.offline.subscribe()
+    }
+
+    fn update_offline(&self) {
+        // Worked out under the watch's lock: a rule save and an ARM change at
+        // the same time must not leave the older answer in place.
+        self.offline.send_if_modified(|was| {
+            let now = self.offline_everywhere();
+            let changed = *was != now;
+            *was = now;
+            changed
+        });
     }
 
     pub fn decide<B>(&self, req: &Request<B>) -> Decision {
@@ -285,6 +384,11 @@ impl Engine {
                 },
                 &CompiledModule::Drop { mode, after_bytes } => Effect::Drop { mode, after_bytes },
                 &CompiledModule::Timeout { after, status } => Effect::Timeout { after, status },
+                CompiledModule::Bandwidth { link, label } => Effect::Bandwidth {
+                    link: Arc::clone(link),
+                    label: Arc::clone(label),
+                },
+                CompiledModule::Offline => Effect::Offline,
                 CompiledModule::Mutate {
                     mutations,
                     rate,
@@ -460,6 +564,92 @@ mod tests {
         assert_eq!(&*applied.path, "/api/orders/**");
         assert_eq!(applied.method.as_deref(), Some("POST"));
         assert_eq!(applied.probability, Percent::ALWAYS);
+    }
+
+    #[test]
+    fn only_a_sure_catch_all_offline_rule_takes_the_network_down() {
+        let offline = |id: &str, path: &str, p: f64| RuleConfig {
+            module: Module::Offline,
+            ..latency(id, path, 0, 0, p)
+        };
+        let engine = armed(vec![offline("narrow", "/api/**", 100.0)], 1);
+        assert!(engine.offline_everywhere().is_none());
+        assert!(engine.decide(&get("/api/x")).offline());
+        // At lower odds each request rolls; connections are left alone.
+        assert!(
+            armed(vec![offline("flaky", "**", 50.0)], 1)
+                .offline_everywhere()
+                .is_none()
+        );
+
+        let engine = armed(vec![offline("all", "**", 100.0)], 1);
+        let mut watch = engine.watch_offline();
+        assert_eq!(watch.borrow_and_update().as_ref().unwrap().rule_id, "all");
+        assert_eq!(engine.offline_everywhere().unwrap().tag, "offline");
+        engine.set_armed(false);
+        assert!(engine.offline_everywhere().is_none());
+        assert!(watch.has_changed().unwrap());
+        assert!(watch.borrow_and_update().is_none());
+
+        let mut off = offline("all", "**", 100.0);
+        off.enabled = false;
+        engine.replace_rules(RuleSet::new(vec![off]).unwrap());
+        engine.set_armed(true);
+        assert!(!watch.has_changed().unwrap());
+        engine.replace_rules(RuleSet::new(vec![offline("all", "**", 100.0)]).unwrap());
+        assert!(watch.borrow_and_update().is_some());
+    }
+
+    #[test]
+    fn a_rule_save_racing_a_disarm_leaves_the_network_up() {
+        let offline = RuleConfig {
+            module: Module::Offline,
+            ..latency("all", "**", 0, 0, 100.0)
+        };
+        for _ in 0..5_000 {
+            let engine = Arc::new(armed(vec![], 1));
+            let watch = engine.watch_offline();
+            let barrier = Arc::new(std::sync::Barrier::new(2));
+            let save = {
+                let (engine, barrier) = (Arc::clone(&engine), Arc::clone(&barrier));
+                let rules = RuleSet::new(vec![offline.clone()]).unwrap();
+                std::thread::spawn(move || {
+                    barrier.wait();
+                    engine.replace_rules(rules);
+                })
+            };
+            barrier.wait();
+            engine.set_armed(false);
+            save.join().unwrap();
+            assert_eq!(*watch.borrow(), engine.offline_everywhere());
+        }
+    }
+
+    #[test]
+    fn an_unrelated_edit_keeps_bandwidth_links() {
+        let net = |id: &str, kbps: u64| RuleConfig {
+            module: Module::Bandwidth {
+                profile: crate::rule::NetworkProfile::Custom,
+                down_kbps: Some(kbps),
+                up_kbps: None,
+                latency_ms: None,
+            },
+            ..latency(id, "**", 0, 0, 100.0)
+        };
+        let link = |engine: &Engine| Arc::clone(engine.decide(&get("/x")).bandwidth().unwrap());
+        let engine = armed(vec![net("slow", 800)], 1);
+        let before = link(&engine);
+        engine.replace_rules(
+            RuleSet::new(vec![
+                net("slow", 800),
+                latency("other", "/zzz", 5, 0, 100.0),
+            ])
+            .unwrap(),
+        );
+        assert!(Arc::ptr_eq(&before, &link(&engine)));
+        // A new rate is a new link.
+        engine.replace_rules(RuleSet::new(vec![net("slow", 400)]).unwrap());
+        assert!(!Arc::ptr_eq(&before, &link(&engine)));
     }
 
     proptest! {

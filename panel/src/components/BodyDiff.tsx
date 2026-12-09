@@ -1,4 +1,5 @@
 import { createMemo, createResource, createSignal, For, Match, Show, Switch } from "solid-js";
+import type { CapturedBody } from "../bindings/CapturedBody";
 import type { CapturedExchange } from "../bindings/CapturedExchange";
 import type { CapturedHeader } from "../bindings/CapturedHeader";
 import type { CaptureSettings } from "../bindings/CaptureSettings";
@@ -23,6 +24,10 @@ const SPOKEN: Record<DiffLine["kind"], string> = {
   removed: "removed: ",
   added: "added: ",
 };
+
+/** An Offline rule resets the connection before Vulna reads the request body. */
+const requestLabel = (body: CapturedBody): string =>
+  body.size > 0 ? describeBody(body) : body.state === "abandoned" ? "not read" : "empty";
 
 export function Pane(props: { lines: DiffLine[]; empty: string }) {
   const shown = () => props.lines.slice(0, MAX_LINES);
@@ -171,7 +176,7 @@ function Compared(props: { exchange: CapturedExchange; onRefresh: () => void }) 
         </button>
       </Show>
       <details class="more-d">
-        <summary>Request body, {request().size === 0 ? "empty" : describeBody(request())}</summary>
+        <summary>Request body, {requestLabel(request())}</summary>
         <Pane
           lines={bodyLines(request()).map((text) => ({ text, kind: "same" as const }))}
           empty="Empty body"

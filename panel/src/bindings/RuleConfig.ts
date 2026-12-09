@@ -2,6 +2,7 @@
 import type { DropMode } from "./DropMode";
 import type { HeaderMatch } from "./HeaderMatch";
 import type { Mutation } from "./Mutation";
+import type { NetworkProfile } from "./NetworkProfile";
 import type { Percent } from "./Percent";
 
 /**
@@ -23,7 +24,19 @@ path: string, header?: HeaderMatch, probability: Percent, } & ({ "module": "late
 /**
  * Body bytes sent before a `mid_body` cut; halfway when absent.
  */
-after_bytes?: number, } | { "module": "timeout", after_ms: number, status: number, } | { "module": "mutate", 
+after_bytes?: number, } | { "module": "timeout", after_ms: number, status: number, } | { "module": "bandwidth", profile: NetworkProfile, 
+/**
+ * Download rate for `custom`, in kilobits per second.
+ */
+down_kbps?: number, 
+/**
+ * Upload rate for `custom`; the download rate when absent.
+ */
+up_kbps?: number, 
+/**
+ * Round trip for `custom`; none when absent.
+ */
+latency_ms?: number, } | { "module": "offline" } | { "module": "mutate", 
 /**
  * Which corruptions to pick from; all of them by default.
  */

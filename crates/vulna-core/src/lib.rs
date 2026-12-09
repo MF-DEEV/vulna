@@ -15,8 +15,11 @@
 //! stream) is a [`Module`] variant, an [`Effect`] and a layer added in [`pipeline`];
 //! the transport in `vulna-proxy` does not change. A module that has to close
 //! or hold the connection instead of answering leaves a [`ConnectionFate`] in
-//! the response, and the server acts on it.
+//! the response, and the server acts on it. Offline goes further: while a rule
+//! takes the whole network down ([`Engine::watch_offline`]), the server resets
+//! connections itself and records a [`RequestEvent`] for each one.
 
+pub mod bandwidth;
 pub mod body;
 pub mod capture;
 pub mod codec;
@@ -36,7 +39,7 @@ pub use capture::{
     Exchange,
 };
 pub use config::{CaptureConfig, Config, ConfigError, PanelConfig, ProxyConfig, UpstreamConfig};
-pub use connection::ConnectionFate;
+pub use connection::{ConnectionFate, ConnectionState, OfflineReset};
 pub use engine::{Applied, Decision, Effect, Engine};
 pub use event::{
     AppliedModule, BodyOutcome, BodyState, EventSink, NoopSink, RequestEvent, Tee, UpstreamOutcome,
@@ -44,5 +47,6 @@ pub use event::{
 pub use layer::{Pipeline, pipeline};
 pub use mutate::{Mutation, MutationChange, MutationPreview, MutationReport};
 pub use rule::{
-    DropMode, HeaderMatch, Module, ModuleKind, Percent, Rule, RuleConfig, RuleError, RuleSet,
+    DropMode, HeaderMatch, Module, ModuleKind, Network, NetworkProfile, Percent, Rule, RuleConfig,
+    RuleError, RuleSet,
 };

@@ -39,12 +39,12 @@ Mobile:
 | Module | What it does |
 |---|---|
 | **Latency** | adds a delay with jitter |
-| **Bandwidth** | throttles transfer according to a profile (EDGE, 3G, 4G, Wi-Fi) |
+| **Bandwidth** | throttles transfer according to a profile (EDGE, 3G, 4G, Wi-Fi, or custom rates), with the profile's round trip |
 | **Error** | replaces the response with a 500/502/503/429/401 |
 | **Timeout** | holds the response until a limit, then answers 504 |
 | **Drop** | cuts the connection in the middle of the body, before the headers, or hangs the socket |
 | **Mutate** | corrupts JSON: null instead of a value, wrong type, missing key, empty array, very long strings, odd characters |
-| **Offline** | rejects all connections |
+| **Offline** | resets the connection of matching requests; on every request, resets all connections, new and open |
 
 Every module has:
 - matching (method, path as a glob, optionally a header),

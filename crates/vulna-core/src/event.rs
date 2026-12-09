@@ -1,6 +1,10 @@
 //! Per-request records produced by the observer layer.
 
-use std::{sync::Arc, time::Duration};
+use crate::connection::ConnectionState;
+use std::{
+    sync::Arc,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
 
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
@@ -36,11 +40,13 @@ pub struct AppliedModule {
     pub probability: f64,
 }
 
-/// One proxied request, recorded once response headers are sent to the client.
+/// One proxied request, recorded once response headers are sent to the client,
+/// or a whole connection an Offline rule reset (`connection` is set, `method`
+/// is `-` and `path` says which connection).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export)]
 pub struct RequestEvent {
-    /// Assigned when the request starts.
+    /// Assigned when the request starts; `0` for a connection.
     pub id: u64,
     /// Position in the event log, assigned when the event is recorded. Unlike
     /// `id` it only grows, so it is the cursor for catching up; `0` until then.
@@ -50,11 +56,14 @@ pub struct RequestEvent {
     pub method: String,
     /// Path and query as received from the client.
     pub path: String,
+    /// Set when the event is a connection an Offline rule reset, not a request.
+    #[serde(default)]
+    pub connection: Option<ConnectionState>,
     pub upstream: Option<String>,
     pub upstream_status: Option<u16>,
     /// Status the client actually received; empty when no response was sent,
-    /// because the client went away first or a Drop rule closed or held the
-    /// connection.
+    /// because the client went away first, a Drop rule closed or held the
+    /// connection, or an Offline rule reset it.
     pub status: Option<u16>,
     pub upstream_ms: f64,
     pub injected_ms: f64,
@@ -102,6 +111,44 @@ pub struct BodyOutcome {
 }
 
 impl RequestEvent {
+    /// A connection an Offline rule reset as a whole. There is no request to
+    /// describe, so `method` is `-` and `path` says which connection it was.
+    #[must_use]
+    pub fn reset_connection(rule: AppliedModule, state: ConnectionState) -> Self {
+        let (path, error) = match state {
+            ConnectionState::New => (
+                "(new connection)",
+                "an Offline rule reset the connection as it opened",
+            ),
+            ConnectionState::Open => (
+                "(open connection)",
+                "an Offline rule reset an open connection",
+            ),
+        };
+        Self {
+            id: 0,
+            seq: 0,
+            started_at_ms: SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX)),
+            method: "-".to_owned(),
+            path: path.to_owned(),
+            connection: Some(state),
+            upstream: None,
+            upstream_status: None,
+            status: None,
+            upstream_ms: 0.0,
+            injected_ms: 0.0,
+            total_ms: 0.0,
+            applied: vec![rule],
+            error: Some(error.to_owned()),
+            upgrade: false,
+            body: None,
+            captured: false,
+            mutation: None,
+        }
+    }
+
     #[must_use]
     pub fn is_disturbed(&self) -> bool {
         !self.applied.is_empty()

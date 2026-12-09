@@ -125,6 +125,7 @@ fn event(id: u64) -> RequestEvent {
         started_at_ms: 1,
         method: "GET".into(),
         path: "/x".into(),
+        connection: None,
         upstream: Some("api".into()),
         upstream_status: Some(200),
         status: Some(200),
@@ -510,7 +511,7 @@ async fn websocket_streams_snapshot_events_and_changes() {
         ServerMessage::Event { event } if event.captured && event.body.as_ref().is_some_and(|b| b.state == BodyState::Streaming)
     ));
     match next_message(&mut socket).await {
-        ServerMessage::Body { seq, body } => {
+        ServerMessage::Body { seq, body, .. } => {
             assert_eq!(seq, 3);
             assert_eq!(body.state, BodyState::Complete);
             assert_eq!(body.bytes, 17);
@@ -804,4 +805,48 @@ async fn drop_and_timeout_rules_go_through_the_api_and_the_file() {
         )
         .await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+}
+
+#[tokio::test]
+async fn bandwidth_and_offline_rules_go_through_the_api_and_the_file() {
+    let api = Api::new("bandwidth-offline");
+    for rule in [
+        json!({ "id": "NET-01", "module": "bandwidth", "profile": "edge" }),
+        json!({ "id": "NET-02", "module": "bandwidth", "profile": "custom", "down_kbps": 512, "latency_ms": 80 }),
+        json!({ "id": "OFF-01", "module": "offline", "enabled": false }),
+    ] {
+        let (status, body) = api.call("POST", "/api/rules", Some(rule)).await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+    }
+    let (_, rules) = api.call("GET", "/api/rules", None).await;
+    assert_eq!(rules[0]["profile"], "edge");
+    assert!(rules[0].get("down_kbps").is_none());
+    assert_eq!(rules[1]["down_kbps"], 512);
+    assert_eq!(rules[2]["module"], "offline");
+    let text = std::fs::read_to_string(api.config.as_ref().unwrap()).unwrap();
+    assert!(text.contains("profile = \"edge\""), "{text}");
+    assert!(text.contains("module = \"offline\""), "{text}");
+
+    for (rule, field) in [
+        (
+            json!({ "id": "NET-02", "module": "bandwidth", "profile": "custom", "down_kbps": 0 }),
+            "down_kbps",
+        ),
+        (
+            json!({ "id": "NET-02", "module": "bandwidth", "profile": "custom" }),
+            "down_kbps",
+        ),
+        (
+            json!({ "id": "NET-02", "module": "bandwidth", "profile": "3g", "latency_ms": 5 }),
+            "latency_ms",
+        ),
+        (
+            json!({ "id": "NET-02", "module": "bandwidth", "profile": "custom", "down_kbps": 5, "latency_ms": 3_600_001 }),
+            "latency_ms",
+        ),
+    ] {
+        let (status, body) = api.call("PUT", "/api/rules/NET-02", Some(rule)).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+        assert!(body["error"].as_str().unwrap().contains(field), "{body}");
+    }
 }

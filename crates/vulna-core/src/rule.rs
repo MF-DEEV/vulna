@@ -4,7 +4,7 @@ use std::{fmt, sync::Arc, time::Duration};
 
 use globset::{GlobBuilder, GlobMatcher};
 
-use crate::mutate::Mutation;
+use crate::{bandwidth::Link, mutate::Mutation};
 use http::{HeaderMap, HeaderName, HeaderValue, Method, Request, StatusCode};
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
@@ -106,6 +106,27 @@ pub enum Module {
         #[serde(default = "gateway_timeout")]
         status: u16,
     },
+    /// Slows the connection to a network profile: bytes in both directions
+    /// are paced to its rate, and its round trip is added before the response.
+    Bandwidth {
+        #[serde(default)]
+        profile: NetworkProfile,
+        /// Download rate for `custom`, in kilobits per second.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        down_kbps: Option<u64>,
+        /// Upload rate for `custom`; the download rate when absent.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        up_kbps: Option<u64>,
+        /// Round trip for `custom`; none when absent.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        latency_ms: Option<u64>,
+    },
+    /// Acts as if the network were gone: matching requests get their
+    /// connection reset without reaching the upstream.
+    Offline,
     /// Corrupts JSON response bodies. Other bodies pass through untouched.
     Mutate {
         /// Which corruptions to pick from; all of them by default.
@@ -148,6 +169,101 @@ impl DropMode {
     }
 }
 
+/// A network to slow traffic down to. The presets follow Apple's Network Link
+/// Conditioner.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum NetworkProfile {
+    /// 240 kbps down, 200 up, 400 ms.
+    Edge,
+    /// 780 kbps down, 330 up, 100 ms.
+    #[default]
+    #[serde(rename = "3g")]
+    ThreeG,
+    /// LTE: 50 Mbps down, 10 up, 50 ms.
+    #[serde(rename = "4g")]
+    FourG,
+    /// 40 Mbps down, 33 up, 1 ms.
+    Wifi,
+    /// The rates and round trip given on the rule.
+    Custom,
+}
+
+/// Rates in kilobits per second and the round trip of a network.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Network {
+    pub down_kbps: u64,
+    pub up_kbps: u64,
+    pub latency: Duration,
+}
+
+impl NetworkProfile {
+    /// The preset's numbers; `None` for `custom`.
+    #[must_use]
+    pub fn preset(self) -> Option<Network> {
+        let (down_kbps, up_kbps, ms) = match self {
+            Self::Edge => (240, 200, 400),
+            Self::ThreeG => (780, 330, 100),
+            Self::FourG => (50_000, 10_000, 50),
+            Self::Wifi => (40_000, 33_000, 1),
+            Self::Custom => return None,
+        };
+        Some(Network {
+            down_kbps,
+            up_kbps,
+            latency: Duration::from_millis(ms),
+        })
+    }
+
+    /// `EDGE`, `3G`, `4G`, `Wi-Fi`, or `custom`.
+    #[must_use]
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Edge => "EDGE",
+            Self::ThreeG => "3G",
+            Self::FourG => "4G",
+            Self::Wifi => "Wi-Fi",
+            Self::Custom => "custom",
+        }
+    }
+}
+
+/// The Bandwidth part of a flat rule: custom numbers only go with `custom`,
+/// which needs at least the download rate.
+fn bandwidth_module(
+    id: &str,
+    profile: Option<NetworkProfile>,
+    [down_kbps, up_kbps, latency_ms]: [Option<u64>; 3],
+) -> Result<Module, String> {
+    let profile = profile.unwrap_or_default();
+    if profile != NetworkProfile::Custom {
+        let numbers = [
+            ("down_kbps", down_kbps),
+            ("up_kbps", up_kbps),
+            ("latency_ms", latency_ms),
+        ];
+        if let Some((field, _)) = numbers.iter().find(|(_, n)| n.is_some()) {
+            return Err(format!(
+                "rule `{id}`: `{field}` only applies to `profile = \"custom\"`"
+            ));
+        }
+    } else if down_kbps.is_none() {
+        return Err(format!(
+            "rule `{id}`: `down_kbps` is required for `profile = \"custom\"`"
+        ));
+    }
+    Ok(Module::Bandwidth {
+        profile,
+        down_kbps,
+        up_kbps,
+        latency_ms,
+    })
+}
+
+/// Upper bound for a custom rate: 10 Gbps.
+pub const MAX_KBPS: u64 = 10_000_000;
+
 fn gateway_timeout() -> u16 {
     504
 }
@@ -168,6 +284,8 @@ impl Module {
             Self::Error { .. } => ModuleKind::Error,
             Self::Drop { .. } => ModuleKind::Drop,
             Self::Timeout { .. } => ModuleKind::Timeout,
+            Self::Bandwidth { .. } => ModuleKind::Bandwidth,
+            Self::Offline => ModuleKind::Offline,
             Self::Mutate { .. } => ModuleKind::Mutate,
         }
     }
@@ -181,6 +299,8 @@ pub enum ModuleKind {
     Error,
     Drop,
     Timeout,
+    Bandwidth,
+    Offline,
     Mutate,
 }
 
@@ -192,6 +312,8 @@ impl ModuleKind {
             Self::Error => "error",
             Self::Drop => "drop",
             Self::Timeout => "timeout",
+            Self::Bandwidth => "bandwidth",
+            Self::Offline => "offline",
             Self::Mutate => "mutate",
         }
     }
@@ -260,6 +382,10 @@ struct RawRule {
     mode: Option<DropMode>,
     after_bytes: Option<u64>,
     after_ms: Option<u64>,
+    profile: Option<NetworkProfile>,
+    down_kbps: Option<u64>,
+    up_kbps: Option<u64>,
+    latency_ms: Option<u64>,
 }
 
 impl TryFrom<RawRule> for RuleConfig {
@@ -272,7 +398,7 @@ impl TryFrom<RawRule> for RuleConfig {
             |field: &str| format!("rule `{id}`: `{field}` does not apply to {kind} rules");
         let missing = |field: &str| format!("rule `{id}`: `{field}` is required for {kind} rules");
 
-        let set: [(&str, bool); 10] = [
+        let set: [(&str, bool); 14] = [
             ("delay_ms", raw.delay_ms.is_some()),
             ("jitter_ms", raw.jitter_ms.is_some()),
             ("status", raw.status.is_some()),
@@ -283,12 +409,18 @@ impl TryFrom<RawRule> for RuleConfig {
             ("mode", raw.mode.is_some()),
             ("after_bytes", raw.after_bytes.is_some()),
             ("after_ms", raw.after_ms.is_some()),
+            ("profile", raw.profile.is_some()),
+            ("down_kbps", raw.down_kbps.is_some()),
+            ("up_kbps", raw.up_kbps.is_some()),
+            ("latency_ms", raw.latency_ms.is_some()),
         ];
         let allowed: &[&str] = match kind {
             ModuleKind::Latency => &["delay_ms", "jitter_ms"],
             ModuleKind::Error => &["status", "body"],
             ModuleKind::Drop => &["mode", "after_bytes"],
             ModuleKind::Timeout => &["after_ms", "status"],
+            ModuleKind::Bandwidth => &["profile", "down_kbps", "up_kbps", "latency_ms"],
+            ModuleKind::Offline => &[],
             ModuleKind::Mutate => &["mutations", "rate", "seed"],
         };
         if let Some((field, _)) = set
@@ -322,6 +454,12 @@ impl TryFrom<RawRule> for RuleConfig {
                 after_ms: raw.after_ms.ok_or_else(|| missing("after_ms"))?,
                 status: raw.status.unwrap_or_else(gateway_timeout),
             },
+            ModuleKind::Bandwidth => bandwidth_module(
+                &id,
+                raw.profile,
+                [raw.down_kbps, raw.up_kbps, raw.latency_ms],
+            )?,
+            ModuleKind::Offline => Module::Offline,
             ModuleKind::Mutate => Module::Mutate {
                 mutations: raw.mutations.unwrap_or_else(all_mutations),
                 rate: raw
@@ -398,6 +536,14 @@ pub enum RuleError {
     AfterBytes { id: String, value: u64 },
     #[error("rule `{id}`: after_ms must be within 1..={MAX_DELAY_MS} ms, got {value}")]
     AfterMs { id: String, value: u64 },
+    #[error("rule `{id}`: {field} must be within 1..={MAX_KBPS} kbps, got {value}")]
+    Kbps {
+        id: String,
+        field: &'static str,
+        value: u64,
+    },
+    #[error("rule `{id}`: latency_ms must be at most {MAX_DELAY_MS} ms (one hour), got {value}")]
+    NetworkLatency { id: String, value: u64 },
 }
 
 #[derive(Clone, Debug)]
@@ -465,6 +611,11 @@ pub(crate) enum CompiledModule {
         after: Duration,
         status: StatusCode,
     },
+    Bandwidth {
+        link: Arc<Link>,
+        label: Arc<str>,
+    },
+    Offline,
     Mutate {
         mutations: Arc<[Mutation]>,
         rate: Percent,
@@ -577,12 +728,20 @@ impl Rule {
             CompiledModule::Error { .. } => ModuleKind::Error,
             CompiledModule::Drop { .. } => ModuleKind::Drop,
             CompiledModule::Timeout { .. } => ModuleKind::Timeout,
+            CompiledModule::Bandwidth { .. } => ModuleKind::Bandwidth,
+            CompiledModule::Offline => ModuleKind::Offline,
             CompiledModule::Mutate { .. } => ModuleKind::Mutate,
         }
     }
 
     pub(crate) fn module(&self) -> &CompiledModule {
         &self.module
+    }
+
+    /// Whether the rule matches every request: any method, `**`, no header.
+    #[must_use]
+    pub fn matches_everything(&self) -> bool {
+        self.matcher.method.is_none() && self.matcher.header.is_none() && &*self.path_glob == "**"
     }
 
     /// Whether the rule's matcher accepts the request, ignoring `enabled` and probability.
@@ -609,6 +768,39 @@ fn validate_id(id: &str) -> Result<(), RuleError> {
     } else {
         Err(RuleError::InvalidId(id.to_owned()))
     }
+}
+
+fn custom_network(
+    id: &str,
+    down_kbps: Option<u64>,
+    up_kbps: Option<u64>,
+    latency_ms: Option<u64>,
+) -> Result<Network, RuleError> {
+    let kbps = |field: &'static str, value: u64| {
+        if (1..=MAX_KBPS).contains(&value) {
+            Ok(value)
+        } else {
+            Err(RuleError::Kbps {
+                id: id.to_owned(),
+                field,
+                value,
+            })
+        }
+    };
+    let down = kbps("down_kbps", down_kbps.unwrap_or(0))?;
+    let up = kbps("up_kbps", up_kbps.unwrap_or(down))?;
+    let ms = latency_ms.unwrap_or(0);
+    if ms > MAX_DELAY_MS {
+        return Err(RuleError::NetworkLatency {
+            id: id.to_owned(),
+            value: ms,
+        });
+    }
+    Ok(Network {
+        down_kbps: down,
+        up_kbps: up,
+        latency: Duration::from_millis(ms),
+    })
 }
 
 fn compile_module(id: &str, module: &Module) -> Result<CompiledModule, RuleError> {
@@ -652,6 +844,26 @@ fn compile_module(id: &str, module: &Module) -> Result<CompiledModule, RuleError
                 status: error_status(id, status)?,
             }
         }
+        &Module::Bandwidth {
+            profile,
+            down_kbps,
+            up_kbps,
+            latency_ms,
+        } => {
+            let network = match profile.preset() {
+                Some(network) => network,
+                None => custom_network(id, down_kbps, up_kbps, latency_ms)?,
+            };
+            let label = match profile {
+                NetworkProfile::Custom => format!("throttled {} kbps", network.down_kbps),
+                preset => format!("throttled {}", preset.label()),
+            };
+            CompiledModule::Bandwidth {
+                link: Arc::new(Link::new(network)),
+                label: label.into(),
+            }
+        }
+        Module::Offline => CompiledModule::Offline,
         Module::Error { status, body } => {
             let code = error_status(id, *status)?;
             let body = body.clone().unwrap_or_else(|| default_error_body(code));
@@ -713,6 +925,30 @@ pub(crate) fn default_error_body(status: StatusCode) -> String {
 pub struct RuleSet {
     configs: Vec<RuleConfig>,
     rules: Vec<Rule>,
+}
+
+impl RuleSet {
+    /// Takes over the links of `old` for Bandwidth rules whose id and network
+    /// did not change, so the requests already on a link keep sharing it with
+    /// new ones after an unrelated edit.
+    pub(crate) fn keep_links(&mut self, old: &RuleSet) {
+        for rule in &mut self.rules {
+            let CompiledModule::Bandwidth { link, .. } = &mut rule.module else {
+                continue;
+            };
+            let kept = old.rules.iter().find_map(|o| match &o.module {
+                CompiledModule::Bandwidth { link: old_link, .. }
+                    if o.id == rule.id && **old_link == **link =>
+                {
+                    Some(old_link)
+                }
+                _ => None,
+            });
+            if let Some(kept) = kept {
+                *link = Arc::clone(kept);
+            }
+        }
+    }
 }
 
 impl RuleSet {
@@ -1118,6 +1354,86 @@ mod tests {
             }),
             Err(RuleError::AfterBytes { .. })
         ));
+    }
+
+    #[test]
+    fn bandwidth_and_offline_rules_parse_and_validate() {
+        let parse =
+            |toml_src: &str| toml::from_str::<RuleConfig>(toml_src).map_err(|e| e.to_string());
+        let rule = parse("id = \"b\"\nmodule = \"bandwidth\"\n").unwrap();
+        assert_eq!(
+            rule.module,
+            Module::Bandwidth {
+                profile: NetworkProfile::ThreeG,
+                down_kbps: None,
+                up_kbps: None,
+                latency_ms: None
+            }
+        );
+        for (name, profile) in [
+            ("edge", NetworkProfile::Edge),
+            ("3g", NetworkProfile::ThreeG),
+            ("4g", NetworkProfile::FourG),
+            ("wifi", NetworkProfile::Wifi),
+        ] {
+            let rule = parse(&format!(
+                "id = \"b\"\nmodule = \"bandwidth\"\nprofile = \"{name}\"\n"
+            ))
+            .unwrap();
+            assert!(matches!(rule.module, Module::Bandwidth { profile: p, .. } if p == profile));
+            assert_eq!(parse(&toml::to_string(&rule).unwrap()).unwrap(), rule);
+            assert!(Rule::compile(&rule).is_ok());
+        }
+        let custom = parse(
+            "id = \"b\"\nmodule = \"bandwidth\"\nprofile = \"custom\"\ndown_kbps = 512\nlatency_ms = 80\n",
+        )
+        .unwrap();
+        assert_eq!(parse(&toml::to_string(&custom).unwrap()).unwrap(), custom);
+        let compiled = Rule::compile(&custom).unwrap();
+        let CompiledModule::Bandwidth { link, label } = compiled.module() else {
+            panic!("expected bandwidth");
+        };
+        assert_eq!(&**label, "throttled 512 kbps");
+        assert_eq!(
+            link.network(),
+            Network {
+                down_kbps: 512,
+                up_kbps: 512,
+                latency: Duration::from_millis(80)
+            }
+        );
+
+        assert!(
+            parse("id = \"b\"\nmodule = \"bandwidth\"\nprofile = \"custom\"\n")
+                .unwrap_err()
+                .contains("`down_kbps` is required")
+        );
+        assert!(
+            parse("id = \"b\"\nmodule = \"bandwidth\"\nprofile = \"edge\"\nup_kbps = 5\n")
+                .unwrap_err()
+                .contains("only applies to `profile = \"custom\"`")
+        );
+        assert!(parse("id = \"b\"\nmodule = \"bandwidth\"\nprofile = \"5g\"\n").is_err());
+        let mut zero = custom.clone();
+        zero.module = Module::Bandwidth {
+            profile: NetworkProfile::Custom,
+            down_kbps: Some(0),
+            up_kbps: None,
+            latency_ms: None,
+        };
+        assert!(matches!(Rule::compile(&zero), Err(RuleError::Kbps { .. })));
+
+        let offline = parse("id = \"o\"\nmodule = \"offline\"\n").unwrap();
+        assert_eq!(offline.module, Module::Offline);
+        assert_eq!(parse(&toml::to_string(&offline).unwrap()).unwrap(), offline);
+        assert!(Rule::compile(&offline).unwrap().matches_everything());
+        assert!(
+            parse("id = \"o\"\nmodule = \"offline\"\nstatus = 500\n")
+                .unwrap_err()
+                .contains("`status` does not apply to offline rules")
+        );
+        let narrow = parse("id = \"o\"\nmodule = \"offline\"\npath = \"/api/**\"\n").unwrap();
+        assert!(!Rule::compile(&narrow).unwrap().matches_everything());
     }
 
     #[test]
