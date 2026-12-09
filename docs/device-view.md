@@ -104,7 +104,7 @@ The iOS screen is view-only, since Apple's tools have no way to send a simulator
 
 Chromium, Android and iOS each record what the device shows, with the time of every frame, and keep the last 128 MiB.
 
-- Chromium records every frame the browser paints, at the page's CSS size and at most about 1.4 million pixels, so a big desktop window records at less than its size. A phone should record at twice its CSS size, for sharper text, but records at 1x for now ([#41](https://github.com/MF-DEEV/vulna/issues/41)).
+- Chromium records every frame the browser paints, at up to twice the page's CSS size for sharp text on a phone or tablet, and at most about 1.4 million pixels, so a big desktop window records at less than its size.
 - Android records the H.264 the device sends, with a key frame every second. Vulna can't decode H.264 itself: a moment of the recording is a short clip from the key frame before it, which the panel decodes.
 - iOS records its screenshots as JPEG frames. Each one is timed at the middle of the screenshot call, which is when the screen looked like that.
 

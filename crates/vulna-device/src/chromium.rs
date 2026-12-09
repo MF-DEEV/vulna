@@ -168,6 +168,10 @@ impl Chromium {
                 "--password-store=basic",
                 "--use-mock-keychain",
                 "--hide-scrollbars",
+                // The screencast sends the window's device pixels, which the
+                // emulated device scale doesn't reach. Rendering at 2x lets
+                // its maximum size pick up to twice the CSS size.
+                "--force-device-scale-factor=2",
             ])
             .arg(format!("--user-data-dir={}", profile.path().display()))
             .arg(format!(
