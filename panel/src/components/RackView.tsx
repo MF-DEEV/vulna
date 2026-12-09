@@ -138,6 +138,24 @@ export function RackView(props: {
               <button
                 type="button"
                 class="btn"
+                id="add-kind-drop"
+                disabled={busy() || !props.online}
+                onClick={() => void add("drop")}
+              >
+                Drop
+              </button>
+              <button
+                type="button"
+                class="btn"
+                id="add-kind-timeout"
+                disabled={busy() || !props.online}
+                onClick={() => void add("timeout")}
+              >
+                Timeout
+              </button>
+              <button
+                type="button"
+                class="btn"
                 id="add-kind-mutate"
                 disabled={busy() || !props.online}
                 onClick={() => void add("mutate")}

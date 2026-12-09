@@ -78,10 +78,18 @@ function Headers(props: { title: string; headers: CapturedHeader[] | undefined }
 function summary(x: CapturedExchange, changed: number, firstChange: number | null): string {
   const up = x.upstream;
   const app = x.delivered;
-  if (!app) return "The app closed the connection before Vulna answered.";
+  if (!app) return "Nothing reached the app: no response was sent.";
   const parts: string[] = [];
   if (!up) {
     parts.push("No upstream answered, so this body came from Vulna.");
+  } else if (app.body.size < up.body.size && app.body.state === "failed") {
+    // Past the cut Vulna stops reading, so the upstream's size is only known
+    // when its body was read to the end.
+    parts.push(
+      up.body.state === "complete"
+        ? `The app got the first ${formatBytes(app.body.size)} of the ${formatBytes(up.body.size)} the upstream sent.`
+        : `The app got the first ${formatBytes(app.body.size)} of the body; Vulna stopped reading the upstream after the cut.`,
+    );
   } else if (changed === 0 && up.status === app.status) {
     parts.push("The app got the body exactly as the upstream sent it.");
   } else if (changed > 0) {

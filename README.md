@@ -1,6 +1,6 @@
 # Vulna
 
-Vulna is a local reverse proxy for breaking your app's API traffic on purpose. You put it between your app and its API, add latency, return 500s or mangle the JSON it sends back, and watch how the app copes. A web panel shows the traffic live. Dropped connections, slow networks and offline mode are planned; see the roadmap in [docs/PLAN.md](docs/PLAN.md).
+Vulna is a local reverse proxy for breaking your app's API traffic on purpose. You put it between your app and its API, add latency, return 500s, drop connections, time out, or mangle the JSON it sends back, and watch how the app copes. A web panel shows the traffic live. Slow networks and offline mode are planned; see the roadmap in [docs/PLAN.md](docs/PLAN.md).
 
 ```
 vulna --target https://api.example.com
@@ -51,6 +51,21 @@ header = { name = "x-beta", value = "1" }  # optional
 enabled = true            # the default
 
 [[rule]]
+id = "flaky-upload"
+module = "drop"
+path = "/api/upload"
+probability = 20
+mode = "mid_body"         # before_headers (the default), mid_body or hang
+after_bytes = 1024        # mid_body only; halfway through when left out
+
+[[rule]]
+id = "slow-gateway"
+module = "timeout"
+path = "/api/search"
+after_ms = 5000           # give up 5 s after the request arrived
+status = 504              # the default; any 4xx or 5xx
+
+[[rule]]
 id = "profile-junk"
 module = "mutate"
 path = "/api/user/*"
@@ -61,6 +76,16 @@ seed = 7                  # optional: change every response the same way
 ```
 
 Vulna starts in SAFE mode and passes traffic through untouched. Start it with `--arm` (or set `armed = true`) to apply the rules. Each rule rolls its own probability, and at most one rule per module fires on a request, so a request can be both slow and failing. The injected error still goes to the upstream first, so the log shows what the upstream answered next to what your app got. CORS headers from the upstream are kept on injected errors, and rules without a `method` leave CORS preflights alone, so a browser app sees the real status instead of a network error. Unknown or misspelled keys in `vulna.toml` are an error.
+
+## Drop and Timeout
+
+A Drop rule breaks the connection instead of the response. The request still reaches the upstream first, so it looks like an answer that got lost on its way back, the same as for Error. There are three modes:
+
+- `before_headers` closes the connection without writing anything. curl reports "empty reply from server", Node "socket hang up", and a browser a network error.
+- `mid_body` sends the headers and part of the body, then closes the connection. With a `content-length`, the cut comes halfway (or after `after_bytes`, and always at least one byte short). Without one, everything but the end goes out. Either way, the app sees a body that stops partway. A response that has no body (HEAD, 204, 304) is closed before the headers instead.
+- `hang` keeps the connection open and never answers. The request shows up in the log as soon as Vulna starts holding it, and the app waits until it gives up.
+
+A Timeout rule gives up `after_ms` after the request arrived and answers `status` (504 Gateway Timeout by default) with a small JSON error. It's what a gateway in front of a slow backend does. If the upstream answers in time, its response is held until the limit and then replaced, and the log shows what it answered. If it doesn't, Vulna stops waiting for it and lets that request go. The answer keeps the upstream's CORS headers, or echoes the request's `Origin` when the upstream never answered, so a browser app sees the status and not a CORS error. A Timeout rule wins over an Error rule on the same request, and a Latency rule adds its delay on top.
 
 ## Mutate
 
@@ -93,7 +118,7 @@ Open `http://localhost:8090` while Vulna runs. The Monitor view shows:
 - a log you can filter and freeze
 - a detail drawer with the original and delivered status, upstream time next to the delay Vulna added, the rule that fired, and, with body capture on, the body the upstream sent next to the body the app received, with changed lines marked `-` and `+`
 
-The Rack view edits the rules live: every rule is a module with a fader, knobs, a status picker, a method and path, an on/off switch and a remove button. A Mutate module has a switch per mutation, a knob for the share of values it changes, a seed field, and "Preview on a sample", which runs the module's settings on a JSON document you can edit and shows it before and after; a seed you like can be kept on the module from there. "Add module" adds a Latency, Error or Mutate module. Changes apply to the running proxy right away and are saved to the config file (unless you pass `--no-save`). If a change is refused (an invalid path, or a file edited by hand), the reason shows next to the control and the module goes back to what Vulna actually runs. The ARM switch in the top bar turns rule application on and off, and ⌘K (Ctrl K) opens a command palette for the common actions.
+The Rack view edits the rules live: every rule is a module with a fader, knobs, a status picker, a method and path, an on/off switch and a remove button. A Mutate module has a switch per mutation, a knob for the share of values it changes, a seed field, and "Preview on a sample", which runs the module's settings on a JSON document you can edit and shows it before and after; a seed you like can be kept on the module from there. A Drop module picks how the connection breaks, with a "cut after" field for `mid_body`, and a Timeout module has a fader for the limit and a status picker. "Add module" adds a Latency, Error, Drop, Timeout or Mutate module. Changes apply to the running proxy right away and are saved to the config file (unless you pass `--no-save`). If a change is refused (an invalid path, or a file edited by hand), the reason shows next to the control and the module goes back to what Vulna actually runs. The ARM switch in the top bar turns rule application on and off, and ⌘K (Ctrl K) opens a command palette for the common actions.
 
 Broken requests always carry a text tag, so nothing depends on colour. A body that broke off is tagged `body cut off` in the log even when no module fired. ⌘K also turns body capture on and off. The panel works from about 400 px wide and with the keyboard alone: arrow keys move through the log, and knobs and faders take arrows, Page Up/Down, Home and End as well as dragging and the scroll wheel.
 

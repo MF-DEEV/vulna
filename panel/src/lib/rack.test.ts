@@ -46,6 +46,11 @@ describe("fieldOf", () => {
       "mutations",
     );
     expect(fieldOf("rule `a`: seed must be at most 9007199254740991, got 1")).toBe("seed");
+    expect(fieldOf("rule `a`: after_ms must be within 1..=3600000 ms, got 0")).toBe("after");
+    expect(fieldOf('rule `a`: `after_bytes` only applies to `mode = "mid_body"`')).toBe(
+      "afterBytes",
+    );
+    expect(fieldOf("rule `a`: status must be within 400..=599, got 200")).toBe("status");
     expect(fieldOf("rule `generate`: probability must be within 0..=100")).toBe("probability");
     expect(fieldOf("the rules in vulna.toml were changed outside Vulna")).toBeNull();
     // The rule id must not decide the field.

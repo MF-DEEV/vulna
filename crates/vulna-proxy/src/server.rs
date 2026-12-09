@@ -9,7 +9,7 @@ use hyper_util::{
 use tokio::net::TcpListener;
 use tower::{Service, ServiceExt};
 use tracing::{debug, warn};
-use vulna_core::ProxyBody;
+use vulna_core::{ConnectionFate, ProxyBody};
 
 use crate::forward::ClientAddr;
 
@@ -54,7 +54,18 @@ where
         let service = service.clone();
         let hyper_service = hyper::service::service_fn(move |mut req: Request<Incoming>| {
             req.extensions_mut().insert(ClientAddr(remote));
-            service.clone().oneshot(req)
+            let call = service.clone().oneshot(req);
+            async move {
+                let Ok(res) = call.await;
+                match res.extensions().get::<ConnectionFate>() {
+                    None => Ok(res),
+                    // hyper closes the connection when the service fails,
+                    // without writing a response.
+                    Some(ConnectionFate::Close) => Err(Dropped),
+                    // Held until the client gives up or Vulna shuts down.
+                    Some(ConnectionFate::Hang) => std::future::pending().await,
+                }
+            }
         });
         let conn = builder
             .serve_connection_with_upgrades(TokioIo::new(stream), hyper_service)
@@ -74,3 +85,15 @@ where
     }
     Ok(())
 }
+
+/// Returned to hyper to make it close a connection without answering.
+#[derive(Debug)]
+struct Dropped;
+
+impl std::fmt::Display for Dropped {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("a Drop rule closed the connection")
+    }
+}
+
+impl std::error::Error for Dropped {}

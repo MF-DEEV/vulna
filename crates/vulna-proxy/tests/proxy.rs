@@ -972,3 +972,124 @@ async fn a_body_cut_under_a_mutate_rule_still_delivers_what_arrived() {
     assert_eq!(events[0].body.as_ref().unwrap().state, BodyState::Failed);
     assert_eq!(events[0].applied, []);
 }
+
+fn drop_rule(mode: vulna_core::DropMode, after_bytes: Option<u64>) -> RuleConfig {
+    rule("drop", "/api/**", 100.0, Module::Drop { mode, after_bytes })
+}
+
+/// Sends a raw HTTP/1.1 request and returns everything the proxy wrote back
+/// before closing, or `None` if nothing arrived within `wait`.
+async fn raw_get(addr: SocketAddr, path: &str, wait: Duration) -> Option<Vec<u8>> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+    stream
+        .write_all(
+            format!("GET {path} HTTP/1.1\r\nhost: x\r\nconnection: close\r\n\r\n").as_bytes(),
+        )
+        .await
+        .unwrap();
+    let mut out = Vec::new();
+    match tokio::time::timeout(wait, stream.read_to_end(&mut out)).await {
+        Ok(_) => Some(out),
+        Err(_) => None,
+    }
+}
+
+#[tokio::test]
+async fn drop_before_headers_closes_without_a_response() {
+    let h = Harness::with_http_upstream(
+        vec![drop_rule(vulna_core::DropMode::BeforeHeaders, None)],
+        0,
+    )
+    .await;
+    let written = raw_get(h.addr, "/api/orders", Duration::from_secs(2)).await;
+    assert_eq!(written.as_deref(), Some(&b""[..]), "nothing but a close");
+    // The connection is gone, but the proxy keeps serving.
+    let (status, _, _) = h.get("/health").await;
+    assert_eq!(status, StatusCode::OK);
+
+    let events = h.events();
+    assert_eq!(events[0].status, None);
+    assert_eq!(events[0].upstream_status, Some(200));
+    assert_eq!(events[0].applied[0].tag, "dropped");
+}
+
+#[tokio::test]
+async fn drop_mid_body_cuts_the_body_on_the_wire() {
+    let h =
+        Harness::with_http_upstream(vec![drop_rule(vulna_core::DropMode::MidBody, Some(10))], 0)
+            .await;
+    let written = raw_get(h.addr, "/api/orders", Duration::from_secs(2))
+        .await
+        .unwrap();
+    let text = String::from_utf8_lossy(&written);
+    let (head, body) = text.split_once("\r\n\r\n").unwrap();
+    assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+    let length: usize = head
+        .lines()
+        .find_map(|l| l.strip_prefix("content-length: "))
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert_eq!(body.len(), 10);
+    assert!(length > 10);
+
+    let events = h
+        .wait_for(|e| {
+            e.first()
+                .and_then(|e| e.body.as_ref())
+                .is_some_and(|b| b.state != BodyState::Streaming)
+        })
+        .await;
+    let body = events[0].body.clone().unwrap();
+    assert_eq!(body.state, BodyState::Failed);
+    assert_eq!(body.bytes, 10);
+    assert_eq!(
+        body.error.as_deref(),
+        Some("Vulna cut the connection after 10 bytes")
+    );
+}
+
+#[tokio::test]
+async fn drop_hang_holds_the_connection_and_logs_right_away() {
+    let h = Harness::with_http_upstream(vec![drop_rule(vulna_core::DropMode::Hang, None)], 0).await;
+    let started = Instant::now();
+    assert_eq!(
+        raw_get(h.addr, "/api/orders", Duration::from_millis(500)).await,
+        None,
+        "nothing may arrive"
+    );
+    assert!(started.elapsed() >= Duration::from_millis(500));
+    // Logged while the connection is still held, not only when the app gives up.
+    let events = h.events();
+    assert_eq!(events.len(), 1);
+    assert!(events[0].error.as_deref().unwrap().contains("holding"));
+    assert_eq!(events[0].applied[0].tag, "hung");
+}
+
+#[tokio::test]
+async fn timeout_gives_up_on_a_slow_upstream() {
+    let h = Harness::with_http_upstream(
+        vec![rule(
+            "gw",
+            "/sse",
+            100.0,
+            Module::Timeout {
+                after_ms: 300,
+                status: 504,
+            },
+        )],
+        0,
+    )
+    .await;
+    // `/sse` answers at once; the timeout still holds it to 300 ms.
+    let (status, body, took) = h.get("/sse").await;
+    assert_eq!(status, StatusCode::GATEWAY_TIMEOUT);
+    assert!(body.contains("Gateway Timeout"));
+    assert!(took >= Duration::from_millis(300), "{took:?}");
+    assert!(took < Duration::from_millis(1000), "{took:?}");
+    let e = &h.events()[0];
+    assert_eq!(e.upstream_status, Some(200));
+    assert_eq!(e.applied[0].tag, "timeout 300ms");
+}

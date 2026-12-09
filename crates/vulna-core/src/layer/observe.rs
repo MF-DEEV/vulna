@@ -15,10 +15,11 @@ use http_body_util::BodyExt;
 use tokio::time::Instant;
 use tower::{Layer, Service};
 
-use super::{BoxFuture, capture::PartTap};
+use super::{BoxFuture, TimedOut, capture::PartTap};
 use crate::{
     body::{self, BoxError, End, ProxyBody, Tap, TapBody},
     capture::{Exchange, Side},
+    connection::ConnectionFate,
     engine::Decision,
     event::{AppliedModule, BodyOutcome, BodyState, EventSink, RequestEvent, UpstreamOutcome},
     headers::upgrade_protocol,
@@ -151,6 +152,30 @@ where
                 event.upstream_status = outcome.status;
                 event.upstream_ms = millis(outcome.elapsed);
                 event.error.clone_from(&outcome.error);
+            }
+            if let Some(timed_out) = res.extensions().get::<TimedOut>() {
+                event.injected_ms += millis(timed_out.held);
+                if !timed_out.answered {
+                    // The wait is all Vulna's; the upstream's time is unknown.
+                    event.upstream_ms = 0.0;
+                }
+            }
+            if let Some(fate) = res.extensions().get::<ConnectionFate>() {
+                // No response goes out: the server closes or holds the connection.
+                event.status = None;
+                event.error = Some(
+                    match fate {
+                        ConnectionFate::Close => "Vulna closed the connection without a response",
+                        ConnectionFate::Hang => {
+                            "Vulna is holding the connection open and will not answer"
+                        }
+                    }
+                    .to_owned(),
+                );
+                // Whatever Mutate did never reached the app.
+                event.applied.retain(|a| a.module != ModuleKind::Mutate);
+                record(&*sink, event, exchange);
+                return Ok(res);
             }
             match res.extensions().get::<MutationReport>() {
                 Some(report) => note_mutation(&mut event, report.clone()),

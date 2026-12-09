@@ -69,34 +69,50 @@ where
             if captured {
                 tokio::spawn(drain_for_capture(upstream_body));
             }
-            let content_type = if bytes.trim_ascii_start().starts_with(b"{")
-                || bytes.trim_ascii_start().starts_with(b"[")
-            {
-                "application/json"
-            } else {
-                "text/plain; charset=utf-8"
-            };
-            let mut replaced = Response::new(body::full(bytes));
-            *replaced.status_mut() = status;
-            *replaced.extensions_mut() = parts.extensions;
-            let headers = replaced.headers_mut();
-            // Without the upstream's CORS headers a browser hides the injected status
-            // behind a generic network error.
-            for (name, value) in &parts.headers {
-                if name.as_str().starts_with("access-control-") || name == header::VARY {
-                    headers.append(name, value.clone());
-                }
-            }
-            headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
-            headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-            Ok(replaced)
+            Ok(replacement_response(
+                status,
+                bytes,
+                &parts.headers,
+                parts.extensions,
+            ))
         })
     }
 }
 
+/// A response Vulna makes up in place of the upstream's, keeping the
+/// upstream's extensions and CORS headers.
+pub(super) fn replacement_response(
+    status: http::StatusCode,
+    bytes: bytes::Bytes,
+    upstream_headers: &http::HeaderMap,
+    extensions: http::Extensions,
+) -> Response<ProxyBody> {
+    let content_type = if bytes.trim_ascii_start().starts_with(b"{")
+        || bytes.trim_ascii_start().starts_with(b"[")
+    {
+        "application/json"
+    } else {
+        "text/plain; charset=utf-8"
+    };
+    let mut replaced = Response::new(body::full(bytes));
+    *replaced.status_mut() = status;
+    *replaced.extensions_mut() = extensions;
+    let headers = replaced.headers_mut();
+    // Without the upstream's CORS headers a browser hides the injected status
+    // behind a generic network error.
+    for (name, value) in upstream_headers {
+        if name.as_str().starts_with("access-control-") || name == header::VARY {
+            headers.append(name, value.clone());
+        }
+    }
+    headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    replaced
+}
+
 /// Reads a replaced upstream body that the capture layer wraps, so it records
 /// what goes by.
-async fn drain_for_capture(mut body: ProxyBody) {
+pub(super) async fn drain_for_capture(mut body: ProxyBody) {
     let read = async { while let Some(Ok(_)) = body.frame().await {} };
     let _ = tokio::time::timeout(CAPTURE_DRAIN, read).await;
 }

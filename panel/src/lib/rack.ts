@@ -13,6 +13,9 @@ export type Field =
   | "mutations"
   | "rate"
   | "seed"
+  | "mode"
+  | "after"
+  | "afterBytes"
   | "path"
   | "method"
   | "enabled"
@@ -57,6 +60,9 @@ export function fieldOf(message: string): Field | null {
   if (m.includes("path glob")) return "path";
   if (m.includes("mutation")) return "mutations";
   if (m.includes("seed")) return "seed";
+  if (m.includes("after_bytes")) return "afterBytes";
+  if (m.includes("after_ms")) return "after";
+  if (/\bmode\b/.test(m)) return "mode";
   if (/\brate\b/.test(m)) return "rate";
   if (m.includes("delay_ms")) return "delay";
   if (m.includes("jitter_ms")) return "jitter";

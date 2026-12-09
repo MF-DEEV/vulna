@@ -155,6 +155,23 @@ export function App() {
         });
       },
     },
+    ...(
+      [
+        ["drop", "Add a Drop module"],
+        ["timeout", "Add a Timeout module"],
+      ] as const
+    ).map(([kind, label]) => ({
+      id: `add-${kind}`,
+      label,
+      hint: "rack",
+      disabled: !online(),
+      run: () => {
+        showView("rack");
+        void rack.add(kind).then((id) => {
+          if (id) focusModule(id);
+        });
+      },
+    })),
     {
       id: "add-mutate",
       label: "Add a Mutate module",

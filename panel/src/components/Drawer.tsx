@@ -45,24 +45,44 @@ function Timing(props: { event: RequestEvent }) {
 function Note(props: { event: RequestEvent }) {
   const text = () => {
     const e = props.event;
-    if (e.status === null) return "The app closed the connection before Vulna answered.";
+    const drop = e.applied.find((a) => a.module === "drop");
+    const timeout = e.applied.find((a) => a.module === "timeout");
+    const upstream =
+      e.upstream_status === null ? "" : ` The upstream had answered ${String(e.upstream_status)}.`;
+    if (e.status === null) {
+      if (drop?.tag === "hung")
+        return `Vulna is holding the connection open and will never answer. The app sees nothing until it gives up.${upstream}`;
+      if (drop)
+        return `Vulna closed the connection without sending a response, so the app saw the connection fail.${upstream}`;
+      return "The app closed the connection before Vulna answered.";
+    }
     const parts: string[] = [];
-    if (e.upstream_status === null) {
+    if (timeout) {
+      parts.push(
+        e.upstream_status === null
+          ? `The upstream had not answered by the ${timeout.tag.replace("timeout ", "")} limit, so Vulna gave up on it and answered ${statusText(e)}.`
+          : `The upstream answered ${String(e.upstream_status)} in ${formatMs(e.upstream_ms)}. Vulna held it until the ${timeout.tag.replace("timeout ", "")} limit and answered ${statusText(e)} instead.`,
+      );
+    } else if (e.upstream_status === null) {
       parts.push(`Vulna could not reach the upstream: ${e.error ?? "unknown error"}.`);
     }
     const injected = e.applied.find((a) => a.module === "error");
-    const orig = replacedStatus(e);
+    const orig = timeout ? null : replacedStatus(e);
     if (orig !== null) {
       parts.push(`The upstream answered ${String(orig)}. The app got ${statusText(e)} instead.`);
-    } else if (injected && e.upstream_status !== null) {
+    } else if (injected && !timeout && e.upstream_status !== null) {
       parts.push(
         `Vulna replaced the response with its own ${statusText(e)}; the upstream had answered the same status.`,
       );
     }
-    if (e.injected_ms > 0) {
+    if (e.injected_ms > 0 && !timeout) {
       parts.push(`Vulna held the response for ${formatMs(e.injected_ms)} before passing it on.`);
     }
-    if (e.body?.state === "failed") {
+    if (e.body?.state === "failed" && drop) {
+      parts.push(
+        `Vulna cut the connection after ${formatBytes(e.body.bytes)} of the body, so the app got a body that stops partway.`,
+      );
+    } else if (e.body?.state === "failed") {
       const why = e.body.error ? `: ${e.body.error.replace(/\.$/, "")}` : "";
       parts.push(`The body broke off after ${formatBytes(e.body.bytes)}${why}.`);
     } else if (e.body?.state === "abandoned") {
