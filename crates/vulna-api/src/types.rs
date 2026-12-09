@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
-use vulna_core::{BodyOutcome, CaptureSettings, Mutation, RequestEvent, RuleConfig};
+use vulna_core::{AppliedModule, BodyOutcome, CaptureSettings, Mutation, RequestEvent, RuleConfig};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export)]
@@ -80,10 +80,13 @@ pub enum ServerMessage {
     Event {
         event: RequestEvent,
     },
-    /// The response body of request `seq` ended.
+    /// The response body of request `seq` ended. `applied` is the request's
+    /// final list of fired rules: an Offline rule that reset the connection
+    /// under the body joins it then.
     Body {
         seq: u64,
         body: BodyOutcome,
+        applied: Vec<AppliedModule>,
     },
     Armed {
         armed: bool,

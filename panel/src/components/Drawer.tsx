@@ -57,10 +57,6 @@ function Note(props: { event: RequestEvent }) {
       return "An Offline rule that covers every request took the network down, so this connection was reset as soon as it opened, before a request got through. The app saw a connection reset.";
     const offline = e.applied.some((a) => a.module === "offline");
     if (offline && e.status === null) {
-      const upstream =
-        e.upstream_status === null
-          ? ""
-          : ` The upstream had answered ${String(e.upstream_status)}.`;
       return `An Offline rule reset the connection before a response reached the app, so the app saw a connection reset.${upstream}`;
     }
     const throttle = e.applied.find((a) => a.module === "bandwidth");

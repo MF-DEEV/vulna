@@ -511,7 +511,7 @@ async fn websocket_streams_snapshot_events_and_changes() {
         ServerMessage::Event { event } if event.captured && event.body.as_ref().is_some_and(|b| b.state == BodyState::Streaming)
     ));
     match next_message(&mut socket).await {
-        ServerMessage::Body { seq, body } => {
+        ServerMessage::Body { seq, body, .. } => {
             assert_eq!(seq, 3);
             assert_eq!(body.state, BodyState::Complete);
             assert_eq!(body.bytes, 17);

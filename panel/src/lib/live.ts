@@ -77,7 +77,7 @@ export function createLive(base: URL = new URL(window.location.href)): Live {
         scheduleFlush();
         break;
       case "body":
-        buffer.body(message.seq, message.body);
+        buffer.body(message.seq, message.body, message.applied);
         scheduleFlush();
         break;
       case "rules":
