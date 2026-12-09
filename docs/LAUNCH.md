@@ -18,7 +18,7 @@ Polish for the landing page (`site/`):
 - [ ] Sections below the hero stay hidden until they scroll into view, so a full-page capture, a print, or a crawler that never scrolls sees blank sections. Hide only sections that start below the fold, reveal everything on `beforeprint` and after a short timeout, or move the fade to CSS `animation-timeline: view()`.
 - [ ] At 400 px, the CI totals row and the comparison table are cut off at the right edge of their scroll boxes with nothing to say they scroll. Add an edge fade or a hint.
 - [ ] Add Open Graph and Twitter card tags with a preview image (a capture of the hero chart works).
-- [ ] Ship the fonts' licence with the site: copy the three OFL texts from `THIRD_PARTY_NOTICES.md` into `dist/` (or link to that file) when deploying.
+- [ ] Ship the fonts' licence with the site: copy the two OFL texts (Geist Sans and Geist Mono) from `THIRD_PARTY_NOTICES.md` into `dist/` (or link to that file) when deploying.
 - [ ] Re-record the hero session with the released binary: `cd site && VULNA_BIN=<absolute path to the release binary> bun run record`. It also needs Playwright's Chromium (see `site/README.md`).
 
 ## 2. Things that assume the repository is private
@@ -77,7 +77,7 @@ The plan promises `npx vulna --target https://api.example.com`. The way Biome an
 
 - [ ] Decide where it lives (Cloudflare Pages, Netlify, GitHub Pages or Vercel all serve a static folder) and under which account.
 - [ ] Register the domain. vulna.io and vulna.sh were free on 2026-12-08.
-- [ ] Build: `cd site && bun install && bun run build`, then upload `site/dist/`. The asset paths are relative, so a subpath works too.
+- [ ] Build: `cd site && bun install && bun run build`, then upload `site/dist/`. The asset paths are relative, so a subpath works too. The build reads the panel's tokens and `docs/media`, so a host that builds it needs the whole repository, not only `site/`.
 - [ ] Work through the polish in section 1 first.
 - [ ] Link it from the repository's About box and the README.
 

@@ -86,7 +86,7 @@ export function renderReport(markdown: string): string {
 /** The files under media/ the page uses: each recording and its poster. */
 export function mediaNamedIn(html: string): string[] {
   const names = new Set<string>();
-  for (const m of html.matchAll(/(?:src|data-src)="\.\/media\/([\w.-]+)"/g)) {
+  for (const m of html.matchAll(/(?:src|data-src|poster)="\.\/media\/([\w.-]+)"/g)) {
     if (m[1] !== undefined) names.add(m[1]);
   }
   return [...names].sort();

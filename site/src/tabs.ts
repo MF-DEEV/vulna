@@ -5,7 +5,7 @@ export function mountTabs(root: ParentNode = document): void {
   for (const group of root.querySelectorAll<HTMLElement>("[data-tabs]")) {
     const tabs = [...group.querySelectorAll<HTMLButtonElement>('[role="tab"]')];
     const panelOf = (tab: HTMLElement) =>
-      document.getElementById(tab.getAttribute("aria-controls") ?? "");
+      group.querySelector<HTMLElement>(`#${tab.getAttribute("aria-controls") ?? ""}`);
 
     const select = (index: number, focus: boolean) => {
       tabs.forEach((tab, i) => {
@@ -39,5 +39,6 @@ export function mountTabs(root: ParentNode = document): void {
       });
     });
     select(0, false);
+    group.classList.add("tabs-on");
   }
 }

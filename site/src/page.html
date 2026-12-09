@@ -99,11 +99,11 @@
       <section class="breaks wrap" id="breaks" aria-labelledby="breaks-title">
         <h2 id="breaks-title">Seven ways to break a request</h2>
         <p class="section-lede">
-          A rule picks a module, a method and a path, and how often it fires. Each recording is the
-          demo shop on the left and Vulna's request log on the right.
+          A rule picks a module, a method and a path, and how often it fires. Most recordings are
+          the demo shop on the left and Vulna's request log on the right.
         </p>
         <div class="modules" data-tabs>
-          <div class="module-list" role="tablist" aria-label="Modules" aria-orientation="vertical">
+          <div class="module-list" role="tablist" aria-label="Modules">
             <button type="button" role="tab" id="tab-latency" aria-controls="panel-latency">
               <span class="module-name">Latency</span><span class="tag">+1500ms</span>
             </button>
@@ -133,6 +133,7 @@
             id="panel-latency"
             aria-labelledby="tab-latency"
           >
+            <h3 class="module-panel-name">Latency</h3>
             <p>
               Holds the answer back, with jitter if you want it. The shop shows its loading state
               for a second and a half.
@@ -165,6 +166,7 @@
             id="panel-bandwidth"
             aria-labelledby="tab-bandwidth"
           >
+            <h3 class="module-panel-name">Bandwidth</h3>
             <p>
               Slows requests down to EDGE, 3G, 4G or Wi-Fi, or to rates you set. Here a print's
               image comes down over EDGE.
@@ -192,8 +194,9 @@
           </div>
 
           <div class="module-panel" role="tabpanel" id="panel-error" aria-labelledby="tab-error">
+            <h3 class="module-panel-name">Error</h3>
             <p>
-              Swaps the answer for a 500, a 429, a 401 or any status you pick. The request still
+              Swaps the answer for a 500, a 429, a 401 or any other 4xx or 5xx. The request still
               reaches your API first.
             </p>
             <figure class="clip frame" data-clip data-autoplay>
@@ -224,6 +227,7 @@
             id="panel-timeout"
             aria-labelledby="tab-timeout"
           >
+            <h3 class="module-panel-name">Timeout</h3>
             <p>Waits, then answers 504, the way a gateway gives up on a slow backend.</p>
             <figure class="clip frame" data-clip data-autoplay>
               <div class="clip-media" style="aspect-ratio: 1200 / 834">
@@ -248,6 +252,7 @@
           </div>
 
           <div class="module-panel" role="tabpanel" id="panel-drop" aria-labelledby="tab-drop">
+            <h3 class="module-panel-name">Drop</h3>
             <p>
               Closes the connection before the headers, cuts the body off partway, or never answers
               at all.
@@ -280,7 +285,11 @@
             id="panel-offline"
             aria-labelledby="tab-offline"
           >
-            <p>Resets every connection, new or already open, like a train going into a tunnel.</p>
+            <h3 class="module-panel-name">Offline</h3>
+            <p>
+              Resets the connections of the requests it matches. On every request it takes the
+              network down, open connections included, like a train going into a tunnel.
+            </p>
             <figure class="clip frame" data-clip data-autoplay>
               <div class="clip-media" style="aspect-ratio: 1200 / 834">
                 <img
@@ -304,6 +313,7 @@
           </div>
 
           <div class="module-panel" role="tabpanel" id="panel-mutate" aria-labelledby="tab-mutate">
+            <h3 class="module-panel-name">Mutate</h3>
             <p>
               Corrupts the JSON on its way back: nulls, wrong types, missing keys, empty arrays,
               long strings and odd characters. Preview it on a sample first.
@@ -497,7 +507,8 @@
                 ></video>
               </div>
               <figcaption>
-                <strong>Screenshots.</strong> A gallery of the screen at every break.
+                <strong>Screenshots.</strong> With the switch on, the screen after each break, in a
+                gallery.
               </figcaption>
             </figure>
           </div>
@@ -536,6 +547,65 @@
         @PRESETS@
       </section>
 
+      <section class="details wrap" id="details" aria-labelledby="details-title">
+        <h2 id="details-title">What reached the app</h2>
+        <p class="section-lede">
+          Pick a request and Vulna shows the status the API sent next to the one the app got, the
+          rule that fired, the values Mutate changed, and the two bodies side by side. That is how
+          the demo shop's bugs give themselves away.
+        </p>
+        <div class="pair">
+          <figure class="clip frame" data-clip data-autoplay>
+            <div class="clip-media" style="aspect-ratio: 1200 / 834">
+              <img
+                src="./media/drawer.jpg"
+                width="1200"
+                height="834"
+                loading="lazy"
+                decoding="async"
+                alt="A mutated catalogue request opened from the log: MUTATED, 200 from the upstream and 200 to the app, the rule with the JSON pointers of the values it changed, a still of the shop from the recording, and the upstream's body next to the app's."
+              />
+              <video
+                muted
+                playsinline
+                loop
+                preload="none"
+                aria-hidden="true"
+                data-src="./media/drawer.mp4"
+              ></video>
+            </div>
+            <figcaption>
+              <strong>Request details.</strong> With body capture on, the diff of what the API sent
+              and what the app got.
+            </figcaption>
+          </figure>
+          <figure class="clip frame" data-clip>
+            <div class="clip-media" style="aspect-ratio: 1200 / 834">
+              <img
+                src="./media/shop-bug.jpg"
+                width="1200"
+                height="834"
+                loading="lazy"
+                decoding="async"
+                alt="Bug two in the demo shop: with product-junk on, opening a print leaves the page on Loading print for good, and the request's details show its price turned to null."
+              />
+              <video
+                muted
+                playsinline
+                loop
+                preload="none"
+                aria-hidden="true"
+                data-src="./media/shop-bug.mp4"
+              ></video>
+            </div>
+            <figcaption>
+              <strong>A bug, found.</strong> A null price leaves a print stuck on Loading.
+            </figcaption>
+          </figure>
+        </div>
+        <a class="more" href="@EXAMPLE@">The demo shop and its five bugs</a>
+      </section>
+
       <section class="ci" id="ci" aria-labelledby="ci-title">
         <div class="wrap ci-inner">
           <div class="ci-copy">
@@ -569,8 +639,8 @@
           </figure>
           <div class="report">
             <p>
-              A longer run, six shoppers through <code>preset:subway-tunnel</code>, wrote these
-              totals:
+              The run behind the chart at the top, six shoppers through
+              <code>preset:subway-tunnel</code>, wrote this report:
             </p>
             @REPORT@
           </div>

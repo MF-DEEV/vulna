@@ -4,7 +4,8 @@
  * charcoal, hairline frames with corner nodes, one cyan accent with a soft glow,
  * lime for what is picked or happening now, red-orange for failures. The canvas
  * charts and the WebGL scenes read their colours and timings from here too
- * (see lib/tokens.ts), so restyling means editing this file.
+ * (see lib/tokens.ts), so restyling means editing this file. The landing page
+ * (site/src/styles/tokens.css) imports this file too.
  */
 :root {
   color-scheme: dark;

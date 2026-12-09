@@ -153,13 +153,16 @@ export function mountChart(session: Session, el: ChartElements): void {
         ctx.fillRect(ex - 2.5, top - 2, 5, 3);
         continue;
       }
+      // Slowed requests are drawn thicker as well as brighter.
       ctx.strokeStyle = kind === "slowed" ? colors.slowed : colors.pass;
+      ctx.lineWidth = kind === "slowed" ? 2 : 1;
       ctx.beginPath();
       ctx.moveTo(ex, baseline);
       ctx.lineTo(ex, top);
       ctx.stroke();
     }
 
+    ctx.lineWidth = 1;
     ctx.strokeStyle = colors.grid;
     ctx.beginPath();
     ctx.moveTo(left, baseline + 0.5);

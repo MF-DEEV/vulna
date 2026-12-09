@@ -13,12 +13,28 @@ interface Clip {
   /** The visitor pressed Pause, so scrolling doesn't start it again. */
   held: boolean;
   inView: boolean;
+  name: string;
+}
+
+/** What a clip shows, for its button's name: its caption, its tab, or its section. */
+function nameOf(figure: HTMLElement): string {
+  const caption = figure.querySelector("figcaption strong")?.textContent;
+  const panel = figure.closest('[role="tabpanel"]');
+  const tab = panel?.getAttribute("aria-labelledby");
+  const module = tab
+    ? document.getElementById(tab)?.querySelector(".module-name")?.textContent
+    : null;
+  const heading = figure.closest("section")?.querySelector("h2")?.textContent;
+  return (caption ?? module ?? heading ?? "").replace(/\.$/, "").trim();
 }
 
 function label(clip: Clip): void {
   const playing = !clip.video.paused;
   clip.button.textContent = playing ? "Pause" : "Play";
-  clip.button.setAttribute("aria-label", `${playing ? "Pause" : "Play"} the recording`);
+  clip.button.setAttribute(
+    "aria-label",
+    `${playing ? "Pause" : "Play"} the ${clip.name === "" ? "" : `${clip.name} `}recording`,
+  );
   clip.figure.classList.toggle("is-playing", playing);
 }
 
@@ -65,6 +81,7 @@ export function mountClips(root: ParentNode = document): void {
       auto: figure.hasAttribute("data-autoplay"),
       held: false,
       inView: false,
+      name: nameOf(figure),
     };
     button.addEventListener("click", () => {
       if (video.paused) {
@@ -75,16 +92,25 @@ export function mountClips(root: ParentNode = document): void {
         pause(clip);
       }
     });
-    video.addEventListener("pause", () => {
-      label(clip);
+    // The label follows the video itself, so it is right while a clip loads
+    // too, and when media keys start or stop it.
+    for (const event of ["play", "pause"]) {
+      video.addEventListener(event, () => {
+        label(clip);
+      });
+    }
+    // A recording that can't load leaves its poster, and no button to retry it.
+    video.addEventListener("error", () => {
+      figure.classList.remove("has-played", "is-playing");
+      button.hidden = true;
     });
     label(clip);
     clips.push(clip);
   }
 
   const byFigure = new Map(clips.map((c) => [c.figure, c]));
-  // Starts loading a little before a clip arrives, and plays it once most of
-  // it shows; one that leaves the screen pauses, so only what's seen moves.
+  // A clip loads and plays once most of it shows; one that leaves the screen
+  // pauses, so only what's seen moves.
   const observer = new IntersectionObserver(
     (entries) => {
       for (const entry of entries) {
@@ -100,6 +126,9 @@ export function mountClips(root: ParentNode = document): void {
   for (const clip of clips) observer.observe(clip.figure);
 
   reduced.addEventListener("change", () => {
-    if (reduced.matches) for (const clip of clips) pause(clip);
+    for (const clip of clips) {
+      if (reduced.matches) pause(clip);
+      else if (clip.inView && clip.auto && !clip.held) play(clip);
+    }
   });
 }
