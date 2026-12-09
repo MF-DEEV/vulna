@@ -97,7 +97,9 @@ pub fn render(bundle: &Bundle, format: Format) -> Result<String, ApiError> {
 
 /// The rest of a `vulna.toml`, which an import leaves alone, so a whole
 /// project file can be imported for its scenario.
-const CONFIG_KEYS: [&str; 6] = ["seed", "armed", "proxy", "panel", "capture", "upstream"];
+const CONFIG_KEYS: [&str; 7] = [
+    "seed", "armed", "proxy", "panel", "capture", "frontend", "upstream",
+];
 
 /// Reads a TOML or JSON file: JSON when it starts with `{` (after any byte
 /// order mark).
@@ -426,7 +428,7 @@ rules = ["orders-500"]
     #[test]
     fn a_whole_project_file_imports_for_its_scenario() {
         let project = format!(
-            "\u{feff}seed = 4\narmed = true\n[proxy]\nlisten = \"127.0.0.1:9\"\n[[upstream]]\nname = \"api\"\nurl = \"http://x\"\n{FILE}"
+            "\u{feff}seed = 4\narmed = true\n[proxy]\nlisten = \"127.0.0.1:9\"\n[frontend]\nurl = \"http://localhost:5173\"\n[[upstream]]\nname = \"api\"\nurl = \"http://x\"\n{FILE}"
         );
         let bundle = parse(&project).unwrap();
         assert_eq!(bundle.scenarios[0].id, "ride");

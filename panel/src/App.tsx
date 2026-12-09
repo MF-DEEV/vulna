@@ -270,7 +270,7 @@ export function App() {
       hint: "view, your app's screen",
       run: () => {
         showView("device");
-        focusById("log");
+        focusById(live.status()?.frontend ? "dv-address" : "log");
       },
     },
     {
@@ -457,7 +457,18 @@ export function App() {
               live={online()}
               marks={chartMarks()}
             />
-            <div class="split" id="log" tabIndex={-1}>
+            <div
+              class="split"
+              id="log"
+              tabIndex={-1}
+              onKeyDown={(ev) => {
+                // Esc in the log or the floating drawer puts the details away.
+                if (ev.key === "Escape" && deviceMode() && selected() && !ev.defaultPrevented) {
+                  ev.preventDefault();
+                  closeDetails();
+                }
+              }}
+            >
               <Log events={live.events()} selected={selected()} onSelect={select} />
               <Drawer
                 event={selected()}

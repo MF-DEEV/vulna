@@ -3,10 +3,10 @@
 //!
 //! Requests go straight to the frontend: no rule fires on them and none is
 //! logged, since the API is what Vulna breaks. On the way back, responses lose
-//! what would keep them out of a frame (`X-Frame-Options` and the CSP
-//! `frame-ancestors` directive), redirects to the frontend's own address stay
-//! on Vulna's port, and HTML documents get a small script that tells the panel
-//! where the page is.
+//! what would keep them out of the panel's frame: `X-Frame-Options` goes, and
+//! the CSP `frame-ancestors` directives give way to one that allows the
+//! panel's port. Redirects to the frontend's own address stay on Vulna's port,
+//! and pages get a small script that tells the panel where they are.
 
 use std::{
     convert::Infallible,
@@ -43,10 +43,9 @@ use crate::{
 /// Where the frontend's port serves the script added to HTML documents.
 pub const FRAME_SCRIPT_PATH: &str = "/__vulna/frame.js";
 const FRAME_SCRIPT: &str = include_str!("frame.js");
-const FRAME_SCRIPT_TAG: &[u8] = b"<script src=\"/__vulna/frame.js\"></script>";
-/// How far into an HTML document `<head>` is looked for. A document without
-/// one that early is passed on as it came.
-const HEAD_SEARCH_LIMIT: usize = 64 * 1024;
+/// How far into a page the end of its doctype and leading comments is looked
+/// for. A page that hasn't started by then is passed on as it came.
+const SEARCH_LIMIT: usize = 64 * 1024;
 
 /// The frontend, ready to serve.
 #[derive(Clone, Debug)]
@@ -55,8 +54,21 @@ pub struct Frontend {
 }
 
 impl Frontend {
-    /// `url` is the frontend's address, e.g. `http://localhost:5173`.
+    /// `url` is the frontend's origin, e.g. `http://localhost:5173`. A path
+    /// is refused: the app's own paths pass through as they are.
     pub fn new(url: &str) -> Result<Self, UpstreamError> {
+        if url
+            .trim()
+            .parse::<http::Uri>()
+            .is_ok_and(|uri| !matches!(uri.path(), "" | "/"))
+        {
+            return Err(UpstreamError::Url {
+                name: "frontend".to_owned(),
+                url: url.to_owned(),
+                reason: "give the origin only, without a path (e.g. http://localhost:5173)"
+                    .to_owned(),
+            });
+        }
         let upstreams = Upstreams::new(&[UpstreamConfig {
             name: "frontend".to_owned(),
             url: url.to_owned(),
@@ -76,15 +88,18 @@ impl Frontend {
             .expect("a frontend has exactly one upstream")
     }
 
-    /// Serves until `shutdown` resolves.
+    /// Serves until `shutdown` resolves. Pages may be framed by pages on
+    /// `panel_port`, on any host.
     pub async fn serve(
         &self,
         listener: TcpListener,
+        panel_port: u16,
         shutdown: impl Future<Output = ()>,
     ) -> io::Result<()> {
         let service = FrameService {
             forward: Forward::new(Arc::clone(&self.upstreams))?,
             upstream: self.upstream().clone(),
+            ancestors: frame_ancestors(panel_port),
         };
         // The network never goes down for the frontend.
         let (_, offline) = watch::channel(None);
@@ -100,6 +115,8 @@ impl Frontend {
 struct FrameService {
     forward: Forward,
     upstream: Upstream,
+    /// The policy that lets the panel frame the app.
+    ancestors: HeaderValue,
 }
 
 impl fmt::Debug for FrameService {
@@ -149,7 +166,7 @@ impl FrameService {
         }
 
         let headers = res.headers_mut();
-        unframe(headers);
+        unframe(headers, &self.ancestors);
         if let Some(local) = headers
             .get(LOCATION)
             .and_then(|v| v.to_str().ok())
@@ -158,14 +175,14 @@ impl FrameService {
         {
             headers.insert(LOCATION, value);
         }
-        let status = res.status();
-        if !head
-            && is_plain_html(res.headers())
-            && status != StatusCode::NO_CONTENT
-            && status != StatusCode::NOT_MODIFIED
-        {
+        let whole_body = !matches!(
+            res.status(),
+            StatusCode::NO_CONTENT | StatusCode::PARTIAL_CONTENT | StatusCode::NOT_MODIFIED
+        );
+        if navigation && !head && whole_body && is_plain_html(res.headers()) {
+            let tag = script_tag(script_nonce(res.headers()).as_deref());
             res.headers_mut().remove(CONTENT_LENGTH);
-            res = res.map(|body| InjectScript::new(body).boxed_unsync());
+            res = res.map(|body| InjectScript::new(body, tag).boxed_unsync());
         }
         res
     }
@@ -198,48 +215,87 @@ fn is_plain_html(headers: &HeaderMap) -> bool {
     html && !encoded
 }
 
-/// Removes what keeps a response out of a frame on another origin.
-fn unframe(headers: &mut HeaderMap) {
+/// `frame-ancestors` allowing the frontend itself and pages on the panel's
+/// port, on whatever host the panel is opened on.
+fn frame_ancestors(panel_port: u16) -> HeaderValue {
+    HeaderValue::try_from(format!("frame-ancestors 'self' http://*:{panel_port}"))
+        .expect("the policy is ASCII")
+}
+
+/// Swaps what keeps a response out of the panel's frame for `ancestors`.
+fn unframe(headers: &mut HeaderMap, ancestors: &HeaderValue) {
     headers.remove(X_FRAME_OPTIONS);
     for name in [CONTENT_SECURITY_POLICY, CONTENT_SECURITY_POLICY_REPORT_ONLY] {
         let policies: Vec<HeaderValue> = headers.get_all(&name).iter().cloned().collect();
-        if policies.is_empty() {
-            continue;
-        }
         headers.remove(&name);
         for policy in policies {
-            let Ok(text) = policy.to_str() else {
-                headers.append(&name, policy);
-                continue;
-            };
-            if let Some(kept) = without_frame_ancestors(text)
-                && let Ok(value) = HeaderValue::from_str(&kept)
+            if let Some(kept) = without_frame_ancestors(policy.as_bytes())
+                && let Ok(value) = HeaderValue::from_bytes(&kept)
             {
                 headers.append(&name, value);
             }
         }
     }
+    // A policy of its own: every policy must allow a frame, so this one
+    // decides alone.
+    headers.append(CONTENT_SECURITY_POLICY, ancestors.clone());
 }
 
 /// A CSP header value without its `frame-ancestors` directives; `None` when
 /// nothing else is left. A header may carry several policies, comma-separated.
-fn without_frame_ancestors(header: &str) -> Option<String> {
-    let policies: Vec<String> = header
-        .split(',')
+fn without_frame_ancestors(header: &[u8]) -> Option<Vec<u8>> {
+    let policies: Vec<Vec<u8>> = header
+        .split(|&b| b == b',')
         .filter_map(|policy| {
-            let directives: Vec<&str> = policy
-                .split(';')
-                .map(str::trim)
+            let directives: Vec<&[u8]> = policy
+                .split(|&b| b == b';')
+                .map(<[u8]>::trim_ascii)
                 .filter(|d| {
-                    d.split_ascii_whitespace()
-                        .next()
-                        .is_some_and(|name| !name.eq_ignore_ascii_case("frame-ancestors"))
+                    d.split(u8::is_ascii_whitespace).next().is_some_and(|name| {
+                        !name.is_empty() && !name.eq_ignore_ascii_case(b"frame-ancestors")
+                    })
                 })
                 .collect();
-            (!directives.is_empty()).then(|| directives.join("; "))
+            (!directives.is_empty()).then(|| directives.join(&b"; "[..]))
         })
         .collect();
-    (!policies.is_empty()).then(|| policies.join(", "))
+    (!policies.is_empty()).then(|| policies.join(&b", "[..]))
+}
+
+/// The nonce the page's policy allows scripts with, if any, so the frame
+/// script runs under a nonce-based policy too.
+fn script_nonce(headers: &HeaderMap) -> Option<String> {
+    headers
+        .get_all(CONTENT_SECURITY_POLICY)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split([',', ';']))
+        .filter(|directive| {
+            directive
+                .split_ascii_whitespace()
+                .next()
+                .is_some_and(|name| {
+                    ["script-src-elem", "script-src", "default-src"]
+                        .iter()
+                        .any(|n| name.eq_ignore_ascii_case(n))
+                })
+        })
+        .flat_map(|directive| directive.split_ascii_whitespace().skip(1))
+        .find_map(|source| {
+            let nonce = source.strip_prefix("'nonce-")?.strip_suffix('\'')?;
+            nonce
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"+/=_-".contains(&b))
+                .then(|| nonce.to_owned())
+        })
+}
+
+fn script_tag(nonce: Option<&str>) -> Bytes {
+    match nonce {
+        Some(nonce) => format!("<script src=\"{FRAME_SCRIPT_PATH}\" nonce=\"{nonce}\"></script>"),
+        None => format!("<script src=\"{FRAME_SCRIPT_PATH}\"></script>"),
+    }
+    .into()
 }
 
 fn frame_script(method: &Method) -> Response<ProxyBody> {
@@ -305,62 +361,78 @@ fn escape(text: &str) -> String {
     out
 }
 
-/// Where the script goes: right after the `<head>` start tag.
-fn after_head(html: &[u8]) -> Option<usize> {
-    const TAG: &[u8] = b"<head";
-    let mut from = 0;
-    while let Some(found) = html[from..]
-        .windows(TAG.len())
-        .position(|w| w.eq_ignore_ascii_case(TAG))
-    {
-        let after = from + found + TAG.len();
-        match *html.get(after)? {
-            b'>' => return Some(after + 1),
-            c if c.is_ascii_whitespace() || c == b'/' => {
-                return html[after..]
-                    .iter()
-                    .position(|&b| b == b'>')
-                    .map(|end| after + end + 1);
-            }
-            // `<header`, `<heading`.
-            _ => from = after,
+/// Where the script goes: past a byte order mark, whitespace, comments and
+/// the doctype at the start of the page, before anything else. The parser
+/// then puts it first in `<head>`, and the page keeps its standards mode.
+/// `None` while more bytes are needed to tell.
+fn insertion_point(html: &[u8]) -> Option<usize> {
+    const BOM: &[u8] = b"\xEF\xBB\xBF";
+    const COMMENT: &[u8] = b"<!--";
+    const DOCTYPE: &[u8] = b"<!doctype";
+    let starts = |rest: &[u8], with: &[u8]| {
+        rest.len() >= with.len() && rest[..with.len()].eq_ignore_ascii_case(with)
+    };
+    // Could still turn out to be `with`.
+    let partial = |rest: &[u8], with: &[u8]| {
+        rest.len() < with.len() && rest.eq_ignore_ascii_case(&with[..rest.len()])
+    };
+    if partial(html, BOM) {
+        return None;
+    }
+    let mut at = if html.starts_with(BOM) { BOM.len() } else { 0 };
+    loop {
+        while html.get(at).is_some_and(u8::is_ascii_whitespace) {
+            at += 1;
+        }
+        let rest = &html[at..];
+        if rest.is_empty() || partial(rest, COMMENT) || partial(rest, DOCTYPE) {
+            return None;
+        }
+        if starts(rest, COMMENT) {
+            let end = rest[COMMENT.len()..].windows(3).position(|w| w == b"-->")?;
+            at += COMMENT.len() + end + 3;
+        } else if starts(rest, DOCTYPE) {
+            at += rest.iter().position(|&b| b == b'>')? + 1;
+        } else {
+            return Some(at);
         }
     }
-    None
 }
 
 enum Scan {
-    /// Holding the start of the document until `<head>` turns up.
+    /// Holding the start of the page until it is clear where the script goes.
     Searching(BytesMut),
     Passing,
     Done,
 }
 
-/// An HTML body with the frame script added after `<head>`.
+/// A page with the frame script added at its start.
 struct InjectScript {
     inner: ProxyBody,
+    tag: Bytes,
     scan: Scan,
     /// A trailers frame that arrived while the start was held.
     trailers: Option<Frame<Bytes>>,
 }
 
 impl InjectScript {
-    fn new(inner: ProxyBody) -> Self {
+    fn new(inner: ProxyBody, tag: Bytes) -> Self {
         Self {
             inner,
+            tag,
             scan: Scan::Searching(BytesMut::new()),
             trailers: None,
         }
     }
 }
 
-/// Lets go of the held start, with the script in it when `at` says where.
-fn release(held: Bytes, at: Option<usize>) -> Option<Result<Frame<Bytes>, BoxError>> {
+/// Lets go of the held start, with `tag` in it when `at` says where.
+fn release(held: Bytes, at: Option<usize>, tag: &[u8]) -> Option<Result<Frame<Bytes>, BoxError>> {
     let out = match at {
         Some(at) => {
-            let mut out = BytesMut::with_capacity(held.len() + FRAME_SCRIPT_TAG.len());
+            let mut out = BytesMut::with_capacity(held.len() + tag.len());
             out.extend_from_slice(&held[..at]);
-            out.extend_from_slice(FRAME_SCRIPT_TAG);
+            out.extend_from_slice(tag);
             out.extend_from_slice(&held[at..]);
             out.freeze()
         }
@@ -393,13 +465,13 @@ impl Body for InjectScript {
                 Some(Ok(frame)) => match frame.into_data() {
                     Ok(data) => {
                         held.extend_from_slice(&data);
-                        let at = after_head(held);
-                        if at.is_none() && held.len() < HEAD_SEARCH_LIMIT {
+                        let at = insertion_point(held);
+                        if at.is_none() && held.len() < SEARCH_LIMIT {
                             continue;
                         }
                         let held = held.split().freeze();
                         this.scan = Scan::Passing;
-                        if let Some(frame) = release(held, at) {
+                        if let Some(frame) = release(held, at, &this.tag) {
                             return Poll::Ready(Some(frame));
                         }
                     }
@@ -407,7 +479,7 @@ impl Body for InjectScript {
                         let held = held.split().freeze();
                         this.scan = Scan::Done;
                         this.trailers = Some(trailers);
-                        if let Some(frame) = release(held, None) {
+                        if let Some(frame) = release(held, None, &this.tag) {
                             return Poll::Ready(Some(frame));
                         }
                     }
@@ -419,7 +491,7 @@ impl Body for InjectScript {
                 None => {
                     let held = held.split().freeze();
                     this.scan = Scan::Done;
-                    if let Some(frame) = release(held, None) {
+                    if let Some(frame) = release(held, None, &this.tag) {
                         return Poll::Ready(Some(frame));
                     }
                 }
@@ -446,26 +518,35 @@ mod tests {
 
     use super::*;
 
+    const TAG: &str = "<script src=\"/__vulna/frame.js\"></script>";
+
+    fn drop_ancestors(header: &str) -> Option<String> {
+        without_frame_ancestors(header.as_bytes()).map(|b| String::from_utf8(b).unwrap())
+    }
+
     #[test]
     fn drops_only_frame_ancestors() {
         assert_eq!(
-            without_frame_ancestors("default-src 'self'; frame-ancestors 'none'; img-src *")
-                .as_deref(),
+            drop_ancestors("default-src 'self'; frame-ancestors 'none'; img-src *").as_deref(),
             Some("default-src 'self'; img-src *")
         );
-        assert_eq!(without_frame_ancestors("Frame-Ancestors 'self'"), None);
+        assert_eq!(drop_ancestors("Frame-Ancestors 'self'"), None);
         assert_eq!(
-            without_frame_ancestors("frame-ancestors 'none', script-src 'self';").as_deref(),
+            drop_ancestors("frame-ancestors 'none', script-src 'self';").as_deref(),
             Some("script-src 'self'")
         );
         assert_eq!(
-            without_frame_ancestors("frame-src x; frame-ancestorsx y").as_deref(),
+            drop_ancestors("frame-src x; frame-ancestorsx y").as_deref(),
             Some("frame-src x; frame-ancestorsx y")
+        );
+        assert_eq!(
+            without_frame_ancestors(b"img-src \xff; frame-ancestors 'none'"),
+            Some(b"img-src \xff".to_vec())
         );
     }
 
     #[test]
-    fn unframes_headers() {
+    fn lets_only_the_panel_frame_the_page() {
         let mut h = HeaderMap::new();
         h.insert(X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
         h.append(
@@ -480,21 +561,80 @@ mod tests {
             CONTENT_SECURITY_POLICY_REPORT_ONLY,
             HeaderValue::from_static("frame-ancestors 'none'"),
         );
-        unframe(&mut h);
+        unframe(&mut h, &frame_ancestors(8090));
         assert!(!h.contains_key(X_FRAME_OPTIONS));
         assert!(!h.contains_key(CONTENT_SECURITY_POLICY_REPORT_ONLY));
         let csp: Vec<_> = h.get_all(CONTENT_SECURITY_POLICY).iter().collect();
-        assert_eq!(csp, ["script-src 'self'"]);
+        assert_eq!(
+            csp,
+            ["script-src 'self'", "frame-ancestors 'self' http://*:8090"]
+        );
+
+        let mut none = HeaderMap::new();
+        unframe(&mut none, &frame_ancestors(8090));
+        assert_eq!(
+            none[CONTENT_SECURITY_POLICY],
+            "frame-ancestors 'self' http://*:8090"
+        );
     }
 
     #[test]
-    fn finds_the_end_of_the_head_tag() {
-        assert_eq!(after_head(b"<!doctype html><html><head><title>"), Some(27));
-        assert_eq!(after_head(b"<HEAD lang=\"en\">x"), Some(16));
-        assert_eq!(after_head(b"<header><head>"), Some(14));
-        assert_eq!(after_head(b"<html><body>"), None);
-        assert_eq!(after_head(b"<head"), None);
-        assert_eq!(after_head(b"<head class=\"a"), None);
+    fn borrows_the_page_script_nonce() {
+        let mut h = HeaderMap::new();
+        h.append(
+            CONTENT_SECURITY_POLICY,
+            HeaderValue::from_static(
+                "img-src 'nonce-nope'; script-src 'nonce-r4nd/0m+=' 'strict-dynamic'",
+            ),
+        );
+        assert_eq!(script_nonce(&h).as_deref(), Some("r4nd/0m+="));
+        assert_eq!(
+            &script_tag(Some("abc"))[..],
+            b"<script src=\"/__vulna/frame.js\" nonce=\"abc\"></script>"
+        );
+        assert_eq!(&script_tag(None)[..], TAG.as_bytes());
+
+        let mut h = HeaderMap::new();
+        h.insert(
+            CONTENT_SECURITY_POLICY,
+            HeaderValue::from_static("script-src 'nonce-a\"b'"),
+        );
+        assert_eq!(script_nonce(&h), None, "only base64 characters");
+        h.insert(
+            CONTENT_SECURITY_POLICY,
+            HeaderValue::from_static("default-src 'self' 'nonce-xyz'"),
+        );
+        assert_eq!(script_nonce(&h).as_deref(), Some("xyz"));
+        assert_eq!(script_nonce(&HeaderMap::new()), None);
+    }
+
+    #[test]
+    fn finds_where_the_page_starts() {
+        assert_eq!(insertion_point(b"<!doctype html><html><head>"), Some(15));
+        assert_eq!(
+            insertion_point(b"\xEF\xBB\xBF <!DOCTYPE html>\n<html>"),
+            Some(20)
+        );
+        assert_eq!(
+            insertion_point(b"<!-- a <head> --><!doctype html>x"),
+            Some(32)
+        );
+        assert_eq!(insertion_point(b"<html><head>"), Some(0));
+        assert_eq!(insertion_point(b"plain text"), Some(0));
+        assert_eq!(
+            insertion_point(b"<script>var s = '<head>'</script>"),
+            Some(0)
+        );
+        for partial in [
+            &b""[..],
+            b"\xEF\xBB",
+            b"  <!-",
+            b"<!DOCT",
+            b"<!doctype html",
+            b"<!-- unfinished",
+        ] {
+            assert_eq!(insertion_point(partial), None, "{partial:?}");
+        }
     }
 
     #[test]
@@ -523,40 +663,99 @@ mod tests {
         assert!(!is_plain_html(&h));
     }
 
+    fn injecting(frames: Vec<Result<Frame<Bytes>, BoxError>>) -> InjectScript {
+        InjectScript::new(
+            StreamBody::new(futures_util::stream::iter(frames)).boxed_unsync(),
+            script_tag(None),
+        )
+    }
+
     async fn inject(chunks: &[&'static [u8]]) -> String {
-        let stream = futures_util::stream::iter(
-            chunks
-                .iter()
-                .map(|c| Ok::<_, BoxError>(Frame::data(Bytes::from_static(c))))
-                .collect::<Vec<_>>(),
-        );
-        let body = InjectScript::new(StreamBody::new(stream).boxed_unsync());
-        let bytes = body.collect().await.unwrap().to_bytes();
+        let frames = chunks
+            .iter()
+            .map(|c| Ok(Frame::data(Bytes::from_static(c))))
+            .collect();
+        let bytes = injecting(frames).collect().await.unwrap().to_bytes();
         String::from_utf8(bytes.to_vec()).unwrap()
     }
 
     #[tokio::test]
-    async fn injects_after_head_across_chunks() {
+    async fn injects_at_the_start_across_chunks() {
         assert_eq!(
-            inject(&[
-                b"<!doctype html><ht",
-                b"ml><he",
-                b"ad>",
-                b"<title>x</title>"
-            ])
-            .await,
-            "<!doctype html><html><head><script src=\"/__vulna/frame.js\"></script><title>x</title>"
+            inject(&[b"<!DOC", b"TYPE html><ht", b"ml><head>"]).await,
+            format!("<!DOCTYPE html>{TAG}<html><head>")
         );
-        assert_eq!(inject(&[b"<p>no head</p>"]).await, "<p>no head</p>");
+        assert_eq!(
+            inject(&[b"<p>no head</p>"]).await,
+            format!("{TAG}<p>no head</p>")
+        );
+        assert_eq!(
+            inject(&[b"<!-- only a comment -->"]).await,
+            "<!-- only a comment -->"
+        );
         assert_eq!(inject(&[]).await, "");
     }
 
     #[tokio::test]
+    async fn sends_the_first_chunk_right_away() {
+        let (mut tx, body) = http_body_util::channel::Channel::<Bytes, BoxError>::new(1);
+        let mut body = InjectScript::new(body.boxed_unsync(), script_tag(None));
+        tx.send_data(Bytes::from_static(b"<!doctype html><html>"))
+            .await
+            .unwrap();
+        let first = tokio::time::timeout(std::time::Duration::from_secs(1), body.frame())
+            .await
+            .expect("the start is not held back")
+            .unwrap()
+            .unwrap()
+            .into_data()
+            .unwrap();
+        assert_eq!(&first[..], format!("<!doctype html>{TAG}<html>").as_bytes());
+    }
+
+    #[tokio::test]
     async fn gives_up_after_the_search_limit() {
-        let filler: &'static [u8] = Box::leak(vec![b' '; HEAD_SEARCH_LIMIT].into_boxed_slice());
-        let out = inject(&[filler, b"<head>"]).await;
-        assert_eq!(out.len(), HEAD_SEARCH_LIMIT + 6);
+        let filler: &'static [u8] = Box::leak(
+            [b"<!--".as_slice(), &vec![b' '; SEARCH_LIMIT]]
+                .concat()
+                .into_boxed_slice(),
+        );
+        let out = inject(&[filler, b"--><html>"]).await;
+        assert_eq!(out.len(), SEARCH_LIMIT + 4 + 9);
         assert!(!out.contains("frame.js"));
+    }
+
+    #[tokio::test]
+    async fn keeps_trailers_and_errors_while_searching() {
+        let mut trailers = HeaderMap::new();
+        trailers.insert("x-trailer", HeaderValue::from_static("1"));
+        let mut body = injecting(vec![
+            Ok(Frame::data(Bytes::from_static(b"<!-- not done"))),
+            Ok(Frame::trailers(trailers.clone())),
+        ]);
+        assert!(!body.is_end_stream());
+        let data = body.frame().await.unwrap().unwrap().into_data().unwrap();
+        assert_eq!(&data[..], b"<!-- not done");
+        assert!(!body.is_end_stream(), "the trailers are still to come");
+        let last = body
+            .frame()
+            .await
+            .unwrap()
+            .unwrap()
+            .into_trailers()
+            .unwrap();
+        assert_eq!(last, trailers);
+        assert!(body.is_end_stream());
+        assert!(body.frame().await.is_none());
+
+        let mut body = injecting(vec![
+            Ok(Frame::data(Bytes::from_static(b"<!doc"))),
+            Err("upstream went away".into()),
+        ]);
+        let err = body.frame().await.unwrap().unwrap_err();
+        assert_eq!(err.to_string(), "upstream went away");
+        assert!(body.is_end_stream());
+        assert!(body.frame().await.is_none());
     }
 
     #[test]
@@ -565,5 +764,13 @@ mod tests {
             escape("<a href=\"x\">&'"),
             "&lt;a href=&quot;x&quot;&gt;&amp;&#39;"
         );
+    }
+
+    #[test]
+    fn wants_an_origin() {
+        assert!(Frontend::new("http://localhost:5173").is_ok());
+        assert!(Frontend::new("http://localhost:5173/").is_ok());
+        let err = Frontend::new("http://localhost:5173/app/").unwrap_err();
+        assert!(err.to_string().contains("without a path"), "{err}");
     }
 }

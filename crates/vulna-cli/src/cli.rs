@@ -34,8 +34,8 @@ pub(crate) struct Cli {
     #[arg(short, long, value_name = "PORT", env = "VULNA_PORT")]
     pub(crate) port: Option<u16>,
 
-    /// Address the proxy and the frontend bind to [default: 127.0.0.1, or the
-    /// addresses in vulna.toml]. Use 0.0.0.0 to reach them from another device.
+    /// Address the proxy binds to [default: 127.0.0.1, or the address in
+    /// vulna.toml]. Use 0.0.0.0 to reach it from another device.
     #[arg(long, value_name = "IP", env = "VULNA_HOST")]
     pub(crate) host: Option<IpAddr>,
 
@@ -56,6 +56,11 @@ pub(crate) struct Cli {
         help = "Your app's frontend, usually its dev server, e.g. http://localhost:5173. Vulna serves it on the frontend port, ready to be framed in the panel's Device view"
     )]
     pub(crate) frontend: Option<String>,
+
+    /// Address the frontend is served on [default: 127.0.0.1, or the address
+    /// in vulna.toml]. Use 0.0.0.0 to open the Device view from another device.
+    #[arg(long, value_name = "IP", env = "VULNA_FRONTEND_HOST")]
+    pub(crate) frontend_host: Option<IpAddr>,
 
     /// Frontend port [default: 8070, or the port in vulna.toml].
     #[arg(long, value_name = "PORT", env = "VULNA_FRONTEND_PORT")]
@@ -150,6 +155,8 @@ impl Cli {
         }
         if let Some(host) = self.host {
             config.proxy.listen.set_ip(host);
+        }
+        if let Some(host) = self.frontend_host {
             config.frontend.listen.set_ip(host);
         }
         if let Some(host) = self.panel_host {
@@ -276,11 +283,17 @@ mod tests {
             Config::from_toml("[frontend]\nurl = \"http://old:1\"\nlisten = \"127.0.0.1:7100\"\n")
                 .unwrap();
         parse(&["--host", "0.0.0.0"]).apply(&mut config);
-        assert_eq!(config.frontend.listen, "0.0.0.0:7100".parse().unwrap());
+        assert_eq!(
+            config.frontend.listen,
+            "127.0.0.1:7100".parse().unwrap(),
+            "--host moves only the proxy"
+        );
         assert_eq!(config.frontend.url.as_deref(), Some("http://old:1"));
         parse(&[
             "--frontend",
             "http://localhost:5173",
+            "--frontend-host",
+            "0.0.0.0",
             "--frontend-port",
             "7200",
         ])

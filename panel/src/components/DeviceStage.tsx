@@ -5,6 +5,7 @@ import {
   fitScale,
   frameMessage,
   frameOrigin,
+  frameOutOfReach,
   loadPrefs,
   presetInfo,
   PRESETS,
@@ -44,12 +45,21 @@ export function DeviceStage(props: { frontend: FrontendInfo | null }) {
   /** Where the page says it is, through Vulna's frame script. */
   const [at, setAt] = createSignal<string | null>(null);
   const [address, setAddress] = createSignal("/");
+  /** The page in the frame has said where it is since it loaded. */
+  let heard = true;
+  /** The page loaded and never said where it is. */
+  const [quietPage, setQuietPage] = createSignal(false);
+  let quiet: ReturnType<typeof setTimeout> | undefined;
+  onCleanup(() => {
+    clearTimeout(quiet);
+  });
   let input!: HTMLInputElement;
   let frame: HTMLIFrameElement | undefined;
 
   const go = (url: string) => {
     setLoad({ url });
     setAt(url);
+    setQuietPage(false);
     const o = origin();
     if (o && document.activeElement !== input) setAddress(addressOf(url, o));
   };
@@ -62,11 +72,13 @@ export function DeviceStage(props: { frontend: FrontendInfo | null }) {
 
   onMount(() => {
     const onMessage = (ev: MessageEvent) => {
-      if (!frame || ev.source !== frame.contentWindow) return;
-      const href = frameMessage(ev.data);
       const o = origin();
-      if (!href || !o) return;
+      if (!frame || !o || ev.source !== frame.contentWindow) return;
+      const href = frameMessage(ev.data, o);
+      if (!href) return;
       setAt(href);
+      heard = true;
+      setQuietPage(false);
       // Don't overwrite what someone is typing.
       if (document.activeElement !== input) setAddress(addressOf(href, o));
     };
@@ -120,10 +132,12 @@ export function DeviceStage(props: { frontend: FrontendInfo | null }) {
         >
           Rotate
         </button>
-        <span class="dv-size mono" aria-live="polite">
-          {Math.round(viewport().width)} × {Math.round(viewport().height)}
-          <Show when={scale() < 1}> at {Math.round(scale() * 100)}%</Show>
-        </span>
+        <Show when={load()}>
+          <span class="dv-size mono">
+            {Math.round(viewport().width)} × {Math.round(viewport().height)}
+            <Show when={scale() < 1}> at {Math.round(scale() * 100)}%</Show>
+          </span>
+        </Show>
       </div>
       <Show when={props.frontend && origin()}>
         <form
@@ -178,6 +192,23 @@ export function DeviceStage(props: { frontend: FrontendInfo | null }) {
           </a>
         </form>
       </Show>
+      <Show
+        when={props.frontend && frameOutOfReach(props.frontend.url, window.location)}
+        fallback={
+          <Show when={quietPage()}>
+            <p class="dv-note" role="status">
+              This page didn't say where it is. It may have left your app (the panel shows only
+              pages from your frontend), or its security policy blocks Vulna's script. The address
+              bar may be out of date.
+            </p>
+          </Show>
+        }
+      >
+        <p class="dv-note" role="status">
+          Your app is served on {props.frontend?.url ?? ""}, which this device can't reach. Start
+          Vulna with <code>--frontend-host 0.0.0.0</code> to see it here.
+        </p>
+      </Show>
       <div class="dv-body" ref={stage}>
         <Show
           when={load()}
@@ -213,7 +244,16 @@ export function DeviceStage(props: { frontend: FrontendInfo | null }) {
                 ref={frame}
                 class="dv-frame"
                 src={target.url}
-                title={`Your app at ${address()}`}
+                title={`Your app at ${addressOf(at() ?? target.url, origin() ?? "")}`}
+                onLoad={() => {
+                  // The script reports on load; a page that stays quiet has left
+                  // the frontend or blocks the script.
+                  heard = false;
+                  clearTimeout(quiet);
+                  quiet = setTimeout(() => {
+                    setQuietPage(!heard);
+                  }, 1000);
+                }}
                 sandbox="allow-scripts allow-same-origin allow-forms allow-modals allow-popups allow-popups-to-escape-sandbox allow-downloads"
                 style={
                   screen()

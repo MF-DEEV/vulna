@@ -55,14 +55,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
         ),
         other => other.into(),
     })?;
-    let frontend = config
-        .frontend
-        .url
-        .as_deref()
-        .map(Frontend::new)
-        .transpose()
-        .context("invalid frontend")?;
-
+    let frontend = frontend(&config)?;
     let engine = Arc::new(Engine::new(rules, config.seed));
     engine.set_armed(config.armed);
     engine.set_capture(config.capture.enabled);
@@ -120,8 +113,9 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             .await
             .context("panel failed")
     });
-    let frontend =
-        frontend.map(|(frontend, listener, _)| spawn_frontend(frontend, listener, &shutdown));
+    let frontend = frontend.map(|(frontend, listener, _)| {
+        spawn_frontend(frontend, listener, panel_addr.port(), &shutdown)
+    });
     let signal = {
         let shutdown = shutdown.clone();
         tokio::spawn(async move {
@@ -148,6 +142,21 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// The frontend for the Device view, when one is configured.
+fn frontend(config: &vulna_core::Config) -> anyhow::Result<Option<Frontend>> {
+    let Some(url) = config.frontend.url.as_deref() else {
+        return Ok(None);
+    };
+    let frontend = Frontend::new(url).context("invalid frontend")?;
+    if frontend.upstream().is_served_at(config.frontend.listen) {
+        anyhow::bail!(
+            "the frontend {} is Vulna's own frontend port; pass your dev server's address",
+            frontend.upstream().url()
+        );
+    }
+    Ok(Some(frontend))
+}
+
 /// What the control API reports about the proxy and the frontend.
 fn proxy_info(
     proxy: &Proxy,
@@ -165,9 +174,11 @@ fn proxy_info(
                 prefix: u.prefix().to_owned(),
             })
             .collect(),
+        // The real address, not `localhost`: the panel has to know which
+        // loopback family the frontend listens on.
         frontend: frontend.map(|(frontend, addr)| FrontendInfo {
             upstream: frontend.upstream().url(),
-            url: format!("http://{}", log::display_addr(addr)),
+            url: format!("http://{addr}"),
         }),
     }
 }
@@ -175,12 +186,13 @@ fn proxy_info(
 fn spawn_frontend(
     frontend: Frontend,
     listener: TcpListener,
+    panel_port: u16,
     shutdown: &CancellationToken,
 ) -> JoinHandle<anyhow::Result<()>> {
     let shutdown = shutdown.clone();
     tokio::spawn(async move {
         let result = frontend
-            .serve(listener, shutdown.clone().cancelled_owned())
+            .serve(listener, panel_port, shutdown.clone().cancelled_owned())
             .await
             .context("frontend failed");
         // Without its frontend, Vulna stops as a whole, as it does without its proxy.

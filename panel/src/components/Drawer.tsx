@@ -170,18 +170,7 @@ export function Drawer(props: {
   onClose?: (() => void) | undefined;
 }) {
   return (
-    <aside
-      class="drawer"
-      id="details"
-      tabIndex={-1}
-      aria-label="Request details"
-      onKeyDown={(ev) => {
-        if (ev.key === "Escape" && props.onClose && !ev.defaultPrevented) {
-          ev.preventDefault();
-          props.onClose();
-        }
-      }}
-    >
+    <aside class="drawer" id="details" tabIndex={-1} aria-label="Request details">
       <Show when={props.onClose && props.event}>
         <button
           type="button"

@@ -103,7 +103,7 @@ async fn serve(url: &str) -> (SocketAddr, tokio::sync::oneshot::Sender<()>) {
     let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
     tokio::spawn(async move {
         frontend
-            .serve(listener, async {
+            .serve(listener, 8090, async {
                 let _ = stopped.await;
             })
             .await
@@ -132,19 +132,29 @@ async fn serves_pages_ready_for_a_frame() {
     let page = get(addr, "/", "iframe").await;
     assert_eq!(page.status(), StatusCode::OK);
     assert!(!page.headers().contains_key(header::X_FRAME_OPTIONS));
+    let csp: Vec<_> = page
+        .headers()
+        .get_all(header::CONTENT_SECURITY_POLICY)
+        .iter()
+        .collect();
     assert_eq!(
-        page.headers()[header::CONTENT_SECURITY_POLICY],
-        "default-src 'self'"
+        csp,
+        ["default-src 'self'", "frame-ancestors 'self' http://*:8090"]
     );
     assert_eq!(page.headers()["x-seen-accept-encoding"], "identity");
     assert!(!page.headers().contains_key(header::CONTENT_LENGTH));
     assert_eq!(
         std::str::from_utf8(page.body()).unwrap(),
         PAGE.replace(
-            "<head>",
-            "<head><script src=\"/__vulna/frame.js\"></script>"
+            "<!doctype html>",
+            "<!doctype html><script src=\"/__vulna/frame.js\"></script>"
         )
     );
+
+    // HTML the app fetches for itself stays as it is.
+    let fragment = get(addr, "/", "empty").await;
+    assert_eq!(std::str::from_utf8(fragment.body()).unwrap(), PAGE);
+    assert_eq!(fragment.headers()["x-seen-accept-encoding"], "gzip, br");
 
     // Scripts keep their compression and their body.
     let script = get(addr, "/app.js", "script").await;

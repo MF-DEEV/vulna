@@ -46,10 +46,14 @@ const isLoopback = (host: string) =>
   host === "[::1]" ||
   /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(host);
 
+/** IPv4 or IPv6 literal, or a name that may resolve to either. */
+const family = (host: string): "v4" | "v6" | "name" =>
+  host.startsWith("[") ? "v6" : /^\d{1,3}(\.\d{1,3}){3}$/.test(host) ? "v4" : "name";
+
 /**
- * Where the panel frames the frontend. On the panel's own host when both are
- * local, so the app and the panel are the same site and the app's cookies,
- * SameSite ones included, work as they do outside the frame.
+ * Where the panel frames the frontend. On the panel's own host when that
+ * reaches it, so the app and the panel are the same site and the app's
+ * cookies, SameSite ones included, work as they do outside the frame.
  */
 export function frameOrigin(frontendUrl: string, page: { hostname: string }): string | null {
   let url: URL;
@@ -59,9 +63,30 @@ export function frameOrigin(frontendUrl: string, page: { hostname: string }): st
     return null;
   }
   const own = url.hostname;
-  const everywhere = own === "0.0.0.0" || own === "[::]";
-  const host = everywhere || (isLoopback(own) && isLoopback(page.hostname)) ? page.hostname : own;
+  const here = page.hostname;
+  let host = own;
+  if (own === "0.0.0.0") {
+    // Listening on every IPv4 address.
+    host = family(here) === "v6" ? "127.0.0.1" : here;
+  } else if (own === "[::]") {
+    host = here;
+  } else if (isLoopback(own) && isLoopback(here)) {
+    // `localhost` reaches either family; a literal only its own.
+    if (family(here) === "name" || family(here) === family(own)) host = here;
+  }
   return `${url.protocol}//${host}${url.port ? `:${url.port}` : ""}`;
+}
+
+/**
+ * Whether the frontend can't be reached from the device the panel is open
+ * on: it listens on loopback only and the panel was opened from elsewhere.
+ */
+export function frameOutOfReach(frontendUrl: string, page: { hostname: string }): boolean {
+  try {
+    return isLoopback(new URL(frontendUrl).hostname) && !isLoopback(page.hostname);
+  } catch {
+    return false;
+  }
 }
 
 /** What the address bar shows for `href`: its path when it is on the frontend. */
@@ -80,7 +105,8 @@ export function addressOf(href: string, origin: string): string {
  * the dev server's own address works too.
  */
 export function resolveAddress(input: string, origin: string): string {
-  const text = input.trim();
+  // URL parsing drops tabs and line breaks, which could join `/` and `/host`.
+  const text = input.replace(/[\t\n\r]/g, "").trim();
   let path = text;
   if (/^[a-z][a-z\d+.-]*:\/\//i.test(text)) {
     try {
@@ -94,11 +120,19 @@ export function resolveAddress(input: string, origin: string): string {
   return new URL(`/${path.replace(/^[/\\]+/, "")}`, `${origin}/`).href;
 }
 
-/** The address a framed page reports through Vulna's frame script. */
-export function frameMessage(data: unknown): string | null {
+/**
+ * The address a framed page reports through Vulna's frame script, when it is
+ * a page on the frontend at `origin`.
+ */
+export function frameMessage(data: unknown, origin: string): string | null {
   if (typeof data !== "object" || data === null) return null;
   const { type, href } = data as { type?: unknown; href?: unknown };
-  return type === "vulna:frame" && typeof href === "string" ? href : null;
+  if (type !== "vulna:frame" || typeof href !== "string") return null;
+  try {
+    return new URL(href).origin === new URL(origin).origin ? href : null;
+  } catch {
+    return null;
+  }
 }
 
 const STORAGE_KEY = "vulna.device";

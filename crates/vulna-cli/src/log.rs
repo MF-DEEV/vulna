@@ -67,6 +67,12 @@ pub(crate) fn banner(b: &Banner<'_>) {
             display_addr(addr),
             frontend.upstream().url()
         );
+        if !addr.ip().is_loopback() {
+            let _ = writeln!(
+                out,
+                "            anyone who can reach {addr} can load your frontend through it"
+            );
+        }
     }
     if let Some(path) = b.config {
         let _ = writeln!(out, "  config    {}", path.display());

@@ -776,6 +776,8 @@ a.chip {
 .mon.device-mode {
   --dv-side: 520px;
   --dv-drawer: 400px;
+  /* The sticky top bar's height, which the screen and the drawer sit under. */
+  --top-h: 57px;
   display: grid;
   grid-template-columns: minmax(0, 1fr) var(--dv-side);
   gap: 0 20px;
@@ -790,8 +792,8 @@ a.chip {
 }
 .dv-stage {
   position: sticky;
-  top: 57px;
-  height: calc(100dvh - 57px);
+  top: var(--top-h);
+  height: calc(100dvh - var(--top-h));
   min-width: 0;
   padding: 16px 0 20px;
 }
@@ -842,15 +844,25 @@ a.chip {
 .dv-address:focus-visible {
   outline-offset: -1px;
 }
-a.btn {
+.dv-open {
   display: inline-flex;
   align-items: center;
   color: var(--muted);
   text-decoration: none;
   white-space: nowrap;
 }
-a.btn:hover {
+.dv-open:hover {
   color: var(--fg);
+}
+.dv-note {
+  padding: 8px 10px;
+  font-size: 12.5px;
+  color: var(--muted);
+  border: 1px dashed var(--line-2);
+}
+.dv-note code {
+  color: var(--fg);
+  font-family: var(--f-mono);
 }
 .dv-body {
   flex: 1;
@@ -928,7 +940,7 @@ a.btn:hover {
 .device-mode .drawer {
   position: fixed;
   z-index: 5;
-  top: 57px;
+  top: var(--top-h);
   bottom: 0;
   right: calc(var(--gutter) + var(--dv-side) + 20px);
   width: var(--dv-drawer);
@@ -943,7 +955,7 @@ a.btn:hover {
   }
 }
 /* The log narrows in device mode; drop the duration column to keep the path. */
-.log {
+.device-mode .log {
   container-type: inline-size;
 }
 @container (max-width: 640px) {
@@ -956,7 +968,8 @@ a.btn:hover {
     display: none;
   }
 }
-@media (max-width: 1100px) {
+/* Below this the screen, the log and the drawer don't fit side by side. */
+@media (max-width: 1360px) {
   .mon.device-mode {
     display: block;
   }
@@ -969,6 +982,10 @@ a.btn:hover {
   }
   .device-mode .split {
     height: auto;
+  }
+  .device-mode .rows {
+    height: 420px;
+    flex: none;
   }
   .device-mode .drawer {
     top: auto;
