@@ -215,6 +215,10 @@ fn engine(config: &vulna_core::Config) -> anyhow::Result<Arc<Engine>> {
 fn device(config: &vulna_core::Config, proxy: u16, frontend: Option<u16>) -> Arc<Device> {
     let reverse = std::iter::once(proxy).chain(frontend).collect();
     let chromium = vulna_device::chromium::find(config.device.chromium.as_deref());
+    if chromium.is_some() {
+        // A browser left running by a Vulna that was killed, and its profile.
+        tokio::task::spawn_blocking(vulna_device::chromium::sweep_orphans);
+    }
     let android = vulna_device::android::find_adb(config.device.adb.as_deref()).zip(
         vulna_device::android::find_server(config.device.scrcpy_server.as_deref()),
     );

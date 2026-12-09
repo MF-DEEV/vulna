@@ -7,7 +7,7 @@ Everything for 0.1.0 is in the repository: the binary, the panel, the docs, the 
 Open issues worth closing first, most important first:
 
 - [x] [#42](https://github.com/MF-DEEV/vulna/issues/42): `rust-version` now says 1.88, which the code needs.
-- [ ] [#29](https://github.com/MF-DEEV/vulna/issues/29): Chromium is left running when Vulna is killed, which new users will run into.
+- [x] [#29](https://github.com/MF-DEEV/vulna/issues/29): a Chromium left running by a killed Vulna is now stopped, and its profile removed, when Vulna next starts.
 - [ ] [#40](https://github.com/MF-DEEV/vulna/issues/40): the panel doesn't show the LAN address and QR code for a phone, which the plan promises. The mobile guide works around it for now.
 - [ ] [#41](https://github.com/MF-DEEV/vulna/issues/41): Chromium records a phone at 1x, so the recording looks soft next to the live screen.
 - [ ] [#8](https://github.com/MF-DEEV/vulna/issues/8) and [#7](https://github.com/MF-DEEV/vulna/issues/7): log rows under 44 px, and reduced motion that needs a reload. Both are small.

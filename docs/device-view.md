@@ -55,7 +55,7 @@ Vulna launches the Chromium you name with `--chromium` (or `[device] chromium`),
 npx playwright install chromium
 ```
 
-That puts one in Playwright's cache (`~/Library/Caches/ms-playwright` on macOS, `$XDG_CACHE_HOME/ms-playwright` or `~/.cache/ms-playwright` on Linux, or `PLAYWRIGHT_BROWSERS_PATH`); a full Chromium is preferred over the headless shell. Each start gets a fresh profile in a temporary directory, removed when the browser stops, so your own browser profile is never touched.
+That puts one in Playwright's cache (`~/Library/Caches/ms-playwright` on macOS, `$XDG_CACHE_HOME/ms-playwright` or `~/.cache/ms-playwright` on Linux, or `PLAYWRIGHT_BROWSERS_PATH`); a full Chromium is preferred over the headless shell. Each start gets a fresh profile in a temporary directory, removed when the browser stops, so your own browser profile is never touched. If Vulna is killed outright (SIGKILL or a crash) while the browser runs, the next Vulna to start stops that leftover browser and removes its profile. A browser another running Vulna owns is left alone.
 
 "Start Chromium" opens the frontend Vulna serves, or a blank page without one. The address bar takes any `http` or `https` address, but only the frontend's port goes through Vulna. Another address loads straight from wherever it lives, while the app's API calls still go wherever the app sends them.
 
