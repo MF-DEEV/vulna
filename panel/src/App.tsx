@@ -12,7 +12,7 @@ import { Scope } from "./components/Scope";
 import { TopBar, type View } from "./components/TopBar";
 import { api, downloadHar, type Result } from "./lib/api";
 import type { ScreenshotInfo } from "./bindings/ScreenshotInfo";
-import type { Mark, Seek } from "./components/BrowserScreen";
+import type { Mark, Seek } from "./components/DeviceScreen";
 import { indexOfSeq } from "./lib/buffer";
 import { formatClock, isFaulty, statusText } from "./lib/events";
 import { frameUrl, momentOf, screenshotFor, screenshotUrl, SETTLE_MS } from "./lib/screen";

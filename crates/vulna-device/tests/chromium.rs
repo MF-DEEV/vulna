@@ -9,7 +9,8 @@ use tokio::{
     net::TcpListener,
 };
 use vulna_device::{
-    BrowserState, Device, DeviceCommand, Pick, StartBrowserRequest, Viewport,
+    BrowserState, Device, DeviceCommand, DeviceOptions, Pick, StartBrowserRequest, StreamItem,
+    Viewport,
     types::{MouseAction, MouseButton},
 };
 
@@ -91,7 +92,10 @@ async fn drives_records_and_stops_a_real_chromium() {
         return;
     };
     let base = serve().await;
-    let device: Arc<Device> = Device::new(Some(chromium), false);
+    let device: Arc<Device> = Device::new(DeviceOptions {
+        chromium: Some(chromium),
+        ..DeviceOptions::default()
+    });
     let mut frames = device.frames();
     let phone = Viewport {
         width: 390,
@@ -114,6 +118,9 @@ async fn drives_records_and_stops_a_real_chromium() {
         .await
         .expect("a frame within 10 s")
         .unwrap();
+    let StreamItem::Jpeg(first) = first else {
+        panic!("Chromium sends JPEG frames");
+    };
     assert!(first.jpeg.starts_with(&[0xFF, 0xD8]), "a JPEG");
     until("the first page's address", || {
         device.status().url.as_deref() == Some(&format!("{base}/first"))

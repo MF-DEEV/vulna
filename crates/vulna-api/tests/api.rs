@@ -17,7 +17,7 @@ use vulna_core::{
     BodyState, Config, Engine, EventSink, ProxyBody, RequestEvent, RuleSet, UpstreamOutcome, body,
     pipeline,
 };
-use vulna_device::Device;
+use vulna_device::{Device, DeviceOptions};
 
 struct Api {
     state: AppState,
@@ -75,7 +75,7 @@ impl Api {
             config.clone(),
             Vec::new(),
             100,
-            Device::new(None, false),
+            Device::new(DeviceOptions::default()),
             shutdown.clone(),
         );
         Self {
@@ -1553,6 +1553,26 @@ async fn device_answers_without_a_browser() {
     let (status, body) = api.call("DELETE", "/api/device/browser", None).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["browser"], "stopped");
+
+    // No adb or scrcpy here.
+    let (status, body) = api
+        .call("POST", "/api/device/android", Some(json!({})))
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert!(body["error"].as_str().unwrap().contains("adb"), "{body}");
+    let (status, _) = api
+        .call(
+            "POST",
+            "/api/device/android",
+            Some(json!({ "url": "file:///etc/passwd" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    let (status, _) = api.call("GET", "/api/device/android/devices", None).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let (status, body) = api.call("DELETE", "/api/device/android", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["android"]["serial"], Value::Null);
 }
 
 #[tokio::test]

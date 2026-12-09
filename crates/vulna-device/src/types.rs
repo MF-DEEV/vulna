@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-/// Where the Chromium that shows the app is.
+/// Where the device that shows the app is: Chromium, or the Android mirror.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
 #[ts(export)]
@@ -55,6 +55,29 @@ impl Viewport {
     }
 }
 
+/// What shows the app.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum DeviceSource {
+    /// Vulna's own headless Chromium.
+    Chromium,
+    /// An Android phone or emulator, mirrored with scrcpy.
+    Android,
+}
+
+/// What Android mirroring needs, as found on this machine.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct AndroidTools {
+    pub adb: Option<String>,
+    /// scrcpy's server, which Vulna runs on the device.
+    pub scrcpy_server: Option<String>,
+    /// The device being mirrored, by serial, and its name.
+    pub serial: Option<String>,
+    pub name: Option<String>,
+}
+
 /// What the recording of the screen holds.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export)]
@@ -80,16 +103,38 @@ pub struct ScreenshotSettings {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export)]
 pub struct DeviceStatus {
+    /// What shows the app now, or showed it last.
+    pub source: Option<DeviceSource>,
+    /// The state of that source: Chromium, or the Android mirror.
     pub browser: BrowserState,
-    /// Why the browser failed, when it did.
+    /// Why the device failed, when it did.
     pub error: Option<String>,
     /// The Chromium Vulna launches; `null` when none was found.
     pub chromium: Option<String>,
-    /// The page the browser shows.
+    /// The page the browser shows, or the address last opened on Android.
     pub url: Option<String>,
     pub viewport: Option<Viewport>,
+    /// Whose recording `recording` is: the source's, or, when it recorded
+    /// nothing (it failed to start, say), the other one's.
+    pub recorded: Option<DeviceSource>,
     pub recording: RecordingInfo,
     pub screenshots: ScreenshotSettings,
+    pub android: AndroidTools,
+}
+
+/// Mirrors an Android device.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+#[ts(export)]
+pub struct StartAndroidRequest {
+    /// The device's adb serial; the only device connected when absent.
+    #[serde(default)]
+    #[ts(optional)]
+    pub serial: Option<String>,
+    /// An `http` or `https` address to open in the device's browser.
+    #[serde(default)]
+    #[ts(optional)]
+    pub url: Option<String>,
 }
 
 /// Starts Chromium on `url`, laid out for `viewport`.
@@ -133,7 +178,7 @@ pub enum KeyAction {
     Up,
 }
 
-/// Input and navigation for the browser, from the panel.
+/// Input and navigation for the device, from the panel.
 ///
 /// Coordinates are CSS pixels in the viewport. `modifiers` is a bit set: Alt
 /// 1, Control 2, Meta 4, Shift 8.

@@ -24,7 +24,7 @@ pub(crate) async fn upgrade(ws: WebSocketUpgrade, State(state): State<AppState>)
 
 fn hello(state: &AppState) -> ServerMessage {
     ServerMessage::Hello {
-        status: state.status(),
+        status: Box::new(state.status()),
         rules: state.store.rules(),
         scenarios: state.store.scenarios().to_vec(),
         events: state.events.recent(SNAPSHOT_EVENTS),

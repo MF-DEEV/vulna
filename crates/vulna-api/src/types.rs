@@ -45,7 +45,7 @@ pub struct Status {
     pub config_path: Option<String>,
     pub capture: CaptureSettings,
     pub playback: Playback,
-    /// The browser behind the Device view, its recording and screenshots.
+    /// The device behind the Device view, its recording and screenshots.
     pub device: DeviceStatus,
 }
 
@@ -135,7 +135,7 @@ pub struct ApiErrorBody {
 #[ts(export)]
 pub enum ServerMessage {
     Hello {
-        status: Status,
+        status: Box<Status>,
         rules: Vec<RuleConfig>,
         scenarios: Vec<ScenarioConfig>,
         events: Vec<RequestEvent>,

@@ -1,7 +1,9 @@
-//! The device the Device view shows: a headless Chromium driven over CDP,
-//! its screen streamed and recorded, and screenshots taken when modules fire.
+//! The device the Device view shows: a headless Chromium driven over CDP, or
+//! an Android device mirrored with scrcpy. Its screen is streamed and
+//! recorded, and screenshots are taken when modules fire.
 
 use std::{
+    future::Future,
     path::PathBuf,
     sync::{
         Arc, Mutex, MutexGuard, PoisonError,
@@ -22,13 +24,16 @@ use tracing::debug;
 use vulna_core::RequestEvent;
 
 use crate::{
+    android::{self, AndroidDevice, Mirror, Tools, Touch, VideoEvent},
     cdp::{Cdp, CdpError, CdpEvent},
     chromium::Chromium,
-    recording::{Frame, Pick, Recording, Screenshots},
+    recording::{Frame, Pick, RECORDING_BUDGET, Recording, Screenshots},
     types::{
-        BrowserState, DeviceCommand, DeviceStatus, KeyAction, MouseAction, MouseButton,
-        ScreenshotInfo, ScreenshotSettings, StartBrowserRequest, Viewport,
+        AndroidTools, BrowserState, DeviceCommand, DeviceSource, DeviceStatus, KeyAction,
+        MouseAction, MouseButton, ScreenshotInfo, ScreenshotSettings, StartAndroidRequest,
+        StartBrowserRequest, Viewport,
     },
+    video::{self, Packet, VideoConfig, VideoRecording},
 };
 
 /// How long after a module fires the screen is taken: time for the app to
@@ -48,16 +53,23 @@ pub enum DeviceError {
         "no Chromium found; install one with `npx playwright install chromium`, or pass --chromium"
     )]
     NoChromium,
-    #[error("the browser is already running")]
+    #[error(
+        "Android mirroring needs adb and scrcpy; install them with `brew install scrcpy` and \
+         `brew install --cask android-platform-tools`, or pass --adb and --scrcpy-server"
+    )]
+    NoAndroid,
+    #[error("the device is already running")]
     Running,
-    #[error("the browser is not running")]
+    #[error("the device is not running")]
     NotRunning,
-    #[error("the browser was stopped before it finished starting")]
+    #[error("the device was stopped before it finished starting")]
     Stopped,
     #[error("{0}")]
     Invalid(String),
     #[error("Chromium failed to start: {0}")]
     Launch(String),
+    #[error("the Android device could not be mirrored: {0}")]
+    Android(String),
     #[error(transparent)]
     Browser(#[from] CdpError),
 }
@@ -69,23 +81,86 @@ pub enum DeviceUpdate {
     Screenshot(ScreenshotInfo),
 }
 
+/// What goes out to the panels watching the screen.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum StreamItem {
+    /// A frame Chromium painted.
+    Jpeg(Arc<Frame>),
+    /// How the Android stream is encoded, from here on.
+    Config(Arc<VideoConfig>),
+    /// An encoded Android frame.
+    Packet(Arc<Packet>),
+}
+
+/// A frame of the recording, as the API serves it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Moment {
+    pub at_ms: u64,
+    pub data: Bytes,
+    /// `image/jpeg`, or [`CLIP_TYPE`] for a clip to decode.
+    pub mime: &'static str,
+}
+
+/// The media type of a [`video`] clip.
+pub const CLIP_TYPE: &str = "application/x-vulna-clip";
+
+/// What a [`Device`] can use.
+#[derive(Clone, Debug, Default)]
+pub struct DeviceOptions {
+    /// The Chromium to launch, if one was found.
+    pub chromium: Option<PathBuf>,
+    /// adb and scrcpy's server, if both were found.
+    pub android: Option<Tools>,
+    /// Ports an Android device gets as its own `localhost`: the proxy's and
+    /// the frontend's.
+    pub reverse: Vec<u16>,
+    /// Whether screenshots start switched on.
+    pub screenshots: bool,
+}
+
 #[derive(Debug, Default)]
 struct State {
+    source: Option<DeviceSource>,
     browser: BrowserState,
     error: Option<String>,
     url: Option<String>,
     viewport: Option<Viewport>,
+    /// The Android device mirrored now, and its name.
+    serial: Option<String>,
+    name: Option<String>,
 }
 
 #[derive(Debug)]
 struct Running {
+    engine: Engine,
+    pump: JoinHandle<()>,
+    generation: u64,
+}
+
+#[derive(Debug)]
+enum Engine {
+    Chromium(Box<Browser>),
+    Android(Arc<Mirror>),
+}
+
+#[derive(Debug)]
+struct Browser {
     cdp: Arc<Cdp>,
     session: String,
     chromium: Chromium,
-    pump: JoinHandle<()>,
-    generation: u64,
     /// Chromium's own user agent, without "Headless".
     agent: Agent,
+}
+
+/// A running source's handle for commands, without holding the lock.
+#[derive(Clone)]
+enum Handle {
+    Chromium {
+        cdp: Arc<Cdp>,
+        session: String,
+        agent: Agent,
+    },
+    Android(Arc<Mirror>),
 }
 
 #[derive(Clone, Debug)]
@@ -123,20 +198,33 @@ impl Agent {
 #[derive(Debug)]
 pub struct Device {
     chromium: Option<PathBuf>,
+    android: Option<Tools>,
+    reverse: Vec<u16>,
     running: tokio::sync::Mutex<Option<Running>>,
     /// Cancels the launch under way, if one is.
     launching: Mutex<Option<CancellationToken>>,
+    /// Launches not finished yet, cancelled ones included.
+    launches: AtomicU64,
+    /// Stops under way. A start waits until none is, so a stop never waits
+    /// on a launch it didn't cancel.
+    stopping: AtomicU64,
+    /// Set as Vulna shuts down: nothing starts any more.
+    closed: AtomicBool,
     /// One viewport change at a time: each is several calls.
     resizing: tokio::sync::Mutex<()>,
     state: Mutex<State>,
     recording: Mutex<Recording>,
+    video: Mutex<VideoRecording>,
     screenshots: Mutex<Screenshots>,
     screenshots_on: AtomicBool,
     /// A finger is down on a touch screen.
     touching: AtomicBool,
+    /// Android key codes pressed as shortcuts, to release whatever modifier
+    /// is let go first.
+    keys_down: Mutex<std::collections::HashSet<u32>>,
     last_shot: Mutex<Option<Instant>>,
     generation: AtomicU64,
-    frames: broadcast::Sender<Arc<Frame>>,
+    frames: broadcast::Sender<StreamItem>,
     updates: broadcast::Sender<DeviceUpdate>,
 }
 
@@ -151,40 +239,62 @@ fn now_ms() -> u64 {
 }
 
 impl Device {
-    /// `chromium` is the browser to launch, if one was found; `screenshots`
-    /// whether screenshots start switched on.
     #[must_use]
-    pub fn new(chromium: Option<PathBuf>, screenshots: bool) -> Arc<Self> {
+    pub fn new(options: DeviceOptions) -> Arc<Self> {
         Arc::new(Self {
-            chromium,
+            chromium: options.chromium,
+            android: options.android,
+            reverse: options.reverse,
             running: tokio::sync::Mutex::new(None),
             launching: Mutex::new(None),
+            launches: AtomicU64::new(0),
+            stopping: AtomicU64::new(0),
+            closed: AtomicBool::new(false),
             resizing: tokio::sync::Mutex::new(()),
             state: Mutex::default(),
             recording: Mutex::default(),
+            video: Mutex::new(VideoRecording::with_budget(RECORDING_BUDGET)),
             screenshots: Mutex::default(),
-            screenshots_on: AtomicBool::new(screenshots),
+            screenshots_on: AtomicBool::new(options.screenshots),
             touching: AtomicBool::new(false),
+            keys_down: Mutex::default(),
             last_shot: Mutex::new(None),
             generation: AtomicU64::new(0),
-            frames: broadcast::channel(16).0,
+            frames: broadcast::channel(64).0,
             updates: broadcast::channel(64).0,
         })
     }
 
     #[must_use]
     pub fn status(&self) -> DeviceStatus {
+        let recorded = self.recorded();
         let state = lock(&self.state);
+        let recording = if recorded == Some(DeviceSource::Android) {
+            lock(&self.video).info()
+        } else {
+            lock(&self.recording).info()
+        };
         DeviceStatus {
+            source: state.source,
+            recorded,
             browser: state.browser,
             error: state.error.clone(),
             chromium: self.chromium.as_ref().map(|p| p.display().to_string()),
             url: state.url.clone(),
             viewport: state.viewport,
-            recording: lock(&self.recording).info(),
+            recording,
             screenshots: ScreenshotSettings {
                 enabled: self.screenshots_on.load(Ordering::Relaxed),
                 count: u32::try_from(lock(&self.screenshots).len()).unwrap_or(u32::MAX),
+            },
+            android: AndroidTools {
+                adb: self.android.as_ref().map(|t| t.adb.display().to_string()),
+                scrcpy_server: self
+                    .android
+                    .as_ref()
+                    .map(|t| t.server.display().to_string()),
+                serial: state.serial.clone(),
+                name: state.name.clone(),
             },
         }
     }
@@ -195,15 +305,108 @@ impl Device {
         self.updates.subscribe()
     }
 
-    /// Frames as they are painted.
+    /// The screen as it changes.
     #[must_use]
-    pub fn frames(&self) -> broadcast::Receiver<Arc<Frame>> {
+    pub fn frames(&self) -> broadcast::Receiver<StreamItem> {
         self.frames.subscribe()
+    }
+
+    /// The screen for a viewer joining now: what it needs first (the newest
+    /// frame, or the stream's configuration and the packets since its last
+    /// key frame), and the screen as it changes after that. The two meet
+    /// exactly: a packet missed or decoded twice would break the picture
+    /// until the next key frame.
+    #[must_use]
+    pub fn stream_start(&self) -> (Vec<StreamItem>, broadcast::Receiver<StreamItem>) {
+        // Frames are recorded and sent under these locks, so subscribing
+        // under them splits the stream between the two parts.
+        if self.source() == Some(DeviceSource::Android) {
+            let video = lock(&self.video);
+            let frames = self.frames.subscribe();
+            let mut items = Vec::new();
+            let mut config = None;
+            if let Some((first, packets)) = video.since_key() {
+                items.push(StreamItem::Config(Arc::clone(&first)));
+                items.extend(packets.into_iter().map(StreamItem::Packet));
+                config = Some(first);
+            }
+            // A configuration whose key frame is yet to come (the stream just
+            // started, or the screen turned) has been sent already.
+            if let Some(latest) = video.latest_config()
+                && config.is_none_or(|c| !Arc::ptr_eq(&c, &latest))
+            {
+                items.push(StreamItem::Config(latest));
+            }
+            (items, frames)
+        } else {
+            let recording = lock(&self.recording);
+            let frames = self.frames.subscribe();
+            (
+                recording
+                    .latest()
+                    .map(StreamItem::Jpeg)
+                    .into_iter()
+                    .collect(),
+                frames,
+            )
+        }
+    }
+
+    fn source(&self) -> Option<DeviceSource> {
+        lock(&self.state).source
+    }
+
+    /// Whose recording to serve: the source's, unless it recorded nothing and
+    /// the other one did. Each source keeps its own.
+    fn recorded(&self) -> Option<DeviceSource> {
+        let has = |source| match source {
+            DeviceSource::Android => lock(&self.video).info().frames > 0,
+            DeviceSource::Chromium => lock(&self.recording).info().frames > 0,
+        };
+        let source = self.source()?;
+        let other = match source {
+            DeviceSource::Android => DeviceSource::Chromium,
+            DeviceSource::Chromium => DeviceSource::Android,
+        };
+        Some(if !has(source) && has(other) {
+            other
+        } else {
+            source
+        })
     }
 
     #[must_use]
     pub fn frame(&self, at_ms: u64, pick: Pick) -> Option<Arc<Frame>> {
         lock(&self.recording).pick(at_ms, pick)
+    }
+
+    /// The recorded screen at a moment: a JPEG for Chromium, a clip to
+    /// decode for Android.
+    #[must_use]
+    pub fn moment(&self, at_ms: u64, pick: Pick) -> Option<Moment> {
+        if self.recorded() == Some(DeviceSource::Android) {
+            let (at_ms, data) = lock(&self.video).clip(at_ms, pick)?;
+            Some(Moment {
+                at_ms,
+                data,
+                mime: CLIP_TYPE,
+            })
+        } else {
+            let frame = self.frame(at_ms, pick)?;
+            Some(Moment {
+                at_ms: frame.at_ms,
+                data: frame.jpeg.clone(),
+                mime: "image/jpeg",
+            })
+        }
+    }
+
+    /// The Android devices adb sees.
+    pub async fn android_devices(&self) -> Result<Vec<AndroidDevice>, DeviceError> {
+        let tools = self.android.as_ref().ok_or(DeviceError::NoAndroid)?;
+        android::devices(&tools.adb)
+            .await
+            .map_err(DeviceError::Android)
     }
 
     #[must_use]
@@ -250,43 +453,93 @@ impl Device {
             None => "about:blank".to_owned(),
         };
         let path = self.chromium.clone().ok_or(DeviceError::NoChromium)?;
+        let cancel = self
+            .begin(DeviceSource::Chromium, Some(request.viewport))
+            .await?;
+        let device = Arc::clone(self);
+        let launch = {
+            let device = Arc::clone(self);
+            let url = url.clone();
+            async move { device.launch(&path, &url, request.viewport).await }
+        };
+        tokio::spawn(async move { device.launch_into(launch, Some(url), cancel).await })
+            .await
+            .unwrap_or_else(|err| Err(DeviceError::Launch(err.to_string())))
+    }
+
+    /// Mirrors an Android device, opening `request.url` in its browser.
+    pub async fn start_android(
+        self: &Arc<Self>,
+        request: StartAndroidRequest,
+    ) -> Result<DeviceStatus, DeviceError> {
+        let url = request.url.as_deref().map(checked_url).transpose()?;
+        let tools = self.android.clone().ok_or(DeviceError::NoAndroid)?;
+        let serial = match request.serial.filter(|s| !s.trim().is_empty()) {
+            Some(serial) => serial,
+            None => only_device(
+                &android::devices(&tools.adb)
+                    .await
+                    .map_err(DeviceError::Android)?,
+            )?,
+        };
+        let cancel = self.begin(DeviceSource::Android, None).await?;
+        let device = Arc::clone(self);
+        let launch = {
+            let device = Arc::clone(self);
+            let url = url.clone();
+            async move { device.launch_android(&tools, &serial, url.as_deref()).await }
+        };
+        tokio::spawn(async move { device.launch_into(launch, url, cancel).await })
+            .await
+            .unwrap_or_else(|err| Err(DeviceError::Android(err.to_string())))
+    }
+
+    /// Marks `source` as starting, unless something runs or starts already.
+    async fn begin(
+        &self,
+        source: DeviceSource,
+        viewport: Option<Viewport>,
+    ) -> Result<CancellationToken, DeviceError> {
         let cancel = CancellationToken::new();
         {
             let running = self.running.lock().await;
             let mut launching = lock(&self.launching);
+            if self.closed.load(Ordering::Acquire) || self.stopping.load(Ordering::Acquire) > 0 {
+                return Err(DeviceError::Stopped);
+            }
             if running.is_some() || launching.is_some() {
                 return Err(DeviceError::Running);
             }
             *launching = Some(cancel.clone());
+            self.launches.fetch_add(1, Ordering::AcqRel);
             // Under the same locks, so a stop can't slip in before it.
             let mut state = lock(&self.state);
+            state.source = Some(source);
             state.browser = BrowserState::Starting;
             state.error = None;
-            state.viewport = Some(request.viewport);
+            state.viewport = viewport;
+            state.serial = None;
+            state.name = None;
         }
-        // A finger left down on the last browser is not down on this one.
+        // A finger or key left down on the last device is not down on this one.
         self.touching.store(false, Ordering::Relaxed);
+        lock(&self.keys_down).clear();
         self.announce();
-        let device = Arc::clone(self);
-        tokio::spawn(async move {
-            device
-                .launch_into(path, url, request.viewport, cancel)
-                .await
-        })
-        .await
-        .unwrap_or_else(|err| Err(DeviceError::Launch(err.to_string())))
+        Ok(cancel)
     }
 
     async fn launch_into(
         self: Arc<Self>,
-        path: PathBuf,
-        url: String,
-        viewport: Viewport,
+        launch: impl Future<Output = Result<Running, DeviceError>>,
+        url: Option<String>,
         cancel: CancellationToken,
     ) -> Result<DeviceStatus, DeviceError> {
+        // Counted from `begin` until this returns, a panic included, so a
+        // stop waits for a cancelled launch to let go of what it set up.
+        let _counted = Counted(&self.launches);
         let launched = tokio::select! {
-            launched = self.launch(&path, &url, viewport) => Some(launched),
-            // Dropping the launch kills the browser and removes its profile.
+            launched = launch => Some(launched),
+            // Dropping the launch kills the browser or the mirror.
             () = cancel.cancelled() => None,
         };
         let mut running = self.running.lock().await;
@@ -296,7 +549,9 @@ impl Device {
                 *running = Some(started);
                 Ok(self.set_state(|s| {
                     s.browser = BrowserState::Running;
-                    s.url = Some(url);
+                    if url.is_some() {
+                        s.url = url;
+                    }
                 }))
             }
             Some(Ok(started)) => {
@@ -307,7 +562,7 @@ impl Device {
             None => Err(DeviceError::Stopped),
             Some(Err(err)) => {
                 let message = match &err {
-                    DeviceError::Launch(message) => message.clone(),
+                    DeviceError::Launch(message) | DeviceError::Android(message) => message.clone(),
                     other => other.to_string(),
                 };
                 self.set_state(|s| {
@@ -317,6 +572,106 @@ impl Device {
                 Err(err)
             }
         }
+    }
+
+    async fn launch_android(
+        self: &Arc<Self>,
+        tools: &Tools,
+        serial: &str,
+        url: Option<&str>,
+    ) -> Result<Running, DeviceError> {
+        let version = android::server_version(&tools.server)
+            .await
+            .map_err(DeviceError::Android)?;
+        let (mirror, events) = Mirror::start(tools, &version, serial, &self.reverse)
+            .await
+            .map_err(DeviceError::Android)?;
+        let mirror = Arc::new(mirror);
+        self.set_state(|s| {
+            s.serial = Some(mirror.serial.clone());
+            s.name = Some(mirror.name.clone());
+        });
+        if let Some(url) = url
+            && let Err(err) = mirror.open(url).await
+        {
+            mirror.stop().await;
+            return Err(DeviceError::Android(err));
+        }
+        let generation = self.generation.fetch_add(1, Ordering::Relaxed) + 1;
+        let pump = tokio::spawn(Arc::clone(self).android_pump(events, generation));
+        Ok(Running {
+            engine: Engine::Android(mirror),
+            pump,
+            generation,
+        })
+    }
+
+    /// Records what the device sends until its stream ends.
+    async fn android_pump(
+        self: Arc<Self>,
+        mut events: mpsc::Receiver<Result<VideoEvent, String>>,
+        generation: u64,
+    ) {
+        let mut size = (0, 0);
+        let mut reported = Instant::now();
+        let mut ended = None;
+        while let Some(event) = events.recv().await {
+            match event {
+                Ok(VideoEvent::Session { width, height }) => {
+                    size = (width, height);
+                    self.touching.store(false, Ordering::Relaxed);
+                    self.set_state(|s| {
+                        s.viewport = Some(Viewport {
+                            width,
+                            height,
+                            scale: 1.0,
+                            mobile: true,
+                        });
+                    });
+                }
+                Ok(VideoEvent::Config(data)) => {
+                    let Some(codec) = video::h264_codec(&data) else {
+                        debug!("a configuration without an SPS");
+                        continue;
+                    };
+                    // Sent under the recording's lock, as every packet is, so
+                    // a viewer joining gets each once (see `stream_start`).
+                    let mut video = lock(&self.video);
+                    let config = video.push_config(VideoConfig {
+                        at_ms: now_ms(),
+                        codec,
+                        width: size.0,
+                        height: size.1,
+                        data,
+                    });
+                    let _ = self.frames.send(StreamItem::Config(config));
+                }
+                Ok(VideoEvent::Packet { key, data }) => {
+                    {
+                        let mut video = lock(&self.video);
+                        let packet = video.push(Packet {
+                            at_ms: now_ms(),
+                            key,
+                            data,
+                        });
+                        if let Some(packet) = packet {
+                            let _ = self.frames.send(StreamItem::Packet(packet));
+                        }
+                    }
+                    if reported.elapsed() >= RECORDING_REPORT {
+                        reported = Instant::now();
+                        self.announce();
+                    }
+                }
+                Err(err) => {
+                    ended = Some(err);
+                    break;
+                }
+            }
+        }
+        let device = Arc::clone(&self);
+        let why = ended.unwrap_or_else(|| "the device stopped sending its screen".to_owned());
+        tokio::spawn(async move { device.lost(generation, why).await });
     }
 
     async fn launch(
@@ -371,12 +726,14 @@ impl Device {
             generation,
         ));
         Ok(Running {
-            cdp,
-            session,
-            chromium,
+            engine: Engine::Chromium(Box::new(Browser {
+                cdp,
+                session,
+                chromium,
+                agent,
+            })),
             pump,
             generation,
-            agent,
         })
     }
 
@@ -412,11 +769,12 @@ impl Device {
                         .as_str()
                         .and_then(|data| STANDARD.decode(data).ok())
                     {
-                        let frame = lock(&self.recording).push(Frame {
+                        let mut recording = lock(&self.recording);
+                        let frame = recording.push(Frame {
                             at_ms: painted,
                             jpeg: jpeg.into(),
                         });
-                        let _ = self.frames.send(frame);
+                        let _ = self.frames.send(StreamItem::Jpeg(frame));
                     }
                     if let Err(err) = cdp
                         .call(
@@ -476,21 +834,23 @@ impl Device {
             }
         }
         let device = Arc::clone(&self);
-        tokio::spawn(async move { device.lost(generation).await });
+        tokio::spawn(async move { device.lost(generation, "Chromium exited".to_owned()).await });
     }
 
-    /// The connection to a browser went away without being asked to.
-    async fn lost(&self, generation: u64) {
+    /// The connection to the device went away without being asked to.
+    async fn lost(&self, generation: u64, why: String) {
         let mut running = self.running.lock().await;
         if running.as_ref().is_none_or(|r| r.generation != generation) {
             return;
         }
         if let Some(gone) = running.take() {
-            gone.chromium.close().await;
+            shut(gone).await;
         }
         self.set_state(|s| {
             s.browser = BrowserState::Failed;
-            s.error = Some("Chromium exited".to_owned());
+            s.error = Some(why);
+            s.serial = None;
+            s.name = None;
         });
     }
 
@@ -498,7 +858,10 @@ impl Device {
     /// emulated screen; lays it out again.
     async fn recover(&self, cdp: &Cdp, session: &str) {
         let viewport = lock(&self.state).viewport;
-        let agent = self.running.lock().await.as_ref().map(|r| r.agent.clone());
+        let agent = match self.running.lock().await.as_ref().map(|r| &r.engine) {
+            Some(Engine::Chromium(browser)) => Some(browser.agent.clone()),
+            _ => None,
+        };
         if let (Some(viewport), Some(agent)) = (viewport, agent) {
             let _resizing = self.resizing.lock().await;
             if let Err(err) = apply_viewport(cdp, session, &viewport, &agent).await {
@@ -510,16 +873,28 @@ impl Device {
 
     /// The browser's process id, while it runs.
     pub async fn browser_pid(&self) -> Option<u32> {
-        self.running
-            .lock()
-            .await
-            .as_ref()
-            .and_then(|r| r.chromium.pid())
+        match self.running.lock().await.as_ref().map(|r| &r.engine) {
+            Some(Engine::Chromium(browser)) => browser.chromium.pid(),
+            _ => None,
+        }
+    }
+
+    /// Stops the device for good, as Vulna shuts down: a start that is
+    /// still on its way is refused rather than left running.
+    pub async fn close(&self) -> DeviceStatus {
+        self.closed.store(true, Ordering::Release);
+        self.stop().await
     }
 
     /// Closes the browser, or cancels its launch. The recording and
     /// screenshots stay.
     pub async fn stop(&self) -> DeviceStatus {
+        // Taken under the lock `begin` holds, so no start gets past it now.
+        let _stopping = {
+            let _launching = lock(&self.launching);
+            self.stopping.fetch_add(1, Ordering::AcqRel);
+            Counted(&self.stopping)
+        };
         if let Some(launch) = lock(&self.launching).take() {
             launch.cancel();
         }
@@ -527,25 +902,73 @@ impl Device {
         if let Some(gone) = running.take() {
             shut(gone).await;
         }
+        drop(running);
+        // A cancelled launch lets go of what it set up as it ends, and an
+        // Android one cleans up on a thread of its own: wait for both, so
+        // quitting right after doesn't cut them short.
+        let deadline = tokio::time::Instant::now() + STOP_TIMEOUT;
+        while self.launches.load(Ordering::Acquire) > 0 && tokio::time::Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        android::settle(deadline.saturating_duration_since(tokio::time::Instant::now())).await;
         self.set_state(|s| {
             s.browser = BrowserState::Stopped;
             s.error = None;
             s.url = None;
+            s.serial = None;
+            s.name = None;
         })
     }
 
-    /// Passes input or navigation to the browser.
+    /// Passes input or navigation to the device.
     pub async fn command(&self, command: DeviceCommand) -> Result<(), DeviceError> {
-        let (cdp, session, agent) = {
+        let handle = {
             let running = self.running.lock().await;
-            let running = running.as_ref().ok_or(DeviceError::NotRunning)?;
-            (
-                Arc::clone(&running.cdp),
-                running.session.clone(),
-                running.agent.clone(),
-            )
+            match &running.as_ref().ok_or(DeviceError::NotRunning)?.engine {
+                Engine::Chromium(browser) => Handle::Chromium {
+                    cdp: Arc::clone(&browser.cdp),
+                    session: browser.session.clone(),
+                    agent: browser.agent.clone(),
+                },
+                Engine::Android(mirror) => Handle::Android(Arc::clone(mirror)),
+            }
         };
-        let page = Some(session.as_str());
+        match handle {
+            Handle::Chromium {
+                cdp,
+                session,
+                agent,
+            } => self.browser_command(&cdp, &session, &agent, command).await,
+            Handle::Android(mirror) => self.android_command(&mirror, command).await,
+        }
+    }
+
+    async fn android_command(
+        &self,
+        mirror: &Mirror,
+        command: DeviceCommand,
+    ) -> Result<(), DeviceError> {
+        let screen = lock(&self.state).viewport;
+        let messages = android_input(&command, screen, &self.touching, &self.keys_down)?;
+        for message in messages {
+            mirror.send(&message).await.map_err(DeviceError::Android)?;
+        }
+        if let DeviceCommand::Navigate { url } = command {
+            let url = checked_url(&url)?;
+            mirror.open(&url).await.map_err(DeviceError::Android)?;
+            self.set_state(|s| s.url = Some(url));
+        }
+        Ok(())
+    }
+
+    async fn browser_command(
+        &self,
+        cdp: &Cdp,
+        session: &str,
+        agent: &Agent,
+        command: DeviceCommand,
+    ) -> Result<(), DeviceError> {
+        let page = Some(session);
         let touch = lock(&self.state).viewport.is_some_and(|v| v.mobile);
         let input = if touch {
             touch_input(&command, &self.touching)
@@ -596,7 +1019,7 @@ impl Device {
                 viewport.validate().map_err(DeviceError::Invalid)?;
                 let _resizing = self.resizing.lock().await;
                 self.touching.store(false, Ordering::Relaxed);
-                apply_viewport(&cdp, &session, &viewport, &agent).await?;
+                apply_viewport(cdp, session, &viewport, agent).await?;
                 self.set_state(|s| s.viewport = Some(viewport));
             }
         }
@@ -644,15 +1067,15 @@ impl Device {
             {
                 return;
             }
-            let Some(frame) = device.latest_frame() else {
+            let Some(now) = device.moment(u64::MAX, Pick::At) else {
                 return;
             };
             let info = lock(&device.screenshots).push(
                 ScreenshotInfo {
-                    at_ms: frame.at_ms,
+                    at_ms: now.at_ms,
                     ..info
                 },
-                frame.jpeg.clone(),
+                now.data,
             );
             let _ = device.updates.send(DeviceUpdate::Screenshot(info));
             device.announce();
@@ -669,15 +1092,159 @@ fn seconds_to_ms(seconds: f64) -> u64 {
     (seconds * 1000.0) as u64
 }
 
-/// Asks a browser to close, and makes sure it does.
+/// Asks a browser to close, or stops mirroring, and makes sure it does.
 async fn shut(gone: Running) {
-    let _ = tokio::time::timeout(
-        STOP_TIMEOUT,
-        gone.cdp.call("Browser.close", json!({}), None),
-    )
-    .await;
     gone.pump.abort();
-    gone.chromium.close().await;
+    match gone.engine {
+        Engine::Chromium(browser) => {
+            let _ = tokio::time::timeout(
+                STOP_TIMEOUT,
+                browser.cdp.call("Browser.close", json!({}), None),
+            )
+            .await;
+            browser.chromium.close().await;
+        }
+        Engine::Android(mirror) => mirror.stop().await,
+    }
+}
+
+/// The one device adb lists as ready.
+fn only_device(devices: &[AndroidDevice]) -> Result<String, DeviceError> {
+    let ready: Vec<&AndroidDevice> = devices.iter().filter(|d| d.state == "device").collect();
+    match ready.as_slice() {
+        [one] => Ok(one.serial.clone()),
+        [] => Err(DeviceError::Invalid(
+            "adb sees no device; start an emulator or plug a phone in with USB debugging on"
+                .to_owned(),
+        )),
+        _ => Err(DeviceError::Invalid(format!(
+            "adb sees {} devices; pick one by serial",
+            ready.len()
+        ))),
+    }
+}
+
+/// The control messages for a command on an Android screen of `screen`'s
+/// size: pointer input is a finger, keys are key codes or typed text.
+/// Takes one off a count when dropped.
+struct Counted<'a>(&'a AtomicU64);
+
+impl Drop for Counted<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+fn android_input(
+    command: &DeviceCommand,
+    screen: Option<Viewport>,
+    touching: &AtomicBool,
+    keys_down: &Mutex<std::collections::HashSet<u32>>,
+) -> Result<Vec<Vec<u8>>, DeviceError> {
+    let size = || -> Result<(u16, u16), DeviceError> {
+        let screen = screen.ok_or_else(|| DeviceError::Invalid("no screen yet".to_owned()))?;
+        Ok((
+            u16::try_from(screen.width).unwrap_or(u16::MAX),
+            u16::try_from(screen.height).unwrap_or(u16::MAX),
+        ))
+    };
+    #[allow(
+        clippy::cast_possible_truncation,
+        reason = "clamped to the screen first"
+    )]
+    let pixel = |value: f64, max: u16| finite(value).clamp(0.0, f64::from(max)).round() as i32;
+    Ok(match command {
+        DeviceCommand::Mouse {
+            action,
+            x,
+            y,
+            delta_x,
+            delta_y,
+            ..
+        } => {
+            let (w, h) = size()?;
+            let (px, py) = (pixel(*x, w), pixel(*y, h));
+            let finger = |touch| android::touch(touch, px, py, w, h).to_vec();
+            match action {
+                MouseAction::Down => {
+                    touching.store(true, Ordering::Relaxed);
+                    vec![finger(Touch::Down)]
+                }
+                MouseAction::Move if touching.load(Ordering::Relaxed) => vec![finger(Touch::Move)],
+                MouseAction::Up if touching.swap(false, Ordering::Relaxed) => {
+                    vec![finger(Touch::Up)]
+                }
+                MouseAction::Move | MouseAction::Up => Vec::new(),
+                // A wheel notch is about 100 pixels; Android scrolls up for
+                // positive values.
+                MouseAction::Wheel => vec![
+                    android::scroll(
+                        px,
+                        py,
+                        w,
+                        h,
+                        -finite(delta_x.unwrap_or(0.0)) / 100.0,
+                        -finite(delta_y.unwrap_or(0.0)) / 100.0,
+                    )
+                    .to_vec(),
+                ],
+            }
+        }
+        DeviceCommand::Key {
+            action,
+            key,
+            text,
+            modifiers,
+            ..
+        } => {
+            let meta = android::meta_state(modifiers.unwrap_or(0));
+            let down = *action == KeyAction::Down;
+            match (
+                android::keycode(key),
+                text.as_deref().filter(|t| !t.is_empty()),
+            ) {
+                (Some(code), _) => vec![android::key(down, code, meta).to_vec()],
+                (None, Some(text)) if down => android::type_text(text),
+                // A shortcut such as Ctrl+A types nothing; it is a key press,
+                // and its release follows even when Ctrl went up first.
+                (None, None) => match android::shortcut_keycode(key) {
+                    Some(code) if down && modifiers.unwrap_or(0) & 0b111 != 0 => {
+                        lock(keys_down).insert(code);
+                        vec![android::key(true, code, meta).to_vec()]
+                    }
+                    Some(code) if !down && lock(keys_down).remove(&code) => {
+                        vec![android::key(false, code, meta).to_vec()]
+                    }
+                    // Browsers on a Mac send no key-up for a key let go while
+                    // ⌘ is held, so letting go of the modifier releases them.
+                    None if !down && matches!(key.as_str(), "Control" | "Meta" | "Alt") => {
+                        lock(keys_down)
+                            .drain()
+                            .map(|code| android::key(false, code, meta).to_vec())
+                            .collect()
+                    }
+                    _ => Vec::new(),
+                },
+                _ => Vec::new(),
+            }
+        }
+        DeviceCommand::Back => vec![android::back(true).to_vec(), android::back(false).to_vec()],
+        DeviceCommand::Forward => vec![
+            android::key(true, 125, 0).to_vec(),
+            android::key(false, 125, 0).to_vec(),
+        ],
+        // F5 reloads in Chrome for Android.
+        DeviceCommand::Reload => vec![
+            android::key(true, 135, 0).to_vec(),
+            android::key(false, 135, 0).to_vec(),
+        ],
+        DeviceCommand::Navigate { .. } => Vec::new(),
+        DeviceCommand::Viewport { .. } => {
+            return Err(DeviceError::Invalid(
+                "an Android device keeps its own screen size".to_owned(),
+            ));
+        }
+    })
 }
 
 fn finite(value: f64) -> f64 {
@@ -989,6 +1556,131 @@ mod tests {
         assert!(touch_input(&DeviceCommand::Reload, &touching).is_none());
     }
 
+    fn listed(serial: &str, state: &str) -> AndroidDevice {
+        AndroidDevice {
+            serial: serial.into(),
+            state: state.into(),
+            model: None,
+        }
+    }
+
+    #[test]
+    fn picks_the_only_ready_device() {
+        assert_eq!(
+            only_device(&[listed("a", "unauthorized"), listed("b", "device")]).unwrap(),
+            "b"
+        );
+        assert!(matches!(only_device(&[]), Err(DeviceError::Invalid(_))));
+        assert!(matches!(
+            only_device(&[listed("a", "device"), listed("b", "device")]),
+            Err(DeviceError::Invalid(_))
+        ));
+    }
+
+    #[test]
+    fn android_input_is_a_finger_and_key_codes() {
+        let touching = AtomicBool::new(false);
+        let phone = Viewport {
+            width: 576,
+            height: 1280,
+            scale: 1.0,
+            mobile: true,
+        };
+        let screen = Some(phone);
+        let mouse = |action| DeviceCommand::Mouse {
+            action,
+            x: 10.4,
+            y: 5000.0,
+            button: None,
+            click_count: None,
+            modifiers: None,
+            delta_x: None,
+            delta_y: Some(100.0),
+        };
+        let keys_down = Mutex::default();
+        let sent = |command| android_input(&command, screen, &touching, &keys_down).unwrap();
+        assert_eq!(sent(mouse(MouseAction::Move)), Vec::<Vec<u8>>::new());
+        let down = sent(mouse(MouseAction::Down));
+        assert_eq!(down[0][..2], [2, 0]);
+        assert_eq!(down[0][10..14], 10i32.to_be_bytes(), "rounded");
+        assert_eq!(down[0][14..18], 1280i32.to_be_bytes(), "kept on the screen");
+        assert_eq!(sent(mouse(MouseAction::Move))[0][1], 2);
+        assert_eq!(sent(mouse(MouseAction::Up))[0][1], 1);
+        assert_eq!(sent(mouse(MouseAction::Up)), Vec::<Vec<u8>>::new());
+        let wheel = sent(mouse(MouseAction::Wheel));
+        assert_eq!(wheel[0][0], 3);
+
+        let key = |action, key: &str, text: Option<&str>| DeviceCommand::Key {
+            action,
+            key: key.into(),
+            code: String::new(),
+            text: text.map(str::to_owned),
+            key_code: None,
+            modifiers: None,
+        };
+        assert_eq!(
+            sent(key(KeyAction::Down, "a", Some("a"))),
+            [android::text("a")]
+        );
+        assert_eq!(sent(key(KeyAction::Up, "a", None)), Vec::<Vec<u8>>::new());
+        assert_eq!(
+            sent(key(KeyAction::Down, "Enter", Some("\r")))[0][..6],
+            [0, 0, 0, 0, 0, 66]
+        );
+        // Ctrl+A is a key press with Ctrl's meta state.
+        let held = |action, key: &str, modifiers| DeviceCommand::Key {
+            action,
+            key: key.into(),
+            code: String::new(),
+            text: None,
+            key_code: None,
+            modifiers,
+        };
+        let ctrl_a = sent(held(KeyAction::Down, "a", Some(2)));
+        assert_eq!(ctrl_a[0][..6], [0, 0, 0, 0, 0, 29]);
+        assert_eq!(ctrl_a[0][10..14], 0x1000u32.to_be_bytes());
+        // Ctrl let go first releases A, and A's own key-up then sends nothing.
+        assert_eq!(
+            sent(held(KeyAction::Up, "Control", None))[0][..6],
+            [0, 1, 0, 0, 0, 29]
+        );
+        assert_eq!(sent(held(KeyAction::Up, "a", None)), Vec::<Vec<u8>>::new());
+        // A in the usual order comes up once.
+        sent(held(KeyAction::Down, "a", Some(2)));
+        assert_eq!(
+            sent(held(KeyAction::Up, "a", Some(2)))[0][..6],
+            [0, 1, 0, 0, 0, 29]
+        );
+        assert_eq!(
+            sent(held(KeyAction::Up, "Control", None)),
+            Vec::<Vec<u8>>::new()
+        );
+        // ⌘ is Ctrl. A Mac sends no key-up for A while ⌘ is held, and
+        // letting go of ⌘ releases it.
+        let cmd_a = sent(held(KeyAction::Down, "a", Some(4)));
+        assert_eq!(cmd_a[0][10..14], 0x1000u32.to_be_bytes());
+        assert_eq!(
+            sent(held(KeyAction::Up, "Meta", None))[0][..6],
+            [0, 1, 0, 0, 0, 29]
+        );
+        // A letter with no modifier, and no text, is not a shortcut.
+        assert_eq!(
+            sent(held(KeyAction::Down, "a", None)),
+            Vec::<Vec<u8>>::new()
+        );
+        assert_eq!(sent(DeviceCommand::Back).len(), 2);
+        assert!(matches!(
+            android_input(
+                &DeviceCommand::Viewport { viewport: phone },
+                screen,
+                &touching,
+                &keys_down
+            ),
+            Err(DeviceError::Invalid(_))
+        ));
+        assert!(android_input(&mouse(MouseAction::Down), None, &touching, &keys_down).is_err());
+    }
+
     #[test]
     fn opens_web_addresses_only() {
         assert!(checked_url("http://localhost:8070/").is_ok());
@@ -1045,7 +1737,10 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn screenshots_what_the_screen_shows_after_a_break() {
-        let device = Device::new(None, true);
+        let device = Device::new(DeviceOptions {
+            screenshots: true,
+            ..DeviceOptions::default()
+        });
         let mut updates = device.updates();
         lock(&device.state).browser = BrowserState::Running;
         lock(&device.recording).push(Frame {
@@ -1111,7 +1806,10 @@ mod tests {
     #[tokio::test]
     async fn stop_cancels_a_launch_and_a_second_start_is_refused() {
         let dir = tempfile::tempdir().unwrap();
-        let device = Device::new(Some(fake_chromium(dir.path(), "exec sleep 60")), false);
+        let device = Device::new(DeviceOptions {
+            chromium: Some(fake_chromium(dir.path(), "exec sleep 60")),
+            ..DeviceOptions::default()
+        });
         let starting = tokio::spawn({
             let device = Arc::clone(&device);
             async move { device.start(phone()).await }
@@ -1140,7 +1838,10 @@ mod tests {
     async fn a_failed_launch_says_why_once() {
         let dir = tempfile::tempdir().unwrap();
         let script = "printf 'bad \\377 byte\\nno display\\n' >&2; exit 1";
-        let device = Device::new(Some(fake_chromium(dir.path(), script)), false);
+        let device = Device::new(DeviceOptions {
+            chromium: Some(fake_chromium(dir.path(), script)),
+            ..DeviceOptions::default()
+        });
         let err = device.start(phone()).await.unwrap_err().to_string();
         assert!(err.contains("no display"), "{err}");
         assert_eq!(err.matches("failed to start").count(), 1, "{err}");
@@ -1156,7 +1857,7 @@ mod tests {
 
     #[tokio::test]
     async fn refuses_commands_without_a_browser() {
-        let device = Device::new(None, false);
+        let device = Device::new(DeviceOptions::default());
         assert!(matches!(
             device.command(DeviceCommand::Reload).await,
             Err(DeviceError::NotRunning)
@@ -1186,5 +1887,85 @@ mod tests {
             Err(DeviceError::Invalid(_))
         ));
         assert_eq!(device.stop().await.browser, BrowserState::Stopped);
+    }
+
+    /// What a viewer joining gets first, and then each later item once.
+    #[tokio::test]
+    async fn a_viewer_joining_gets_the_stream_once() {
+        async fn feed(
+            events: &mpsc::Sender<Result<VideoEvent, String>>,
+            watch: &mut broadcast::Receiver<StreamItem>,
+            event: VideoEvent,
+        ) {
+            let sent_on = !matches!(event, VideoEvent::Session { .. });
+            events.send(Ok(event)).await.unwrap();
+            if sent_on {
+                watch.recv().await.unwrap();
+            }
+        }
+        let device = Device::new(DeviceOptions::default());
+        lock(&device.state).source = Some(DeviceSource::Android);
+        let (events, received) = mpsc::channel(16);
+        tokio::spawn(Arc::clone(&device).android_pump(received, 1));
+        // `feed` waits for the pump to send on what it records, so each
+        // step is in before the next.
+        let mut watch = device.frames();
+        let kinds = |items: &[StreamItem]| -> Vec<&'static str> {
+            items
+                .iter()
+                .map(|item| match item {
+                    StreamItem::Jpeg(_) => "jpeg",
+                    StreamItem::Config(_) => "config",
+                    StreamItem::Packet(p) if p.key => "key",
+                    StreamItem::Packet(_) => "delta",
+                })
+                .collect()
+        };
+        let sps = |level: u8| Bytes::from(vec![0, 0, 0, 1, 0x67, 0x42, 0xc0, level]);
+        let packet = |key: bool| VideoEvent::Packet {
+            key,
+            data: Bytes::from_static(&[0, 0, 0, 1, 0x65]),
+        };
+
+        feed(
+            &events,
+            &mut watch,
+            VideoEvent::Session {
+                width: 720,
+                height: 1280,
+            },
+        )
+        .await;
+        feed(&events, &mut watch, VideoEvent::Config(sps(0x1f))).await;
+        // The configuration came before any key frame: it isn't lost.
+        let (start, _) = device.stream_start();
+        assert_eq!(kinds(&start), ["config"]);
+
+        feed(&events, &mut watch, packet(true)).await;
+        feed(&events, &mut watch, packet(false)).await;
+        let (start, mut frames) = device.stream_start();
+        assert_eq!(kinds(&start), ["config", "key", "delta"]);
+
+        // The screen turns: the new configuration waits for its key frame.
+        feed(&events, &mut watch, packet(false)).await;
+        feed(
+            &events,
+            &mut watch,
+            VideoEvent::Session {
+                width: 1280,
+                height: 720,
+            },
+        )
+        .await;
+        feed(&events, &mut watch, VideoEvent::Config(sps(0x28))).await;
+        let (start, _) = device.stream_start();
+        assert_eq!(kinds(&start), ["config", "key", "delta", "delta", "config"]);
+
+        // The earlier viewer gets what came after it joined, each once.
+        let mut later = Vec::new();
+        while let Ok(item) = frames.try_recv() {
+            later.push(item);
+        }
+        assert_eq!(kinds(&later), ["delta", "config"]);
     }
 }

@@ -31,7 +31,7 @@ npx vulna --target https://api.myapp.com
 The user changes `API_URL` in the app to the proxy address, opens the panel and breaks traffic. Configuration lives in `vulna.toml` in the app's repo, so the whole team shares the same rules and scenarios.
 
 Mobile:
-- the Android emulator sees the host at `10.0.2.2`,
+- the Android emulator sees the host at `10.0.2.2` (the Device view's Android mirror gives a USB phone or an emulator the proxy and the frontend as its own `localhost` instead, through `adb reverse`),
 - a physical phone needs the computer's LAN IP address, and the panel shows it together with a QR code.
 
 ## 4. What can be broken (disturbance modules)
@@ -105,7 +105,7 @@ vulna/
     vulna-core/     rule engine, disturbance modules, types
     vulna-proxy/    HTTP/TCP layer
     vulna-api/      control API (axum, WS)
-    vulna-device/   Device view: Chromium over CDP, screen recording
+    vulna-device/   Device view: Chromium over CDP, Android over scrcpy, screen recording
     vulna-cli/      binary, CLI, embedded panel
   panel/            SolidJS + Vite
   examples/         demo app to break

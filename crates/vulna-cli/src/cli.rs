@@ -71,6 +71,17 @@ pub(crate) struct Cli {
     #[arg(long, value_name = "PATH", env = "VULNA_CHROMIUM")]
     pub(crate) chromium: Option<PathBuf>,
 
+    /// adb, for the Device view's Android devices [default: `[device] adb` in
+    /// vulna.toml, else the Android SDK's, else the one on PATH].
+    #[arg(long, value_name = "PATH", env = "VULNA_ADB")]
+    pub(crate) adb: Option<PathBuf>,
+
+    /// The scrcpy-server that comes with scrcpy, for Android devices
+    /// [default: `[device] scrcpy_server` in vulna.toml, else
+    /// `SCRCPY_SERVER_PATH`, else the one beside scrcpy or in share/scrcpy].
+    #[arg(long, value_name = "PATH", env = "VULNA_SCRCPY_SERVER")]
+    pub(crate) scrcpy_server: Option<PathBuf>,
+
     /// Keep the Device view's screen whenever a module fires on a request.
     #[arg(long)]
     pub(crate) screenshots: bool,
@@ -134,6 +145,7 @@ impl Cli {
         self.apply(&mut config);
         config.validate()?;
         check_listeners(&config)?;
+        check_device_paths(&config)?;
         Ok(config)
     }
 
@@ -198,7 +210,30 @@ impl Cli {
         if self.screenshots {
             config.device.screenshots = true;
         }
+        if let Some(path) = &self.adb {
+            config.device.adb = Some(path.clone());
+        }
+        if let Some(path) = &self.scrcpy_server {
+            config.device.scrcpy_server = Some(path.clone());
+        }
     }
+}
+
+/// Paths named in the config or on the command line have to exist.
+fn check_device_paths(config: &vulna_core::Config) -> anyhow::Result<()> {
+    let named = [
+        ("Chromium", config.device.chromium.as_deref()),
+        ("adb", config.device.adb.as_deref()),
+        ("scrcpy server", config.device.scrcpy_server.as_deref()),
+    ];
+    for (what, path) in named {
+        if let Some(path) = path
+            && !path.is_file()
+        {
+            anyhow::bail!("no {what} at {}", path.display());
+        }
+    }
+    Ok(())
 }
 
 /// Rejects two listeners on the same port with overlapping addresses. Some
@@ -349,8 +384,17 @@ mod tests {
             "--screenshots",
             "--chromium",
             "/opt/chrome",
+            "--adb",
+            "/opt/adb",
+            "--scrcpy-server",
+            "/opt/scrcpy-server",
         ])
         .apply(&mut config);
+        assert_eq!(config.device.adb, Some(PathBuf::from("/opt/adb")));
+        assert_eq!(
+            config.device.scrcpy_server,
+            Some(PathBuf::from("/opt/scrcpy-server"))
+        );
         assert!(config.device.screenshots);
         assert_eq!(config.device.chromium, Some(PathBuf::from("/opt/chrome")));
         assert_eq!(config.upstreams.len(), 1);

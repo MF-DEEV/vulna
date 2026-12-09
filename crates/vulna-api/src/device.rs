@@ -1,5 +1,5 @@
-//! `/api/device`: the browser behind the Device view, its screen and the
-//! screenshots taken when modules fire.
+//! `/api/device`: the device behind the Device view (Chromium or Android),
+//! its screen and the screenshots taken when modules fire.
 
 use std::{sync::Arc, time::Duration};
 
@@ -17,8 +17,9 @@ use serde::Deserialize;
 use tokio::sync::{broadcast::error::RecvError, mpsc::error::TrySendError};
 use tracing::debug;
 use vulna_device::{
-    DeviceCommand, DeviceError, DeviceStatus, Frame, Pick, ScreenshotInfo, ScreenshotsRequest,
-    StartBrowserRequest,
+    CLIP_TYPE, DeviceCommand, DeviceError, DeviceStatus, Pick, ScreenshotInfo, ScreenshotsRequest,
+    StartAndroidRequest, StartBrowserRequest, StreamItem, android::AndroidDevice,
+    video::CLIP_MAGIC,
 };
 
 use crate::{
@@ -39,9 +40,12 @@ impl From<DeviceError> for ApiError {
             DeviceError::Running
             | DeviceError::NotRunning
             | DeviceError::Stopped
-            | DeviceError::NoChromium => StatusCode::CONFLICT,
+            | DeviceError::NoChromium
+            | DeviceError::NoAndroid => StatusCode::CONFLICT,
             DeviceError::Invalid(_) => StatusCode::UNPROCESSABLE_ENTITY,
-            DeviceError::Launch(_) | DeviceError::Browser(_) => StatusCode::BAD_GATEWAY,
+            DeviceError::Launch(_) | DeviceError::Android(_) | DeviceError::Browser(_) => {
+                StatusCode::BAD_GATEWAY
+            }
         };
         ApiError::new(status, err.to_string())
     }
@@ -56,6 +60,19 @@ pub(crate) async fn start(
     ApiJson(request): ApiJson<StartBrowserRequest>,
 ) -> Result<Json<DeviceStatus>, ApiError> {
     Ok(Json(state.device.start(request).await?))
+}
+
+pub(crate) async fn start_android(
+    State(state): State<AppState>,
+    ApiJson(request): ApiJson<StartAndroidRequest>,
+) -> Result<Json<DeviceStatus>, ApiError> {
+    Ok(Json(state.device.start_android(request).await?))
+}
+
+pub(crate) async fn android_devices(
+    State(state): State<AppState>,
+) -> Result<Json<Vec<AndroidDevice>>, ApiError> {
+    Ok(Json(state.device.android_devices().await?))
 }
 
 pub(crate) async fn stop(State(state): State<AppState>) -> Json<DeviceStatus> {
@@ -86,7 +103,8 @@ pub(crate) struct FrameQuery {
     pick: Option<PickQuery>,
 }
 
-/// The frame painted at (or just before, or after) a moment, as a JPEG.
+/// The frame painted at (or just before, or after) a moment: a JPEG from
+/// Chromium, a clip to decode from Android.
 pub(crate) async fn frame(
     State(state): State<AppState>,
     ApiQuery(query): ApiQuery<FrameQuery>,
@@ -96,11 +114,11 @@ pub(crate) async fn frame(
         PickQuery::Prev => Pick::Prev,
         PickQuery::Next => Pick::Next,
     };
-    let frame = state
+    let moment = state
         .device
-        .frame(query.at, pick)
+        .moment(query.at, pick)
         .ok_or_else(|| ApiError::not_found("the recording has no frame there"))?;
-    Ok(jpeg(frame.jpeg.clone(), Some(frame.at_ms)))
+    Ok(image(moment.data, moment.mime, Some(moment.at_ms)))
 }
 
 /// What may be cached of a JPEG: a screenshot never changes, but the frame
@@ -135,7 +153,12 @@ pub(crate) async fn screenshot(
         .screenshot(id)
         .filter(|(info, _)| query.run.is_none_or(|run| run == info.run_id))
         .ok_or_else(|| ApiError::not_found(format!("screenshot {id} is gone")))?;
-    Ok(jpeg(image, None))
+    let mime = if image.starts_with(CLIP_MAGIC) {
+        CLIP_TYPE
+    } else {
+        "image/jpeg"
+    };
+    Ok(self::image(image, mime, None))
 }
 
 pub(crate) async fn set_screenshots(
@@ -146,10 +169,10 @@ pub(crate) async fn set_screenshots(
     Json(state.device.set_screenshots(request.enabled))
 }
 
-fn jpeg(image: Bytes, at_ms: Option<u64>) -> Response {
+fn image(image: Bytes, mime: &'static str, at_ms: Option<u64>) -> Response {
     let mut res = image.into_response();
     let headers = res.headers_mut();
-    headers.insert(header::CONTENT_TYPE, HeaderValue::from_static("image/jpeg"));
+    headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(mime));
     headers.insert(header::CACHE_CONTROL, cache(at_ms));
     if let Some(at) = at_ms {
         headers.insert(FRAME_AT_HEADER, HeaderValue::from(at));
@@ -157,17 +180,44 @@ fn jpeg(image: Bytes, at_ms: Option<u64>) -> Response {
     res
 }
 
-/// `GET /api/device/stream`: frames go out as binary messages (the frame's
-/// time as a little-endian `u64` of Unix milliseconds, then the JPEG), and
-/// [`DeviceCommand`]s come in as text.
+/// `GET /api/device/stream`: the screen goes out as binary messages and
+/// [`DeviceCommand`]s come in as text. Each message is a kind byte and the
+/// time (`u64` Unix milliseconds, little-endian), then:
+/// - kind 0, a JPEG frame from Chromium: the JPEG;
+/// - kind 1, an Android stream's configuration: width and height (`u32`),
+///   the codec string (length byte, then ASCII) and the SPS and PPS;
+/// - kind 2, an encoded Android frame: a key frame byte, then the H.264.
 pub(crate) async fn stream(ws: WebSocketUpgrade, State(state): State<AppState>) -> Response {
     ws.on_upgrade(move |socket| session(socket, state))
 }
 
-fn frame_message(frame: &Frame) -> Message {
-    let mut out = Vec::with_capacity(8 + frame.jpeg.len());
-    out.extend_from_slice(&frame.at_ms.to_le_bytes());
-    out.extend_from_slice(&frame.jpeg);
+fn stream_message(item: &StreamItem) -> Message {
+    let mut out = Vec::new();
+    match item {
+        StreamItem::Jpeg(frame) => {
+            out.reserve(9 + frame.jpeg.len());
+            out.push(0);
+            out.extend_from_slice(&frame.at_ms.to_le_bytes());
+            out.extend_from_slice(&frame.jpeg);
+        }
+        StreamItem::Config(config) => {
+            let codec = &config.codec.as_bytes()[..config.codec.len().min(255)];
+            out.push(1);
+            out.extend_from_slice(&config.at_ms.to_le_bytes());
+            out.extend_from_slice(&config.width.to_le_bytes());
+            out.extend_from_slice(&config.height.to_le_bytes());
+            out.push(u8::try_from(codec.len()).unwrap_or(u8::MAX));
+            out.extend_from_slice(codec);
+            out.extend_from_slice(&config.data);
+        }
+        StreamItem::Packet(packet) => {
+            out.reserve(10 + packet.data.len());
+            out.push(2);
+            out.extend_from_slice(&packet.at_ms.to_le_bytes());
+            out.push(u8::from(packet.key));
+            out.extend_from_slice(&packet.data);
+        }
+    }
     Message::Binary(out.into())
 }
 
@@ -190,7 +240,6 @@ async fn send(socket: &mut WebSocket, message: Message) -> bool {
 
 async fn session(mut socket: WebSocket, state: AppState) {
     let device = Arc::clone(&state.device);
-    let mut frames = device.frames();
     // Commands run in order on their own, so a slow one (a page busy with a
     // long task) doesn't hold up the frames going out.
     let (commands, mut queued) = tokio::sync::mpsc::channel::<DeviceCommand>(COMMAND_QUEUE);
@@ -204,21 +253,33 @@ async fn session(mut socket: WebSocket, state: AppState) {
             }
         }
     });
-    if let Some(latest) = device.latest_frame()
-        && !send(&mut socket, frame_message(&latest)).await
-    {
-        return;
+    let (start, mut frames) = device.stream_start();
+    for item in start {
+        if !send(&mut socket, stream_message(&item)).await {
+            return;
+        }
     }
-    loop {
+    'session: loop {
         tokio::select! {
             frame = frames.recv() => match frame {
-                Ok(frame) => {
-                    if !send(&mut socket, frame_message(&frame)).await {
+                Ok(item) => {
+                    if !send(&mut socket, stream_message(&item)).await {
                         break;
                     }
                 }
-                // A slow viewer skips frames; the newest one is what counts.
-                Err(RecvError::Lagged(_)) => {}
+                // A slow viewer skips frames. JPEG frames stand alone; a
+                // video viewer starts again from the last key frame, and
+                // what the channel still holds from before it is dropped
+                // with the old receiver.
+                Err(RecvError::Lagged(_)) => {
+                    let (start, fresh) = device.stream_start();
+                    frames = fresh;
+                    for item in start {
+                        if !send(&mut socket, stream_message(&item)).await {
+                            break 'session;
+                        }
+                    }
+                }
                 Err(RecvError::Closed) => break,
             },
             Some(error) = errors.recv() => {
@@ -255,5 +316,54 @@ async fn session(mut socket: WebSocket, state: AppState) {
                 break;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use vulna_device::{
+        Frame,
+        video::{Packet, VideoConfig},
+    };
+
+    use super::*;
+
+    fn bytes(message: Message) -> Vec<u8> {
+        match message {
+            Message::Binary(data) => data.to_vec(),
+            other => panic!("binary expected, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn writes_the_stream_formats() {
+        let jpeg = bytes(stream_message(&StreamItem::Jpeg(Arc::new(Frame {
+            at_ms: 0x0102,
+            jpeg: Bytes::from_static(&[0xff, 0xd8]),
+        }))));
+        assert_eq!(jpeg, [0, 2, 1, 0, 0, 0, 0, 0, 0, 0xff, 0xd8]);
+
+        let config = bytes(stream_message(&StreamItem::Config(Arc::new(VideoConfig {
+            at_ms: 1,
+            codec: "avc1.42c029".into(),
+            width: 576,
+            height: 1280,
+            data: Bytes::from_static(&[0x67]),
+        }))));
+        assert_eq!(config[0], 1);
+        assert_eq!(config[9..13], 576u32.to_le_bytes());
+        assert_eq!(config[13..17], 1280u32.to_le_bytes());
+        assert_eq!(config[17], 11);
+        assert_eq!(&config[18..29], b"avc1.42c029");
+        assert_eq!(config[29..], [0x67]);
+
+        let packet = bytes(stream_message(&StreamItem::Packet(Arc::new(Packet {
+            at_ms: 2,
+            key: true,
+            data: Bytes::from_static(&[7, 8]),
+        }))));
+        assert_eq!(packet, [2, 2, 0, 0, 0, 0, 0, 0, 0, 1, 7, 8]);
     }
 }

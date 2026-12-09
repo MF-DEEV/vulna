@@ -117,6 +117,14 @@ pub struct DeviceConfig {
     /// absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chromium: Option<PathBuf>,
+    /// adb, for Android devices; the Android SDK's or the one on `PATH` when
+    /// absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub adb: Option<PathBuf>,
+    /// The `scrcpy-server` that comes with scrcpy; found beside scrcpy when
+    /// absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scrcpy_server: Option<PathBuf>,
     /// Start with screenshots on: the screen is kept whenever a module fires.
     #[serde(default)]
     pub screenshots: bool,
@@ -256,6 +264,8 @@ listen = "127.0.0.1:9002"
 
 [device]
 chromium = "/opt/chromium/chrome"
+adb = "/opt/android/platform-tools/adb"
+scrcpy_server = "/opt/scrcpy/scrcpy-server"
 screenshots = true
 
 [[upstream]]
@@ -304,6 +314,10 @@ header = { name = "x-beta", value = "1" }
             Some(Path::new("/opt/chromium/chrome"))
         );
         assert!(config.device.screenshots);
+        assert_eq!(
+            config.device.scrcpy_server.as_deref(),
+            Some(Path::new("/opt/scrcpy/scrcpy-server"))
+        );
         assert_eq!(config.upstreams.len(), 2);
         assert_eq!(config.upstreams[0].prefix, "/");
         assert!(!config.upstreams[0].strip_prefix);

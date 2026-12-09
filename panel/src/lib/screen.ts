@@ -3,6 +3,7 @@ import type { RequestEvent } from "../bindings/RequestEvent";
 import type { ScreenshotInfo } from "../bindings/ScreenshotInfo";
 import type { Viewport } from "../bindings/Viewport";
 import type { Preset, Size } from "./device";
+import type { VideoConfig, VideoPacket } from "./video";
 
 /**
  * How long after a response the screen shows what the app made of it. Vulna
@@ -88,14 +89,38 @@ export function toPage(
   };
 }
 
-/**
- * A frame from the device stream: the time it was painted (a little-endian
- * `u64` of Unix milliseconds), then the JPEG.
- */
-export function parseFrame(data: ArrayBuffer): { atMs: number; jpeg: Blob } | null {
-  if (data.byteLength <= 8) return null;
-  const atMs = Number(new DataView(data).getBigUint64(0, true));
-  return { atMs, jpeg: new Blob([data.slice(8)], { type: "image/jpeg" }) };
+/** A message on the device stream; see `stream_message` in vulna-api. */
+export type StreamMessage =
+  | { kind: "jpeg"; atMs: number; jpeg: Blob }
+  | { kind: "config"; atMs: number; config: VideoConfig }
+  | { kind: "packet"; packet: VideoPacket };
+
+export function parseStreamMessage(data: ArrayBuffer): StreamMessage | null {
+  if (data.byteLength < 10) return null;
+  const view = new DataView(data);
+  const bytes = new Uint8Array(data);
+  const atMs = Number(view.getBigUint64(1, true));
+  switch (bytes[0]) {
+    case 0:
+      return { kind: "jpeg", atMs, jpeg: new Blob([data.slice(9)], { type: "image/jpeg" }) };
+    case 1: {
+      if (data.byteLength < 18) return null;
+      const width = view.getUint32(9, true);
+      const height = view.getUint32(13, true);
+      const length = bytes[17] ?? 0;
+      if (data.byteLength < 18 + length) return null;
+      const codec = String.fromCharCode(...bytes.subarray(18, 18 + length));
+      return {
+        kind: "config",
+        atMs,
+        config: { codec, width, height, data: bytes.slice(18 + length) },
+      };
+    }
+    case 2:
+      return { kind: "packet", packet: { atMs, key: bytes[9] === 1, data: bytes.slice(10) } };
+    default:
+      return null;
+  }
 }
 
 export const frameUrl = (atMs: number, pick: "at" | "prev" | "next" = "at"): string =>
@@ -127,7 +152,11 @@ export function browserAddress(input: string, base: string | null): string | nul
   }
 }
 
-/** The address Chromium starts on: the frontend Vulna serves, reachable from this machine. */
+/**
+ * The address a device starts on: the frontend Vulna serves, reachable from
+ * this machine, and from an Android device too, which Vulna gives the
+ * frontend's port as its own localhost.
+ */
 export function startUrl(frontendUrl: string | null | undefined): string | undefined {
   if (!frontendUrl) return undefined;
   try {
@@ -150,7 +179,7 @@ export interface ScreenSocket {
  * way. Reconnects while it is open.
  */
 export function openScreen(
-  onFrame: (frame: { atMs: number; jpeg: Blob }) => void,
+  onMessage: (message: StreamMessage) => void,
   onError: (message: string) => void,
 ): ScreenSocket {
   let socket: WebSocket | undefined;
@@ -173,8 +202,8 @@ export function openScreen(
         }
         return;
       }
-      const frame = parseFrame(ev.data);
-      if (frame) onFrame(frame);
+      const message = parseStreamMessage(ev.data);
+      if (message) onMessage(message);
     };
     ws.onclose = () => {
       if (socket === ws && !closed) retry = setTimeout(connect, 1000);

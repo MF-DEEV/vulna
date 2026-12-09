@@ -18,12 +18,14 @@
 //! | GET | `/api/playback` | where the player is |
 //! | POST | `/api/playback/{start,pause,resume,stop,seek,loop}` | drive the player |
 //! | POST | `/api/mutate/preview` | a Mutate rule's settings applied to a sample document |
-//! | GET | `/api/device` | the Device view's browser, recording and screenshots |
-//! | POST, DELETE | `/api/device/browser` | start Chromium, stop it |
-//! | POST | `/api/device/command` | input and navigation for the browser |
-//! | GET | `/api/device/frame?at=MS&pick=at` | the recorded frame at a moment, as a JPEG |
+//! | GET | `/api/device` | the Device view's device, recording and screenshots |
+//! | POST, DELETE | `/api/device/browser` | start Chromium, stop whichever device runs |
+//! | POST, DELETE | `/api/device/android` | mirror an Android device, stop whichever runs |
+//! | GET | `/api/device/android/devices` | the Android devices adb sees |
+//! | POST | `/api/device/command` | input and navigation for the device |
+//! | GET | `/api/device/frame?at=MS&pick=at` | the recorded frame at a moment, a JPEG or a clip |
 //! | GET, PUT | `/api/device/screenshots` | list them, switch them on or off |
-//! | GET | `/api/device/screenshots/{id}` | one screenshot, as a JPEG |
+//! | GET | `/api/device/screenshots/{id}` | one screenshot, a JPEG or a clip |
 //! | GET | `/api/device/stream` | live frames out, commands in (WebSocket) |
 //! | GET | `/api/ws` | [`ServerMessage`] stream |
 //!
@@ -169,7 +171,7 @@ impl AppState {
         }
     }
 
-    /// The browser behind the Device view.
+    /// The device behind the Device view.
     #[must_use]
     pub fn device(&self) -> &Arc<Device> {
         &self.device
@@ -252,6 +254,11 @@ pub fn router(state: AppState) -> Router {
         .route("/mutate/preview", post(routes::mutate_preview))
         .route("/device", get(device::status))
         .route("/device/browser", post(device::start).delete(device::stop))
+        .route(
+            "/device/android",
+            post(device::start_android).delete(device::stop),
+        )
+        .route("/device/android/devices", get(device::android_devices))
         .route("/device/command", post(device::command))
         .route("/device/frame", get(device::frame))
         .route(

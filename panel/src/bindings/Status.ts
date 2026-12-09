@@ -24,6 +24,6 @@ frontend: FrontendInfo | null,
  */
 config_path: string | null, capture: CaptureSettings, playback: Playback, 
 /**
- * The browser behind the Device view, its recording and screenshots.
+ * The device behind the Device view, its recording and screenshots.
  */
 device: DeviceStatus, };
