@@ -75,13 +75,13 @@ jobs:
             -r vulna-report/report.json -r vulna-report/report.md \
             -r vulna-report/junit.xml -r vulna-report/requests.har \
             -- bun run test:e2e
+          cat vulna-report/report.md >> "$GITHUB_STEP_SUMMARY"
           jq -e '.report_version == 1 and .run.ended_by == "command" and .run.exit_code == 0
             and .totals.requests >= 5 and (.timeline | length) >= 3
             and any(.rules[]; .rule_id == "orders-500")' vulna-report/report.json
           jq -e '.log.entries | length >= 5' vulna-report/requests.har
           grep -q '^## Vulna report' vulna-report/report.md
           grep -q '<testsuites' vulna-report/junit.xml
-          cat vulna-report/report.md >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v7
         if: always()
         with:

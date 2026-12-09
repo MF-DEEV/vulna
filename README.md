@@ -315,7 +315,7 @@ When more than one applies, the first in this order wins: a signal to Vulna, Vul
 
 ### GitHub Actions
 
-This job runs a Playwright suite on a flaky mobile network, played over and over: 3G, then EDGE, a 5 s outage, and 10% of downloads cut off. It writes the report to the job summary and keeps the report files as an artifact. Vulna isn't released yet, so the job builds it from source (without the panel, which CI doesn't need); the cache keeps that to the first run. The `vulna.toml` in your repo holds the rules and scenarios, and Playwright's `webServer` starts your app.
+This job runs a Playwright suite on a flaky mobile network, played over and over: 3G, then EDGE, a 5 s outage, and 10% of downloads cut off. It writes the report to the job summary and keeps the report files as an artifact. Vulna isn't released yet, so the job builds it from source (without the panel, which CI doesn't need). Until the launch the repo is private, so for now the install step works only with a token that can read it. Add `--rev <commit>` to the install to pin a version, so every run tests against the same Vulna. The `vulna.toml` in your repo holds the rules and scenarios, and Playwright's `webServer` starts your app.
 
 ```yaml
 name: E2E under Vulna
@@ -337,7 +337,7 @@ jobs:
       - run: npx playwright install --with-deps chromium
       - name: Tests on a flaky mobile network
         run: >
-          vulna run --target http://localhost:3000
+          exec vulna run --target http://localhost:3000
           --scenario preset:flaky-mobile --loop
           --expect 'scenario_fired>=1'
           --report vulna-report/report.json --report vulna-report/report.md
@@ -357,7 +357,7 @@ jobs:
           if-no-files-found: ignore
 ```
 
-The step fails when a test fails (with the runner's own exit code), when the scenario never touched a request (69), or when Vulna itself fails (70). The report is written in each of those cases, and only a Vulna that can't start (a bad config, a port in use) leaves none, which is why the summary step checks for the file. When the job is cancelled, Vulna passes the signal on, so the tests and whatever they started stop too. With the [Playwright helper](#playwright), the tests attach to this Vulna through `VULNA_PANEL_URL` and can switch rules for a single test, and the report covers all of them. `--report vulna-report/junit.xml` gives a CI system that reads JUnit a test case for the run and each check. This repo's own CI runs the same kind of step against its demo app and checks the report it writes.
+The step fails when a test fails (with the runner's own exit code), when the scenario never touched a request (69), or when Vulna itself fails (70). The report is written in each of those cases, and only a Vulna that can't start (a bad config, a port in use) leaves none, which is why the summary step checks for the file. The step `exec`s Vulna because a cancelled job signals only the step's shell. With `exec`, that shell is Vulna, which passes the signal on, so the tests and whatever they started stop too and the report is still written. With the [Playwright helper](#playwright), the tests attach to this Vulna through `VULNA_PANEL_URL` and can switch rules for a single test, and the report covers all of them. `--report vulna-report/junit.xml` gives a CI system that reads JUnit a test case for the run and each check. This repo's own CI runs the same kind of step against its demo app and checks the report it writes.
 
 ## Session report
 
