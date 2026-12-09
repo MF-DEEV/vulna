@@ -81,6 +81,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                 .collect(),
         },
         cli.save_path(),
+        config.scenarios.clone(),
         DEFAULT_EVENT_CAPACITY,
         shutdown.clone(),
     );
@@ -91,6 +92,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
         panel_ui: panel::available(),
         upstreams: proxy.upstreams(),
         engine: &engine,
+        scenarios: config.scenarios.len(),
         config: cli.config_source(),
         save: cli.save_path().as_deref(),
     });

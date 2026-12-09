@@ -2,7 +2,10 @@
 
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
-use vulna_core::{AppliedModule, BodyOutcome, CaptureSettings, Mutation, RequestEvent, RuleConfig};
+use vulna_core::{
+    AppliedModule, BodyOutcome, CaptureSettings, Mutation, Playback, RequestEvent, RuleConfig,
+    ScenarioConfig,
+};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export)]
@@ -23,9 +26,11 @@ pub struct Status {
     pub armed: bool,
     pub proxy_url: String,
     pub upstreams: Vec<UpstreamInfo>,
-    /// File that rule changes are written to; `null` when saving is off.
+    /// File that rule and scenario changes are written to; `null` when saving
+    /// is off.
     pub config_path: Option<String>,
     pub capture: CaptureSettings,
+    pub playback: Playback,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -40,6 +45,38 @@ pub struct ArmRequest {
 #[ts(export)]
 pub struct CaptureRequest {
     pub enabled: bool,
+}
+
+/// Plays a scenario, replacing whatever was playing. Arms Vulna if it is SAFE.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+#[ts(export)]
+pub struct StartRequest {
+    /// A user scenario's id or a preset's (`preset:...`).
+    pub scenario: String,
+    /// Where to start; the beginning when absent.
+    #[serde(default)]
+    #[ts(optional)]
+    pub at_ms: Option<u64>,
+    /// Overrides the scenario's `loop` for this run.
+    #[serde(default, rename = "loop")]
+    #[ts(optional)]
+    pub looping: Option<bool>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+#[ts(export)]
+pub struct SeekRequest {
+    pub at_ms: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+#[ts(export)]
+pub struct LoopRequest {
+    #[serde(rename = "loop")]
+    pub looping: bool,
 }
 
 /// A sample document to run a Mutate rule's settings on.
@@ -75,6 +112,7 @@ pub enum ServerMessage {
     Hello {
         status: Status,
         rules: Vec<RuleConfig>,
+        scenarios: Vec<ScenarioConfig>,
         events: Vec<RequestEvent>,
     },
     Event {
@@ -96,6 +134,13 @@ pub enum ServerMessage {
     },
     Rules {
         rules: Vec<RuleConfig>,
+    },
+    Scenarios {
+        scenarios: Vec<ScenarioConfig>,
+    },
+    /// The player started, stopped, paused, moved or crossed a block boundary.
+    Playback {
+        playback: Playback,
     },
     /// The client fell behind and `skipped` messages were dropped. A fresh
     /// `hello` follows right away.

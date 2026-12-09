@@ -51,7 +51,7 @@ Every module has:
 - a probability in %,
 - an on/off switch.
 
-**Scenarios** are presets and sequences over time, e.g. "Metro in a tunnel" (30 s OK, 10 s offline, 20 s 3G), "Black Friday" (slow + 429), "Backend after a deploy" (random 502).
+**Scenarios** are presets and sequences over time, e.g. "Subway tunnel" (30 s OK, 10 s offline, 20 s 3G), "Black Friday" (slow + 429), "Bad deploy" (503s while restarting, then random 502s). A scenario lays blocks out on network, API and data tracks; each block turns on a disturbance of its own or Rack rules by id for a span of time.
 
 ## 5. Architecture
 

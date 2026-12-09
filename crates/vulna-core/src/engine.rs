@@ -9,7 +9,7 @@ use std::{
     time::Duration,
 };
 
-use arc_swap::ArcSwap;
+use arc_swap::{ArcSwap, ArcSwapOption};
 use bytes::Bytes;
 use http::{Request, StatusCode};
 use rand::{Rng, RngExt, SeedableRng, rngs::StdRng};
@@ -20,7 +20,8 @@ use crate::{
     capture::{CaptureSettings, CaptureUsage, DEFAULT_MAX_BODY_BYTES, MAX_BODY_BYTES},
     event::AppliedModule,
     mutate::Mutation,
-    rule::{CompiledModule, DropMode, ModuleKind, Percent, RuleSet},
+    rule::{self, CompiledModule, DropMode, ModuleKind, Percent, Rule, RuleSet},
+    scenario::ScenarioSource,
 };
 
 /// The concrete effect of a fired rule, with randomness already resolved.
@@ -68,6 +69,8 @@ pub struct Applied {
     pub path: Arc<str>,
     pub method: Option<Arc<str>>,
     pub probability: Percent,
+    /// The scenario block that turned the rule on, if it was not the Rack.
+    pub source: Option<Arc<ScenarioSource>>,
 }
 
 impl Applied {
@@ -81,6 +84,7 @@ impl Applied {
             path: self.path.to_string(),
             method: self.method.as_deref().map(str::to_owned),
             probability: self.probability.get(),
+            scenario: self.source.as_deref().cloned(),
         }
     }
 
@@ -207,16 +211,37 @@ impl Decision {
     }
 }
 
-type DynRng = Box<dyn Rng + Send>;
+pub(crate) type DynRng = Box<dyn Rng + Send>;
 
-/// Holds the live rule set, the ARM switch, the body capture switch and the
-/// random source.
+/// The rules of the scenario blocks active right now, each with the block it
+/// came from, in precedence order, and the dice they roll. The dice travel
+/// with the rules, so a request never rolls one pass's blocks with the next
+/// pass's dice.
+pub(crate) struct ScenarioRules {
+    pub(crate) rules: Vec<(Rule, Arc<ScenarioSource>)>,
+    pub(crate) rng: Arc<Mutex<DynRng>>,
+}
+
+impl fmt::Debug for ScenarioRules {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ScenarioRules")
+            .field("rules", &self.rules)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Holds the live rule set, the rules of the playing scenario, the ARM switch,
+/// the body capture switch and the random sources.
 ///
-/// Rules are evaluated in order. Each enabled rule that matches rolls its own
-/// probability; at most one rule per module kind fires, so a request can be delayed
-/// and fail, but is never delayed twice. Capture does not depend on ARM.
+/// Rules are evaluated in order, the active scenario blocks first and then the
+/// Rack. Each enabled rule that matches rolls its own probability; at most one
+/// rule per module kind fires, so a request can be delayed and fail, but is
+/// never delayed twice. A Rack rule that an active block references rolls only
+/// once, as the block's. Capture does not depend on ARM.
 pub struct Engine {
     rules: ArcSwap<RuleSet>,
+    scenario: ArcSwapOption<ScenarioRules>,
+    seed: Option<u64>,
     armed: AtomicBool,
     capture: AtomicBool,
     max_body_bytes: AtomicUsize,
@@ -240,6 +265,8 @@ impl Engine {
     pub fn with_rng(rules: RuleSet, rng: impl Rng + Send + 'static) -> Self {
         Self {
             rules: ArcSwap::from_pointee(rules),
+            scenario: ArcSwapOption::empty(),
+            seed: None,
             armed: AtomicBool::new(false),
             capture: AtomicBool::new(false),
             max_body_bytes: AtomicUsize::new(DEFAULT_MAX_BODY_BYTES),
@@ -253,7 +280,39 @@ impl Engine {
     #[must_use]
     pub fn new(rules: RuleSet, seed: Option<u64>) -> Self {
         let rng = seed.map_or_else(rand::make_rng::<StdRng>, StdRng::seed_from_u64);
-        Self::with_rng(rules, rng)
+        Self {
+            seed,
+            ..Self::with_rng(rules, rng)
+        }
+    }
+
+    /// The global seed, if one was given.
+    #[must_use]
+    pub fn seed(&self) -> Option<u64> {
+        self.seed
+    }
+
+    /// Puts the rules of the active scenario blocks in front of the Rack's,
+    /// or takes them away.
+    ///
+    /// A Bandwidth block keeps the link of the block it replaces, and a block
+    /// that runs a Rack rule shares that rule's link, so the requests a rule
+    /// slows keep sharing one rate across block boundaries.
+    pub(crate) fn set_scenario(&self, rules: Option<ScenarioRules>) {
+        let rules = rules.map(|mut new| {
+            let mut fresh: Vec<Rule> = new.rules.iter().map(|(r, _)| r.clone()).collect();
+            if let Some(old) = self.scenario.load().as_deref() {
+                let old: Vec<Rule> = old.rules.iter().map(|(r, _)| r.clone()).collect();
+                rule::keep_links(&mut fresh, &old);
+            }
+            rule::keep_links(&mut fresh, self.rules.load().rules());
+            for ((slot, _), kept) in new.rules.iter_mut().zip(fresh) {
+                *slot = kept;
+            }
+            Arc::new(new)
+        });
+        self.scenario.store(rules);
+        self.update_offline();
     }
 
     #[must_use]
@@ -310,8 +369,9 @@ impl Engine {
         if !self.is_armed() {
             return None;
         }
+        let scenario = self.scenario.load();
         let rules = self.rules.load();
-        let rule = rules.rules().iter().find(|r| {
+        let (rule, source) = candidates(scenario.as_deref(), &rules).find(|(r, _)| {
             r.enabled()
                 && r.kind() == ModuleKind::Offline
                 && r.matches_everything()
@@ -324,6 +384,7 @@ impl Engine {
             path: Arc::clone(rule.path_glob()),
             method: None,
             probability: rule.probability(),
+            source: source.cloned(),
         };
         Some(applied.to_event())
     }
@@ -358,59 +419,90 @@ impl Engine {
                 capture,
             };
         }
+        let scenario = self.scenario.load();
         let rules = self.rules.load();
-        let mut applied: Vec<Applied> = Vec::new();
+        let mut scenario_rng = scenario
+            .as_deref()
+            .map(|s| s.rng.lock().unwrap_or_else(PoisonError::into_inner));
         let mut rng = self.rng.lock().unwrap_or_else(PoisonError::into_inner);
-
-        for rule in rules.rules() {
-            if !rule.enabled()
-                || applied.iter().any(|a| a.kind == rule.kind())
-                || !rule.matches(req)
-            {
-                continue;
-            }
-            let p = rule.probability().fraction();
-            let fires = p >= 1.0 || (p > 0.0 && rng.random::<f64>() < p);
-            if !fires {
-                continue;
-            }
-            let effect = match rule.module() {
-                CompiledModule::Latency { delay, jitter } => {
-                    Effect::Delay(jittered(*delay, *jitter, &mut **rng))
-                }
-                CompiledModule::Error { status, body } => Effect::Replace {
-                    status: *status,
-                    body: Bytes::copy_from_slice(body.as_bytes()),
-                },
-                &CompiledModule::Drop { mode, after_bytes } => Effect::Drop { mode, after_bytes },
-                &CompiledModule::Timeout { after, status } => Effect::Timeout { after, status },
-                CompiledModule::Bandwidth { link, label } => Effect::Bandwidth {
-                    link: Arc::clone(link),
-                    label: Arc::clone(label),
-                },
-                CompiledModule::Offline => Effect::Offline,
-                CompiledModule::Mutate {
-                    mutations,
-                    rate,
-                    seed,
-                } => Effect::Mutate {
-                    mutations: Arc::clone(mutations),
-                    rate: rate.fraction(),
-                    seed: seed.unwrap_or_else(|| rng.random()),
-                },
+        let mut applied: Vec<Applied> = Vec::new();
+        for (rule, source) in candidates(scenario.as_deref(), &rules) {
+            let rng = match (&mut scenario_rng, source) {
+                (Some(scenario_rng), Some(_)) => &mut **scenario_rng,
+                _ => &mut *rng,
             };
-            applied.push(Applied {
-                rule_id: Arc::clone(rule.id()),
-                kind: rule.kind(),
-                effect,
-                path: Arc::clone(rule.path_glob()),
-                method: rule.method_name().cloned(),
-                probability: rule.probability(),
-            });
+            roll(rule, source, req, &mut applied, &mut **rng);
         }
 
         Decision { applied, capture }
     }
+}
+
+/// The rules in evaluation order: the active scenario blocks, then the Rack's
+/// rules that no block has taken.
+fn candidates<'a>(
+    scenario: Option<&'a ScenarioRules>,
+    rules: &'a RuleSet,
+) -> impl Iterator<Item = (&'a Rule, Option<&'a Arc<ScenarioSource>>)> {
+    let blocks = scenario.map(|s| s.rules.as_slice()).unwrap_or_default();
+    blocks.iter().map(|(r, s)| (r, Some(s))).chain(
+        rules
+            .rules()
+            .iter()
+            .filter(move |rule| !blocks.iter().any(|(r, _)| r.id() == rule.id()))
+            .map(|r| (r, None)),
+    )
+}
+
+/// Rolls `rule` for `req` and adds it to `applied` if it fires. A rule of a
+/// kind that already fired is skipped.
+fn roll<B>(
+    rule: &Rule,
+    source: Option<&Arc<ScenarioSource>>,
+    req: &Request<B>,
+    applied: &mut Vec<Applied>,
+    rng: &mut (impl Rng + ?Sized),
+) {
+    if !rule.enabled() || applied.iter().any(|a| a.kind == rule.kind()) || !rule.matches(req) {
+        return;
+    }
+    let p = rule.probability().fraction();
+    let fires = p >= 1.0 || (p > 0.0 && rng.random::<f64>() < p);
+    if !fires {
+        return;
+    }
+    let effect = match rule.module() {
+        CompiledModule::Latency { delay, jitter } => Effect::Delay(jittered(*delay, *jitter, rng)),
+        CompiledModule::Error { status, body } => Effect::Replace {
+            status: *status,
+            body: Bytes::copy_from_slice(body.as_bytes()),
+        },
+        &CompiledModule::Drop { mode, after_bytes } => Effect::Drop { mode, after_bytes },
+        &CompiledModule::Timeout { after, status } => Effect::Timeout { after, status },
+        CompiledModule::Bandwidth { link, label } => Effect::Bandwidth {
+            link: Arc::clone(link),
+            label: Arc::clone(label),
+        },
+        CompiledModule::Offline => Effect::Offline,
+        CompiledModule::Mutate {
+            mutations,
+            rate,
+            seed,
+        } => Effect::Mutate {
+            mutations: Arc::clone(mutations),
+            rate: rate.fraction(),
+            seed: seed.unwrap_or_else(|| rng.random()),
+        },
+    };
+    applied.push(Applied {
+        rule_id: Arc::clone(rule.id()),
+        kind: rule.kind(),
+        effect,
+        path: Arc::clone(rule.path_glob()),
+        method: rule.method_name().cloned(),
+        probability: rule.probability(),
+        source: source.cloned(),
+    });
 }
 
 /// `delay ± jitter`, uniformly distributed and clamped at zero.

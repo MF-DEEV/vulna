@@ -26,6 +26,7 @@ fn hello(state: &AppState) -> ServerMessage {
     ServerMessage::Hello {
         status: state.status(),
         rules: state.store.rules(),
+        scenarios: state.store.scenarios().to_vec(),
         events: state.events.recent(SNAPSHOT_EVENTS),
     }
 }

@@ -1,6 +1,6 @@
 # Vulna
 
-Vulna is a local reverse proxy for breaking your app's API traffic on purpose. You put it between your app and its API, then add latency, return 500s, drop connections, time out, mangle the JSON it sends back, slow the network down to EDGE or cut it off, and watch how the app copes. A web panel shows the traffic live. See the roadmap in [docs/PLAN.md](docs/PLAN.md) for what comes next.
+Vulna is a local reverse proxy for breaking your app's API traffic on purpose. You put it between your app and its API, then add latency, return 500s, drop connections, time out, mangle the JSON it sends back, slow the network down to EDGE or cut it off, play scenarios that change all of that over time, and watch how the app copes. A web panel shows the traffic live. See the roadmap in [docs/PLAN.md](docs/PLAN.md) for what comes next.
 
 ```
 vulna --target https://api.example.com
@@ -137,7 +137,7 @@ The request body goes up at the upload rate, the response waits for the round tr
 
 An Offline rule acts as if the network had gone. A request it matches never reaches the upstream: Vulna resets its connection with a TCP RST, and the app sees a reset connection (curl exits with 56, Node reports `ECONNRESET`, and Chrome `ERR_CONNECTION_RESET`). The whole connection goes, so other requests on it fail too, HTTP/2 streams included. Nothing else fires on that request, not even a Latency rule.
 
-An Offline rule that covers every request (path `**`, no method or header, probability 100) takes the network down while it is on and Vulna is armed. New connections are reset as soon as they send their first bytes (or after a second, if they send nothing), before any request gets through, and connections already open are reset when it turns on, including idle keep-alive connections, server-sent event streams and WebSockets. The log shows each one as `- (new connection)` or `- (open connection)`, and a stream cut off this way gives the Offline rule as the reason it broke off. Turn the rule off or disarm Vulna and connections go through again. With a lower probability it rolls for each request instead and leaves connections alone.
+An Offline rule that covers every request (path `**`, no method or header, probability 100) takes the network down while it is on and Vulna is armed. New connections are reset as soon as they send their first bytes (or after a second, if they send nothing), before any request gets through, and connections already open are reset when it turns on, including idle keep-alive connections, server-sent event streams and WebSockets. The log shows each one as `- (new connection)` or `- (open connection)`, and a stream cut off this way gives the Offline rule as the reason it broke off. Turn the rule off or disarm Vulna and connections go through again. An Offline block in a playing scenario (the tunnel in `preset:subway-tunnel`, say) does the same until the block ends or the scenario stops. With a lower probability it rolls for each request instead and leaves connections alone.
 
 ## Mutate
 
@@ -166,7 +166,66 @@ Pass `--capture` (or set `[capture] enabled = true`, or flip it in the panel) an
 
 "Export HAR" above the request log downloads the requests Vulna still holds in its log as a HAR 1.2 file, the format browser dev tools and HTTP debuggers import. With "Broken only" on, only the broken requests go in; the ⌘K command always exports all of them. The file is written a request at a time as it downloads. A second export waits for the first, and a download that stops reading for 30 seconds is dropped so it can't hold up the rest. From a script, `curl -o run.har localhost:8090/api/har`.
 
-Each entry shows the request as the app sent it and the response as the app received it, with timings: `wait` is the time to the response headers, Vulna's added delay included, and `receive` is the body. With body capture on, entries also carry headers and bodies, decoded, and binary bodies as base64. A body cut at the capture limit, or still arriving when you export, says so in its `comment`, and a body Vulna decoded from gzip, deflate or br reports the saved bytes in `compression`. Without capture, the URL uses the proxy's address and there are no headers. A request that got no response has status 0 and the reason in `_error`, the way Chrome marks failed requests. What Vulna did goes in a `_vulna` field that other tools ignore: the rules that fired with their tags, the upstream's status and timing, how the body ended and, when a module changed the response, the upstream's own response next to it. Connections an Offline rule reset as a whole are not requests, so they are only counted in the log's `comment`, which also says how many requests lost their bodies to the capture budget.
+Each entry shows the request as the app sent it and the response as the app received it, with timings: `wait` is the time to the response headers, Vulna's added delay included, and `receive` is the body. With body capture on, entries also carry headers and bodies, decoded, and binary bodies as base64. A body cut at the capture limit, or still arriving when you export, says so in its `comment`, and a body Vulna decoded from gzip, deflate or br reports the saved bytes in `compression`. Without capture, the URL uses the proxy's address and there are no headers. A request that got no response has status 0 and the reason in `_error`, the way Chrome marks failed requests. What Vulna did goes in a `_vulna` field that other tools ignore: the rules that fired with their tags (and, for a rule a scenario block turned on, its `scenario` with the block's index and track), the upstream's status and timing, how the body ended and, when a module changed the response, the upstream's own response next to it. Connections an Offline rule reset as a whole are not requests, so they are only counted in the log's `comment`, which also says how many requests lost their bodies to the capture budget.
+
+## Scenarios
+
+A scenario changes which disturbances are on as time passes, so you can replay a bad commute or a bad deploy instead of flipping modules by hand. It lays blocks out on three tracks, `network`, `api` and `data`. Each block is on from `start_ms` for `duration_ms`, and either carries a disturbance of its own, written like a rule without `id` and `enabled`, or turns on Rack rules by id. Scenarios live in `vulna.toml` next to the rules they reference, so one file holds everything the team shares and a reference to a missing rule is caught when the file loads:
+
+```toml
+[[scenario]]
+id = "ride"               # same characters as a rule id
+name = "Morning commute"  # optional, shown in the panel
+description = "..."       # optional, up to 500 characters
+loop = true               # start over after the end, default false
+length_ms = 70000         # optional; the end of the last block by default
+seed = 3                  # optional, see below
+
+[[scenario.block]]
+name = "tunnel"           # optional label
+track = "network"
+start_ms = 30000
+duration_ms = 10000
+module = "offline"
+
+[[scenario.block]]
+track = "network"
+start_ms = 40000
+duration_ms = 20000
+module = "bandwidth"
+profile = "3g"
+path = "/api/**"          # match and probability as on a rule; ** and 100 by default
+
+[[scenario.block]]
+track = "api"
+start_ms = 0
+duration_ms = 60000
+rules = ["orders-500"]    # Rack rules, with their own match and parameters
+```
+
+Blocks on one track may not overlap, but blocks on different tracks can. Any module can go on any track; the tracks only lay the timeline out. A block that references rules fires them while it is on, even when they are switched off in the Rack, and a Rack rule can't be deleted or renamed while a scenario uses it. Errors name the scenario, the block (counted from 1) and the field:
+
+```
+scenario `ride`, block 2: `duration_ms` must be within 1..=86400000, got 0
+```
+
+Times go up to a day.
+
+While a scenario plays, the blocks under the playhead come before the Rack's rules, as if they sat at the top of the list. The usual rule still holds: at most one rule per module kind fires on a request, and kinds combine. A block that fires on a request beats a Rack rule of the same kind, and the Rack's other kinds keep working. If the block doesn't match the request or its probability roll fails, a Rack rule of that kind still gets its turn. Between two active blocks of the same kind, the one on the upper track goes first. A rule that both an active block and the Rack hold rolls once, as the block's. The log names the block a disturbance came from. A block's own disturbance fires as `ride/2` (scenario and block number from 1), and a Rack rule a block turned on is logged as `orders-500 via ride/3`. In the API, each fired rule in an event's `applied` list carries a `scenario` field with the scenario, the block's index in the `block` list (from 0) and its track.
+
+Pressing play arms Vulna if it is SAFE, since playing a scenario is asking for its disturbances. Vulna stays armed when the scenario stops or ends. Turning SAFE on pauses the scenario where it is, so arming again doesn't skip ahead, and resuming arms Vulna again. A paused scenario holds its position, and the blocks under the playhead stay on; stop it to turn them off. Without `loop`, a scenario stops at its end. You can move the playhead while it plays or while it is paused, and edit, rename or delete the scenario as it plays. An edit or a rename keeps the playhead where it was. If the edit makes the scenario end before the playhead, it starts over when it loops and stops when it doesn't. A deleted scenario stops.
+
+Probabilities, jitter and Mutate changes in a scenario roll from its own dice. With a `seed` on the scenario, or the global `seed`, the dice start from the same place when the scenario starts, at the start of every pass when it loops, and when the playhead moves, so the same requests at the same moments get the same answers. Each pass rolls differently from the one before.
+
+Vulna ships read-only presets. To change one, save a copy under your own id. Their ids start with `preset:`, which your own scenarios can't use.
+
+| Preset | What happens |
+|---|---|
+| `preset:subway-tunnel` | 30 s of a good connection, 10 s offline, then 20 s of 3G |
+| `preset:black-friday` | 20 s of slow responses, then 40 s much slower with 30% of requests answered 429 |
+| `preset:bad-deploy` | 10 s of 503s while the backend restarts, then 30 s of random 502s (20%) and slow responses |
+| `preset:flaky-mobile` | 3G, EDGE and a 5 s outage over a minute, with 10% of downloads cut off |
+| `preset:bad-data` | 30 s in which 30% of JSON responses come back corrupted |
 
 ## Panel
 
@@ -176,7 +235,7 @@ Open `http://localhost:8090` while Vulna runs. The Monitor view shows:
 - a log you can filter and freeze
 - a detail drawer with the original and delivered status, upstream time next to the delay Vulna added, the rule that fired, and, with body capture on, the body the upstream sent next to the body the app received, with changed lines marked `-` and `+`
 
-The Rack view edits the rules live: every rule is a module with a fader, knobs, a status picker, a method and path, an on/off switch and a remove button. A Mutate module has a switch per mutation, a knob for the share of values it changes, a seed field, and "Preview on a sample", which runs the module's settings on a JSON document you can edit and shows it before and after; a seed you like can be kept on the module from there. A Drop module picks how the connection breaks, with a "cut after" field for `mid_body`, and a Timeout module has a fader for the limit and a status picker. A Bandwidth module picks a profile and shows its rates, with fields for the rates and round trip when it is `custom`. "Add module" adds a Latency, Error, Drop, Timeout, Bandwidth, Offline or Mutate module. Changes apply to the running proxy right away and are saved to the config file (unless you pass `--no-save`). If a change is refused (an invalid path, or a file edited by hand), the reason shows next to the control and the module goes back to what Vulna actually runs. The ARM switch in the top bar turns rule application on and off, and ⌘K (Ctrl K) opens a command palette for the common actions.
+The Rack view edits the rules live: every rule is a module with a fader, knobs, a status picker, a method and path, an on/off switch and a remove button. A Mutate module has a switch per mutation, a knob for the share of values it changes, a seed field, and "Preview on a sample", which runs the module's settings on a JSON document you can edit and shows it before and after; a seed you like can be kept on the module from there. A Drop module picks how the connection breaks, with a "cut after" field for `mid_body`, and a Timeout module has a fader for the limit and a status picker. A Bandwidth module picks a profile and shows its rates, with fields for the rates and round trip when it is `custom`. "Add module" adds a Latency, Error, Drop, Timeout, Bandwidth, Offline or Mutate module. Changes apply to the running proxy right away and are saved to the config file (unless you pass `--no-save`). If a change is refused (an invalid path, a file edited by hand, or removing a rule a scenario uses), the reason shows next to the control and the module goes back to what Vulna actually runs. The ARM switch in the top bar turns rule application on and off, and ⌘K (Ctrl K) opens a command palette for the common actions.
 
 Broken requests always carry a text tag, so nothing depends on colour. A body that broke off is tagged `body cut off` in the log even when no module fired. ⌘K also turns body capture on and off, switches a Bandwidth module to another profile and exports the log as HAR. The panel works from about 400 px wide and with the keyboard alone: arrow keys move through the log, and knobs and faders take arrows, Page Up/Down, Home and End as well as dragging and the scroll wheel.
 
@@ -195,24 +254,36 @@ The control API runs next to the proxy, on `http://localhost:8090/api` by defaul
 
 | Method | Path | |
 |---|---|---|
-| GET | `/api/status` | version, ARM and capture state, proxy and upstream addresses, where edits are saved |
+| GET | `/api/status` | version, ARM and capture state, proxy and upstream addresses, where edits are saved, the player |
 | PUT | `/api/arm` | `{"armed": true}` or `false` |
 | GET, POST, PUT | `/api/rules` | list rules, add one (same fields as `[[rule]]`, as JSON), replace the whole list to reorder |
 | GET, PUT, DELETE | `/api/rules/{id}` | read, replace (the body may rename it), delete |
+| GET, POST | `/api/scenarios` | list your scenarios, add one (same fields as `[[scenario]]`, with blocks under `block`, as JSON) |
+| GET, PUT, DELETE | `/api/scenarios/{id}` | read (presets too), replace (the body may rename it), delete; presets answer 409 to PUT and DELETE |
+| GET | `/api/presets` | the built-in scenarios |
+| GET | `/api/playback` | the player: `state` (`stopped`, `playing` or `paused`), `scenario`, `position_ms`, `length_ms`, `loop`, `iteration`, the `active` blocks and `at_ms`, the time the position was read |
+| POST | `/api/playback/start` | `{"scenario": "ride", "at_ms": 0, "loop": true}` (`at_ms` and `loop` are optional; `loop` applies to this run only) |
+| POST | `/api/playback/pause`, `/resume`, `/stop` | no body |
+| POST | `/api/playback/seek` | `{"at_ms": 12000}`, within the current pass |
+| POST | `/api/playback/loop` | `{"loop": false}`, for this run |
+
+The playback calls answer with the player's new state. An unknown scenario gets a 404, a position past the end or a scenario with nothing to play a 422, and pause, resume, seek or loop with nothing loaded a 409. `active` holds block indices from 0. Between `playback` messages, which come when the player starts, stops, pauses, moves or crosses a block boundary, a client moves the playhead on by itself.
 | GET | `/api/events?limit=N&after=SEQ` | the newest requests, oldest first; with `after`, the next page after that `seq` (every event carries one) |
 | GET | `/api/events/{seq}/body?run=RUN_ID` | captured headers and bodies of one request, decoded for display; 404 when there are none. `run` is optional: pass the `run_id` from `/api/status` to get a 404 instead of another request's bodies after Vulna restarted |
 | PUT | `/api/capture` | `{"enabled": true}` or `false` |
 | GET | `/api/har?broken=true` | the requests in the log as a HAR 1.2 file to download; `broken=true` keeps only the ones a module fired on or whose body broke off |
 | POST | `/api/mutate/preview` | `{"mutations": [...], "rate": 20, "seed": 7, "body": "<JSON text>"}`: the document mutated as a Mutate rule with those settings would, with the changes and the seed used (`seed` is optional) |
-| GET | `/api/ws` | WebSocket feed: a `hello` snapshot, then `event`, `body` (the body of a captured request ended, or a body broke off), `rules`, `armed` and `capture` messages; a client that falls behind gets `lagged` followed by a fresh `hello` |
+| GET | `/api/ws` | WebSocket feed: a `hello` snapshot, then `event`, `body` (the body of a captured request ended, or a body broke off), `rules`, `scenarios`, `playback`, `armed` and `capture` messages; a client that falls behind gets `lagged` followed by a fresh `hello` |
 
 ```
 curl -X PUT localhost:8090/api/arm -H 'content-type: application/json' -d '{"armed":true}'
 curl -X POST localhost:8090/api/rules -H 'content-type: application/json' \
   -d '{"id":"slow-feed","module":"latency","path":"/api/feed","delay_ms":800}'
+curl -X POST localhost:8090/api/playback/start -H 'content-type: application/json' \
+  -d '{"scenario":"preset:subway-tunnel"}'
 ```
 
-A rule change is checked first, then written to `vulna.toml`, and only then applied to the running proxy. If any step fails, nothing changes. Saving touches only the `[[rule]]` tables. Comments and other sections stay as they are, and so do rules you didn't change, comments included. A rule you edit is rewritten but keeps the comment above it. If the rules in the file were changed by hand while Vulna was running, the edit is refused with a 409 rather than overwriting them; restart Vulna to load the file. Without a config file, the first edit creates `./vulna.toml`. Pass `--no-save` to keep edits in memory. The ARM switch is never saved.
+A rule or scenario change is checked first, then written to `vulna.toml`, and only then applied to the running proxy. If any step fails, nothing changes. Saving touches only the `[[rule]]` and `[[scenario]]` tables, and writes the scenarios after the rules. Comments and other sections stay as they are, and so do rules and scenarios you didn't change, comments included. A rule or scenario you edit is rewritten but keeps the comment above it. If the rules or scenarios in the file were changed by hand while Vulna was running, the edit is refused with a 409 rather than overwriting them; restart Vulna to load the file. Without a config file, the first edit creates `./vulna.toml`. Pass `--no-save` to keep edits in memory. The ARM switch is never saved.
 
 Rule ids may use letters, digits, `-`, `_`, `.` and `:`, up to 64 characters.
 

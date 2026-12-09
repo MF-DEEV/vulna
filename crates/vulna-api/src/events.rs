@@ -397,6 +397,7 @@ mod tests {
             path: "**".into(),
             method: None,
             probability: 100.0,
+            scenario: None,
         };
         log.finish(RequestEvent {
             body: Some(cut.clone()),
