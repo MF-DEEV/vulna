@@ -48,6 +48,8 @@ pub struct ImportRequest {
 #[ts(export)]
 pub struct ImportResult {
     pub scenario: ScenarioConfig,
+    /// The project already had this exact scenario, so nothing was added for it.
+    pub unchanged: bool,
     /// Rack rules added for the scenario, switched off.
     pub added_rules: Vec<RuleConfig>,
     /// Rules the scenario uses that the Rack already had with the same settings.
@@ -250,6 +252,7 @@ pub fn import(saved: &mut Saved, bundle: Bundle, rename: bool) -> Result<ImportR
     }
     Ok(ImportResult {
         scenario,
+        unchanged: same,
         added_rules: added,
         reused_rules: reused,
         skipped_rules: rules
@@ -406,7 +409,11 @@ rules = ["orders-500"]
         let result = import(&mut saved, parse(&text).unwrap(), false).unwrap();
         assert_eq!(result.scenario.id, "bad-deploy");
         // The same file again is the same scenario: nothing to add.
-        import(&mut saved, parse(&text).unwrap(), false).unwrap();
+        assert!(
+            import(&mut saved, parse(&text).unwrap(), false)
+                .unwrap()
+                .unchanged
+        );
         assert_eq!(saved.scenarios.len(), 1);
         // A changed copy under that name needs a new id.
         let changed = text.replace("delay_ms = 300", "delay_ms = 301");

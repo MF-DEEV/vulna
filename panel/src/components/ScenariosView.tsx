@@ -293,7 +293,9 @@ export function ScenariosView(props: {
     select(id);
     const added = result.added_rules.length;
     const parts = [
-      `Imported ${scenarioLabel(result.scenario)} as ${id}.`,
+      result.unchanged
+        ? `${scenarioLabel(result.scenario)} (${id}) is already here, unchanged.`
+        : `Imported ${scenarioLabel(result.scenario)} as ${id}.`,
       added > 0
         ? `Added ${String(added)} Rack rule${added === 1 ? "" : "s"}, switched off: ${result.added_rules.map((r) => r.id).join(", ")}.`
         : "",

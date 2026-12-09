@@ -7,6 +7,10 @@ import type { ScenarioConfig } from "./ScenarioConfig";
  */
 export type ImportResult = { scenario: ScenarioConfig, 
 /**
+ * The project already had this exact scenario, so nothing was added for it.
+ */
+unchanged: boolean, 
+/**
  * Rack rules added for the scenario, switched off.
  */
 added_rules: Array<RuleConfig>, 
