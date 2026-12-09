@@ -1,6 +1,6 @@
 # Vulna
 
-Vulna is a local reverse proxy for breaking your app's API traffic on purpose. You put it between your app and its API, then add latency, return 500s, drop connections, time out, mangle the JSON it sends back, slow the network down to EDGE or cut it off, play scenarios that change all of that over time, and watch how the app copes. A web panel shows the traffic live. See the roadmap in [docs/PLAN.md](docs/PLAN.md) for what comes next.
+Vulna is a local reverse proxy for breaking your app's API traffic on purpose. You put it between your app and its API, then add latency, return 500s, drop connections, time out, mangle the JSON it sends back, slow the network down to EDGE or cut it off, play scenarios that change all of that over time, and watch how the app copes. A web panel shows the traffic live. To try it on an app made for breaking, run [Halftone](examples/shop), the demo shop. See the roadmap in [docs/PLAN.md](docs/PLAN.md) for what comes next.
 
 ```
 vulna --target https://api.example.com
@@ -357,7 +357,7 @@ jobs:
           if-no-files-found: ignore
 ```
 
-The step fails when a test fails (with the runner's own exit code), when the scenario never touched a request (69), or when Vulna itself fails (70). The report is written in each of those cases, and only a Vulna that can't start (a bad config, a port in use) leaves none, which is why the summary step checks for the file. The step `exec`s Vulna because a cancelled job signals only the step's shell. With `exec`, that shell is Vulna, which passes the signal on, so the tests and whatever they started stop too and the report is still written. With the [Playwright helper](#playwright), the tests attach to this Vulna through `VULNA_PANEL_URL` and can switch rules for a single test, and the report covers all of them. `--report vulna-report/junit.xml` gives a CI system that reads JUnit a test case for the run and each check. This repo's own CI runs the same kind of step against its demo app and checks the report it writes.
+The step fails when a test fails (with the runner's own exit code), when the scenario never touched a request (69), or when Vulna itself fails (70). The report is written in each of those cases, and only a Vulna that can't start (a bad config, a port in use) leaves none, which is why the summary step checks for the file. The step `exec`s Vulna because a cancelled job signals only the step's shell. With `exec`, that shell is Vulna, which passes the signal on, so the tests and whatever they started stop too and the report is still written. With the [Playwright helper](#playwright), the tests attach to this Vulna through `VULNA_PANEL_URL` and can switch rules for a single test, and the report covers all of them. `--report vulna-report/junit.xml` gives a CI system that reads JUnit a test case for the run and each check. This repo's own CI runs the same kind of step against its [demo shop](examples/shop) and checks the report it writes.
 
 ## Session report
 
@@ -417,12 +417,11 @@ It has a method for each call in the [control API](#control-api) but the Device 
 ```ts
 import { expect, test } from "@vulna/playwright";
 
-test("orders show an error on a 500", async ({ page, vulna }) => {
-  await page.goto(`/?api=${encodeURIComponent(vulna.proxyUrl)}`);
+test("the catalogue shows an error on a 500", async ({ page, vulna }) => {
   await vulna.arm();
-  await vulna.enableRule("orders-500");
-  await page.getByRole("button", { name: "Reload" }).click();
-  await expect(page.getByRole("status")).toHaveText("Could not load orders (500)");
+  await vulna.enableRule("catalog-500");
+  await page.goto(`/?api=${encodeURIComponent(vulna.proxyUrl)}`);
+  await expect(page.getByText("The server answered 500.")).toBeVisible();
 });
 ```
 
@@ -431,7 +430,7 @@ The `vulna` fixture is a `VulnaScope` with `proxyUrl` and `panelUrl`, and whatev
 - Under `vulna run -- npx playwright test`, it attaches to that Vulna through `VULNA_PANEL_URL`, and the run's report covers every test. All tests share that one Vulna, so run them with `workers: 1`.
 - Otherwise it starts a Vulna for each worker from the `vulnaStart` option, such as `use: { vulnaStart: { target: "http://localhost:3000", config: "vulna.toml" } }`, so workers don't get in each other's way. `vulnaUrl` attaches to a Vulna you started yourself.
 
-`packages/playwright/e2e` has a small app to break and the tests for it (`bun run test:e2e` in `packages/`).
+`packages/playwright/e2e` has the tests for [Halftone](examples/shop), the demo shop in `examples/shop` (`bun run test:e2e` in `packages/`).
 
 ### Detox
 
@@ -602,7 +601,7 @@ Early development. Nothing is released yet, and the CLI, config format and API w
 
 ## Development
 
-The Rust workspace lives in `crates/`, the panel (SolidJS, managed with bun) in `panel/`, and the test helpers (a bun workspace) in `packages/`.
+The Rust workspace lives in `crates/`, the panel (SolidJS, managed with bun) in `panel/`, the test helpers (a bun workspace) in `packages/`, and the demo shop in `examples/shop`.
 
 ```
 cargo fmt --check
@@ -616,6 +615,10 @@ bun run typecheck && bun run lint && bun run format:check && bun run test && bun
 cd ../packages
 bun install
 bun run typecheck && bun run lint && bun run format:check && bun run test && bun run test:e2e
+
+cd ../examples/shop
+bun install
+bun run typecheck && bun run lint && bun run format:check && bun run test
 ```
 
 The packages' tests run the debug binary (`cargo build` first), or the one `VULNA_BIN` names. The end-to-end tests use Playwright's Chromium (`bunx playwright install chromium`), or the browser `PLAYWRIGHT_CHROMIUM_PATH` names.
