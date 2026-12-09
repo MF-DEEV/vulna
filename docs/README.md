@@ -24,3 +24,4 @@ Start with [Getting started](getting-started.md). It takes you from building Vul
 
 - [Halftone](../examples/shop/README.md), the demo shop to break.
 - [The plan](PLAN.md): what Vulna is for, how it's built, and the roadmap.
+- [Launch checklist](LAUNCH.md): what's left to do by hand for the first release.

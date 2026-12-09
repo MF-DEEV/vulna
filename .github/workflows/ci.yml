@@ -155,3 +155,25 @@ jobs:
       - run: bun run format:check
       - run: bun run test
       - run: bun run build
+
+  notices:
+    name: Third-party notices
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.3.14
+      - name: Install toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-about@0.9.3
+      # A dependency change has to come with regenerated notices.
+      - name: THIRD_PARTY_NOTICES.md is up to date
+        shell: bash
+        run: |
+          (cd panel && bun install --frozen-lockfile)
+          cargo fetch --locked
+          scripts/notices/generate.sh
+          git diff --exit-code -- THIRD_PARTY_NOTICES.md

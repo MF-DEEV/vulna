@@ -70,6 +70,8 @@ bun install
 bun run typecheck && bun run lint && bun run format:check && bun run test && bun run build
 ```
 
+After changing a Rust or panel dependency, run `scripts/notices/generate.sh` (it needs [cargo-about](https://github.com/EmbarkStudios/cargo-about)) to update `THIRD_PARTY_NOTICES.md`; CI checks that it's current.
+
 The TypeScript types for the control API are generated from the Rust types into `panel/src/bindings` whenever `cargo test` runs. Commit them with the Rust change; CI fails when they are out of date.
 
 The packages' tests run the debug binary (`cargo build` first), or the one `VULNA_BIN` names. The end-to-end tests use Playwright's Chromium (`bunx playwright install chromium`), or the browser `PLAYWRIGHT_CHROMIUM_PATH` names.
@@ -82,5 +84,7 @@ Licensed under either of
 - MIT license ([LICENSE-MIT](LICENSE-MIT))
 
 at your option.
+
+The binary also contains third-party software, listed with its licences in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 Unless you explicitly state otherwise, any contribution intentionally submitted for inclusion in the work by you, as defined in the Apache-2.0 license, shall be dual licensed as above, without any additional terms or conditions.

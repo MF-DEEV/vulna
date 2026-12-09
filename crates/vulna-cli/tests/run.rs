@@ -481,8 +481,10 @@ fn a_signal_while_leftovers_go_still_counts() {
     let dir = temp_dir("reap-signal");
     let up = upstream();
     // The command exits at once and leaves a job that ignores SIGTERM, so
-    // Vulna waits out the grace for it; Ctrl-C then ends the wait.
-    let script = "(trap '' TERM; exec sleep 300) & echo $! > sleeper.pid; exit 0";
+    // Vulna waits out the grace for it; Ctrl-C then ends the wait. The trap
+    // is set before the fork: set inside the job, it could come after the
+    // SIGTERM Vulna sends when the command exits.
+    let script = "trap '' TERM; sleep 300 & echo $! > sleeper.pid; exit 0";
     let mut child = vulna(
         &dir.0,
         &[
