@@ -1,8 +1,19 @@
+import {
+  IconActivity,
+  IconAlertTriangle,
+  IconLoader,
+  IconPower,
+  IconRouteAltLeft,
+  IconShield,
+} from "@tabler/icons-solidjs";
 import { createSignal, Show } from "solid-js";
 import type { RuleConfig } from "../bindings/RuleConfig";
 import type { Field, Rack } from "../lib/rack";
-import { MODULE_NAME, patchLabel } from "../lib/rules";
+import { MODULE_NAME, patchLabel, ruleEffect } from "../lib/rules";
+import { breaksRequests } from "../lib/trace";
+import { MiniSphere, type FireSource } from "./MiniSphere";
 import { fieldErrorId, ModuleBody, ModulePatch, type ControlsProps } from "./ModuleControls";
+import { StatusChip } from "./ui/StatusChip";
 
 function FieldError(props: { rack: Rack; rule: RuleConfig; field: Field }) {
   const error = () => {
@@ -20,12 +31,23 @@ function FieldError(props: { rack: Rack; rule: RuleConfig; field: Field }) {
   );
 }
 
-/** One rule as a rack module: controls in the body, its endpoint on the patch cable. */
+/**
+ * One rule as a rack module: a sphere that moves the way the module breaks
+ * traffic, its state, its controls, and the endpoint it is patched into.
+ */
 export function ModuleCard(props: {
   rule: RuleConfig;
   rack: Rack;
   /** False while disconnected: edits could not be saved. */
   online: boolean;
+  /** Armed and connected: the rule can fire. */
+  live: boolean;
+  armed: boolean;
+  /** How often the rule fired in the last 10 s. */
+  fires: number;
+  fireSource: FireSource;
+  /** Off in the Rack, but a playing scenario's block turned it on. */
+  viaScenario: boolean;
   /** Where the module sits in the rack, read when removal starts. */
   position: () => number;
   /** Called after the module is removed, to put focus somewhere useful. */
@@ -39,6 +61,23 @@ export function ModuleCard(props: {
   const [confirming, setConfirming] = createSignal(false);
   const [removing, setRemoving] = createSignal(false);
   const name = () => MODULE_NAME[props.rule.module];
+  /** On in the Rack, or turned on by a playing scenario. */
+  const active = () => props.rule.enabled || props.viaScenario;
+  /** The chip: what the module is doing right now. */
+  const state = () => {
+    if (props.rack.pending(id()))
+      return { tone: "idle" as const, label: "SAVING", icon: IconLoader, busy: true };
+    if (!active()) return { tone: "idle" as const, label: "OFF", icon: IconPower, busy: false };
+    if (!props.online)
+      return { tone: "idle" as const, label: "UNKNOWN", icon: IconLoader, busy: false };
+    if (!props.armed)
+      return { tone: "idle" as const, label: "SAFE", icon: IconShield, busy: false };
+    if (props.fires === 0)
+      return { tone: "idle" as const, label: "IDLE", icon: IconLoader, busy: false };
+    return breaksRequests(props.rule.module)
+      ? { tone: "fail" as const, label: "BREAKING", icon: IconAlertTriangle, busy: false }
+      : { tone: "on" as const, label: "FIRING", icon: IconActivity, busy: false };
+  };
   const controls: ControlsProps = {
     get rule() {
       return props.rule;
@@ -63,27 +102,54 @@ export function ModuleCard(props: {
 
   return (
     <article
-      class="mod"
-      classList={{ off: !props.rule.enabled, latency: props.rule.module === "latency" }}
+      class="mod frame"
+      classList={{
+        off: !active(),
+        hot: active() && props.live && props.fires > 0,
+      }}
       aria-labelledby={`${id()}-name`}
     >
-      <i class="screw a" aria-hidden="true" />
-      <i class="screw b" aria-hidden="true" />
-      <i class="screw c" aria-hidden="true" />
-      <i class="screw d" aria-hidden="true" />
+      <StatusChip
+        tone={state().tone}
+        label={state().label}
+        icon={state().icon}
+        busy={state().busy}
+        class="mod-chip"
+      />
       <header class="mod-h">
-        <div>
+        <div class="mod-sphere">
+          <MiniSphere
+            rule={id()}
+            kind={props.rule.module}
+            on={active()}
+            live={props.live}
+            fires={props.fireSource}
+          />
+        </div>
+        <div class="mod-title">
           <div class="id mono">{id()}</div>
           <h2 class="name" id={`${id()}-name`}>
             <span class="sr-only">{id()} </span>
             {name()}
-            <span class="sr-only">{props.rule.enabled ? ", on" : ", off"}</span>
+            <span class="sr-only">
+              {props.rule.enabled
+                ? ", on"
+                : props.viaScenario
+                  ? ", turned on by a scenario"
+                  : ", off"}
+            </span>
           </h2>
+          <p class="mod-does">{ruleEffect(props.rule)}</p>
+          <Show when={props.viaScenario}>
+            <p class="mod-via lbl">Turned on by a scenario</p>
+          </Show>
+          <Show when={active()}>
+            <p class="mod-fires">
+              <span class="numeral-s">{props.fires}</span>
+              <span class="lbl">fires in the last 10 s</span>
+            </p>
+          </Show>
         </div>
-        <span class="mod-state mono">
-          {props.rack.pending(id()) ? "saving…" : props.rule.enabled ? "on" : "off"}
-        </span>
-        <span class="led" aria-hidden="true" />
       </header>
 
       <div class="mod-b">
@@ -95,7 +161,7 @@ export function ModuleCard(props: {
       </div>
 
       <footer class="mod-f">
-        <span class="jack" aria-hidden="true" />
+        <IconRouteAltLeft size={16} strokeWidth={1.5} aria-hidden="true" class="mod-route" />
         <span class="pt mono" title={patchLabel(props.rule)}>
           {patchLabel(props.rule)}
         </span>
@@ -132,6 +198,9 @@ export function ModuleCard(props: {
           {confirming() ? "Confirm remove" : "Remove"}
           <span class="sr-only"> {id()}</span>
         </button>
+        <span class="sw-l mono" classList={{ on: props.rule.enabled }} aria-hidden="true">
+          {props.rule.enabled ? "ON" : "OFF"}
+        </span>
         <button
           type="button"
           class="sw"

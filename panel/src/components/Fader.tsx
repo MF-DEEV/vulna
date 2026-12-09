@@ -49,7 +49,12 @@ export function Fader(props: Props) {
 
   return (
     <div class="ctl">
-      <div class="fader-wrap">
+      <div
+        class="fader-wrap"
+        style={{
+          "--f": String((props.value - props.min) / (props.max - props.min || 1)),
+        }}
+      >
         <input
           ref={input}
           class="fader"

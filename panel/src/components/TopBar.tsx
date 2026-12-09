@@ -203,18 +203,21 @@ export function TopBar(props: Props) {
         </span>
       </Show>
       <div class="top-actions">
-        <button
-          type="button"
-          class="top-add"
-          disabled={!online()}
-          onClick={() => {
-            props.onAddModule();
-          }}
-        >
-          <IconPlus size={18} strokeWidth={1.6} aria-hidden="true" />
-          <span class="top-add-l">Add module</span>
-          <span class="sr-only"> (opens the command palette)</span>
-        </button>
+        {/* The Rack has an Add module slot of its own. */}
+        <Show when={props.view !== "rack"}>
+          <button
+            type="button"
+            class="top-add"
+            disabled={!online()}
+            onClick={() => {
+              props.onAddModule();
+            }}
+          >
+            <IconPlus size={18} strokeWidth={1.6} aria-hidden="true" />
+            <span class="top-add-l">Add module</span>
+            <span class="sr-only"> (opens the command palette)</span>
+          </button>
+        </Show>
         <button
           type="button"
           class="palette-open mono"

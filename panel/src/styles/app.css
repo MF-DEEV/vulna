@@ -1027,9 +1027,10 @@ strong {
   width: 2px;
   background: var(--chart-pass);
 }
+/* Like the sticks: a faint hatched body under a solid cap. */
 .legend .l-hit {
   background: var(--hatch);
-  border: 1px solid var(--danger);
+  box-shadow: inset 0 2px 0 var(--danger);
 }
 .legend .l-pick {
   width: 2px;
@@ -1538,6 +1539,19 @@ button.trace-body:hover {
   color: var(--accent);
   background: var(--accent-soft);
   border-color: var(--accent-line);
+}
+/* A hollow square, filled when pressed: the state isn't left to colour. */
+.chip[aria-pressed]::before {
+  content: "";
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  margin-right: 7px;
+  vertical-align: 1px;
+  border: 1px solid currentColor;
+}
+.chip[aria-pressed="true"]::before {
+  background: currentColor;
 }
 a.chip {
   display: inline-flex;
@@ -2685,44 +2699,108 @@ a.chip {
   display: flex;
   align-items: flex-end;
   justify-content: space-between;
-  padding: 24px 0 16px;
-  gap: 16px;
+  gap: 16px 24px;
   flex-wrap: wrap;
+  padding: 30px 0 24px;
 }
+.view-title,
 .rack-head h1 {
-  font: var(--fw-heading) 40px/1 var(--f-display);
+  font: var(--fw-heading) var(--fs-h1) / 1.1 var(--f-display);
+  letter-spacing: -0.015em;
 }
 .rack-head p {
-  margin-top: 8px;
+  margin-top: 10px;
+  max-width: 62ch;
   color: var(--muted);
-  max-width: 560px;
+}
+.rack-head .path {
+  font-size: var(--fs-small);
+  color: var(--fg-2);
+}
+#rack-title:focus {
+  outline: none;
+}
+.rack-tools {
+  display: flex;
+  align-items: center;
+  gap: 12px 18px;
+  flex-wrap: wrap;
+}
+.rack-chips {
+  display: flex;
+  gap: 8px;
+}
+.filter {
+  display: inline-flex;
+  padding: 2px;
+  border: 1px solid var(--line-2);
+  border-radius: var(--r-1);
+}
+.filter-b {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 40px;
+  padding: 0 14px;
+  font-size: var(--fs-small);
+  color: var(--muted);
+  border-radius: var(--r-1);
+  transition:
+    color var(--t-fast),
+    background var(--t-fast);
+}
+.filter-b:hover {
+  color: var(--fg);
+}
+.filter-b[aria-checked="true"] {
+  color: var(--fg);
+  background: var(--panel-3);
+  box-shadow: inset 0 -2px 0 var(--accent);
+}
+.filter-n {
+  font: var(--fs-label) var(--f-mono);
+  color: var(--muted);
 }
 .rack {
   display: grid;
-  grid-template-columns: repeat(12, 1fr);
-  /* Each module draws its right and bottom edge, so empty cells stay clear. */
-  border-top: 1px solid var(--line);
-  border-left: 1px solid var(--line);
+  grid-template-columns: repeat(12, minmax(0, 1fr));
+  gap: 26px;
+  padding-bottom: 40px;
 }
-.rack > * {
-  border-right: 1px solid var(--line);
-  border-bottom: 1px solid var(--line);
+.rack-none {
+  grid-column: 1 / -1;
+  padding: 8px 0;
+  color: var(--muted);
 }
+
+/* A module: a framed card with its sphere, its state chip and its controls. */
 .mod {
-  grid-column: span 4;
   position: relative;
-  background: var(--panel);
+  grid-column: span 4;
   display: flex;
   flex-direction: column;
   min-width: 0;
-  transition: opacity 0.2s;
+  background: var(--panel);
+  transition:
+    border-color var(--t-base),
+    box-shadow var(--t-base),
+    background var(--t-base);
+  animation: rise var(--t-enter) var(--ease-out) both;
 }
-/* Off: text stays readable; the header is hatched and says OFF. */
+.mod.hot {
+  border-color: var(--accent-line);
+  box-shadow: var(--glow-accent-soft);
+}
+.mod.off {
+  background: var(--bg);
+}
+/* Off: text stays readable; the header is hatched and the chip says OFF. */
 .mod.off .mod-h {
   background: var(--hatch-soft);
 }
-.mod.off .mod-h .name {
-  color: var(--muted);
+.mod.off .mod-h .name,
+.mod.off .mod-h .id {
+  color: var(--fg-2);
 }
 .mod :disabled,
 .mod [aria-disabled="true"],
@@ -2732,52 +2810,7 @@ a.chip {
   cursor: not-allowed;
   opacity: 0.6;
 }
-.slot-open:disabled {
-  cursor: not-allowed;
-  opacity: 0.6;
-}
-#rack-title:focus {
-  outline: none;
-}
-.mod .screw {
-  position: absolute;
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  border: 1px solid var(--line-2);
-}
-.mod .screw.a {
-  top: 8px;
-  left: 8px;
-}
-.mod .screw.b {
-  top: 8px;
-  right: 8px;
-}
-.mod .screw.c {
-  bottom: 8px;
-  left: 8px;
-}
-.mod .screw.d {
-  bottom: 8px;
-  right: 8px;
-}
-.mod-h {
-  padding: 22px 20px 14px;
-  display: flex;
-  justify-content: space-between;
-  align-items: flex-start;
-  gap: 12px;
-  border-bottom: 1px solid var(--line);
-}
-.mod-h .id {
-  font-size: 11px;
-  color: var(--muted);
-}
-.mod-h .name {
-  font: var(--fw-heading) 24px/1.1 var(--f-display);
-  margin-top: 6px;
-}
+/* "saving…" next to a scenario's actions. */
 .mod-state {
   margin-left: auto;
   font-size: 11px;
@@ -2785,27 +2818,72 @@ a.chip {
   text-transform: uppercase;
   letter-spacing: 0.08em;
 }
-.led {
-  width: 10px;
-  height: 10px;
-  border-radius: 50%;
-  border: 1px solid var(--fg);
-  margin-top: 2px;
-  flex: none;
+.mod-via {
+  margin-top: 10px;
+  color: var(--accent);
 }
-.mod:not(.off) .led {
-  background: var(--accent);
-  border-color: var(--accent);
-  box-shadow: var(--glow-accent);
+.mod-chip {
+  position: absolute;
+  top: -1px;
+  left: -1px;
+  z-index: 1;
+}
+.mod-h {
+  display: grid;
+  grid-template-columns: 104px minmax(0, 1fr);
+  gap: 16px;
+  padding: 38px 18px 16px;
+  border-bottom: 1px solid var(--line);
+}
+.mod-sphere {
+  width: 104px;
+  height: 104px;
+  border: 1px solid var(--line);
+  background: radial-gradient(circle, var(--accent-soft), transparent 68%);
+}
+.mod.off .mod-sphere {
+  background: none;
+}
+.mod-title {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.mod-h .id {
+  font-size: var(--fs-label);
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.mod-h .name {
+  font: var(--fw-heading) var(--fs-h2) / 1.2 var(--f-display);
+}
+.mod-does {
+  font-size: var(--fs-small);
+  color: var(--fg-2);
+}
+.mod-fires {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 8px;
+  margin-top: auto;
+  padding-top: 6px;
+}
+.mod-fires .numeral-s {
+  font-size: 28px;
+}
+.mod-fires .lbl {
+  white-space: nowrap;
 }
 .mod-b {
-  padding: 18px 20px;
   display: flex;
-  gap: 22px;
   flex: 1;
+  flex-wrap: wrap;
   align-items: flex-start;
   align-content: flex-start;
-  flex-wrap: wrap;
+  gap: 22px;
+  padding: 18px;
 }
 .mod-errors {
   flex-basis: 100%;
@@ -2813,6 +2891,8 @@ a.chip {
 .mod-errors:empty {
   display: none;
 }
+
+/* Controls: knobs, faders and pickers, shared with the scenario inspector. */
 .ctl {
   display: flex;
   flex-direction: column;
@@ -2820,12 +2900,12 @@ a.chip {
   gap: 8px;
 }
 .ctl .v {
-  font: 16px var(--f-display);
+  font: var(--fw-heading) var(--fs-h3) / 1 var(--f-display);
   font-variant-numeric: tabular-nums;
 }
 .knob {
-  width: 64px;
-  height: 64px;
+  width: 68px;
+  height: 68px;
   touch-action: none;
   cursor: ns-resize;
 }
@@ -2834,57 +2914,112 @@ a.chip {
   outline-offset: 4px;
   border-radius: 50%;
 }
-.knob-track {
-  stroke: var(--line-2);
+.knob-tick {
+  stroke: var(--gauge-off);
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  transition: stroke var(--t-fast);
 }
-.knob-arc,
-.knob-ptr {
+.knob-tick.lit {
   stroke: var(--accent);
+}
+.mod.off .knob-tick.lit {
+  stroke: var(--fg-2);
 }
 .knob-cap {
   fill: var(--panel-2);
   stroke: var(--line-2);
+  transition: stroke var(--t-fast);
 }
+.knob:hover .knob-cap {
+  stroke: var(--line-3);
+}
+.knob-ptr {
+  stroke: var(--accent);
+  stroke-linecap: round;
+}
+.mod.off .knob-ptr {
+  stroke: var(--fg-2);
+}
+/* The fader runs along a ladder of bars, lit up to its value. */
 .fader-wrap {
-  height: 170px;
+  position: relative;
   display: flex;
   align-items: center;
+  justify-content: center;
+  width: 44px;
+  height: 170px;
+}
+.fader-wrap::before,
+.fader-wrap::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  bottom: 5px;
+  width: 24px;
+  margin-left: -12px;
+  pointer-events: none;
+}
+.fader-wrap::before {
+  top: 5px;
+  background: repeating-linear-gradient(0deg, var(--gauge-off) 0 2px, transparent 2px 6px);
+}
+.fader-wrap::after {
+  height: calc((100% - 10px) * var(--f, 0));
+  background: repeating-linear-gradient(0deg, var(--accent) 0 2px, transparent 2px 6px);
+  filter: drop-shadow(0 0 4px rgb(114 230 238 / 0.45));
+  transition: height var(--t-fast) var(--ease-out);
+}
+.mod.off .fader-wrap::after {
+  background: repeating-linear-gradient(0deg, var(--fg-2) 0 2px, transparent 2px 6px);
+  filter: none;
 }
 input.fader {
+  position: relative;
+  z-index: 1;
   writing-mode: vertical-lr;
   direction: rtl;
   appearance: none;
-  width: 32px;
+  width: 40px;
   height: 160px;
+  margin: 0;
   background: transparent;
   cursor: ns-resize;
-  margin: 0;
 }
 input.fader::-webkit-slider-runnable-track {
   width: 4px;
-  background: var(--line-2);
+  background: transparent;
 }
 input.fader::-moz-range-track {
   width: 4px;
-  background: var(--line-2);
+  background: transparent;
 }
 input.fader::-webkit-slider-thumb {
   appearance: none;
-  width: 30px;
-  height: 14px;
-  margin-left: -13px;
+  width: 36px;
+  height: 10px;
+  margin-left: -16px;
   background:
     linear-gradient(var(--accent-ink), var(--accent-ink)) center / 100% 1px no-repeat,
     var(--accent);
-  border: 1px solid var(--accent);
+  border: 0;
   box-shadow: var(--glow-accent);
 }
 input.fader::-moz-range-thumb {
-  width: 30px;
-  height: 14px;
+  width: 36px;
+  height: 10px;
   background: var(--accent);
-  border: 1px solid var(--accent);
+  border: 0;
   border-radius: 0;
+}
+.mod.off input.fader::-webkit-slider-thumb {
+  background:
+    linear-gradient(var(--bg), var(--bg)) center / 100% 1px no-repeat,
+    var(--fg-2);
+  box-shadow: none;
+}
+.mod.off input.fader::-moz-range-thumb {
+  background: var(--fg-2);
 }
 input.fader:focus-visible {
   outline: 2px solid var(--accent);
@@ -2898,21 +3033,34 @@ input.fader:focus-visible {
 .seg button {
   min-height: 40px;
   min-width: 52px;
-  font: 13px var(--f-mono);
+  padding: 0 8px;
+  font: var(--fs-small) var(--f-mono);
+  background: var(--bg);
   border: 1px solid var(--line-2);
+  border-radius: var(--r-1);
   transition:
-    background 0.15s,
-    color 0.15s,
-    border-color 0.15s;
+    background var(--t-fast),
+    color var(--t-fast),
+    border-color var(--t-fast),
+    transform var(--t-press);
 }
 .seg button:hover {
   border-color: var(--accent-line);
+}
+.seg button:active {
+  transform: scale(0.96);
 }
 .seg button[aria-checked="true"] {
   background: var(--accent);
   color: var(--accent-ink);
   border-color: var(--accent);
   box-shadow: var(--glow-accent-soft);
+}
+.mod.off .seg button[aria-checked="true"] {
+  background: var(--fg-2);
+  border-color: var(--fg-2);
+  color: var(--bg);
+  box-shadow: none;
 }
 .muts {
   flex-basis: 100%;
@@ -2924,15 +3072,15 @@ input.fader:focus-visible {
 }
 .readout {
   margin: 0;
-  font-size: 12px;
+  font-size: var(--fs-mono);
   color: var(--muted);
 }
 .offline-note {
   flex-basis: 100%;
-  max-width: 34ch;
-  font-size: 13px;
+  max-width: 36ch;
+  font-size: var(--fs-small);
   line-height: 1.5;
-  color: var(--fg);
+  color: var(--fg-2);
 }
 .chips {
   display: flex;
@@ -3011,19 +3159,28 @@ input.fader:focus-visible {
   display: grid;
   grid-template-columns: 96px minmax(0, 1fr);
   gap: 6px 10px;
-  padding: 12px 20px;
+  padding: 14px 18px;
   border-top: 1px solid var(--line);
 }
 .mod-patch select,
 .mod-patch input {
-  min-height: 36px;
   min-width: 0;
-  padding: 0 8px;
-  font-size: 13px;
+  min-height: 38px;
+  padding: 0 10px;
+  font-size: var(--fs-small);
   color: var(--fg);
   background: var(--bg);
-  border: 1px solid var(--line-2);
-  border-radius: 0;
+  border: 1px solid var(--line-field);
+  border-radius: var(--r-1);
+  transition: border-color var(--t-fast);
+}
+.mod-patch select:hover,
+.mod-patch input:hover {
+  border-color: var(--muted);
+}
+.mod-patch input::placeholder {
+  color: var(--muted);
+  opacity: 1;
 }
 .mod-patch .num-l {
   align-self: center;
@@ -3033,26 +3190,34 @@ input.fader:focus-visible {
   grid-column: 1 / -1;
 }
 .hint {
-  font: 11px var(--f-mono);
+  font: var(--fs-label) var(--f-mono);
   color: var(--muted);
 }
 .mod-f {
-  padding: 12px 20px 22px;
-  border-top: 1px solid var(--line);
+  position: relative;
   display: flex;
   align-items: center;
   gap: 10px;
-  font-size: 12px;
+  min-height: 56px;
+  padding: 6px 14px 6px 18px;
+  font-size: var(--fs-mono);
+  border-top: 1px solid var(--line);
 }
-.mod-f .jack {
-  width: 14px;
-  height: 14px;
-  border-radius: 50%;
-  border: 2px solid var(--fg);
-  box-shadow:
-    inset 0 0 0 3px var(--panel),
-    inset 0 0 0 6px var(--fg);
+.mod-route {
   flex: none;
+  color: var(--muted);
+}
+.mod.hot .mod-route {
+  color: var(--accent);
+}
+.sw-l {
+  flex: none;
+  min-width: 3ch;
+  color: var(--muted);
+  text-align: right;
+}
+.sw-l.on {
+  color: var(--accent);
 }
 .mod-f .pt {
   overflow: hidden;
@@ -3061,7 +3226,7 @@ input.fader:focus-visible {
   min-width: 0;
 }
 .mod > .field-error {
-  margin: 0 20px 18px;
+  margin: 0 18px 18px;
 }
 .remove {
   margin-left: auto;
@@ -3080,7 +3245,7 @@ input.fader:focus-visible {
   width: 44px;
   height: 24px;
   flex: none;
-  border: 1px solid var(--line-3);
+  border: 1px solid var(--line-field);
   position: relative;
   background: var(--bg);
   transition:
@@ -3116,14 +3281,13 @@ input.fader:focus-visible {
 .sw:disabled {
   opacity: 0.5;
 }
+/* The empty socket at the end of the rack, and the kinds it offers. */
 .slot {
   grid-column: span 4;
-  min-height: 280px;
-  background: var(--bg);
-  padding: 10px;
   display: flex;
   flex-direction: column;
   gap: 10px;
+  min-height: 320px;
 }
 .slot-open {
   flex: 1;
@@ -3131,29 +3295,107 @@ input.fader:focus-visible {
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 12px;
+  gap: 14px;
   color: var(--muted);
-  border: 1px dashed var(--line-2);
+  background: var(--dots);
+  border: 1px dashed var(--line-3);
   transition:
-    color 0.15s,
-    border-color 0.15s;
+    color var(--t-fast),
+    border-color var(--t-fast);
 }
-.slot-open:hover {
-  color: var(--fg);
-  border-color: var(--fg);
+.slot-open:not(:disabled):hover {
+  color: var(--accent);
+  border-color: var(--accent-line);
 }
-.slot .plus {
-  font-size: 40px;
-  line-height: 1;
+.slot-open:disabled {
+  cursor: not-allowed;
+  opacity: 0.6;
+}
+.slot-plus {
+  display: grid;
+  place-items: center;
+  width: 64px;
+  height: 64px;
+  border: 1px solid currentColor;
+  border-radius: 50%;
+  transition:
+    box-shadow var(--t-base),
+    transform var(--t-base) var(--ease-spring);
+}
+.slot-open:not(:disabled):hover .slot-plus {
+  box-shadow: var(--glow-accent);
+  transform: rotate(90deg);
+}
+.slot-l {
+  font: var(--fs-small) var(--f-mono);
 }
 .slot-choose {
   flex: 1;
-  display: flex;
-  flex-direction: column;
-  justify-content: center;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-content: start;
   gap: 8px;
-  border: 1px dashed var(--fg);
-  padding: 16px;
+  padding: 12px;
+  border: 1px dashed var(--accent-line);
+}
+.kind {
+  display: grid;
+  grid-template-columns: 20px minmax(0, 1fr);
+  grid-template-rows: auto auto;
+  align-content: center;
+  gap: 2px 10px;
+  min-height: 58px;
+  padding: 9px 12px;
+  text-align: left;
+  background: var(--panel);
+  border: 1px solid var(--line-2);
+  border-radius: var(--r-1);
+  animation: rise var(--t-slow) var(--ease-out) both;
+  transition:
+    border-color var(--t-fast),
+    background var(--t-fast),
+    transform var(--t-press);
+}
+.kind:nth-child(2) {
+  animation-delay: 30ms;
+}
+.kind:nth-child(3) {
+  animation-delay: 60ms;
+}
+.kind:nth-child(4) {
+  animation-delay: 90ms;
+}
+.kind:nth-child(5) {
+  animation-delay: 120ms;
+}
+.kind:nth-child(6) {
+  animation-delay: 150ms;
+}
+.kind:nth-child(7) {
+  animation-delay: 180ms;
+}
+.kind svg {
+  grid-row: 1 / span 2;
+  align-self: center;
+  color: var(--accent);
+}
+.kind-name {
+  font-size: var(--fs-body);
+}
+.kind-does {
+  font-size: var(--fs-mono);
+  color: var(--muted);
+}
+.kind:not(:disabled):hover {
+  background: var(--accent-soft);
+  border-color: var(--accent-line);
+}
+.kind:not(:disabled):active {
+  transform: scale(0.97);
+}
+.kind-cancel {
+  grid-column: 1 / -1;
+  justify-self: start;
 }
 
 /* ---------- command palette ---------- */
@@ -3215,9 +3457,6 @@ input.fader:focus-visible {
   .mod,
   .slot {
     grid-column: span 12;
-  }
-  .rack-head h1 {
-    font-size: 30px;
   }
   .arm-error {
     width: min(260px, calc(100vw - 32px));
@@ -3343,10 +3582,6 @@ input.fader:focus-visible {
 .sc-actions a.btn[aria-disabled="true"] {
   opacity: 0.5;
   cursor: not-allowed;
-}
-.rack-head .path {
-  font-size: 13px;
-  color: var(--fg);
 }
 .import .hint {
   margin-bottom: 12px;
@@ -3803,8 +4038,12 @@ input.fader:focus-visible {
   .btn,
   .btn.small,
   .more-d summary,
-  .chips .chip {
+  .chips .chip,
+  .filter-b {
     min-height: 44px;
+  }
+  input.fader {
+    width: 44px;
   }
   .sw {
     width: 56px;

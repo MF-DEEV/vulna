@@ -125,6 +125,15 @@ export function Scope(props: Props) {
         ctx.fillStyle = fg;
         ctx.fillText(text, tx + 3 * px, ty + 2 * px);
       }
+      // Broken requests: a faint hatched body and a solid cap. The bodies are
+      // filled as one shape, so a run of them reads as a shaded band under a
+      // skyline of caps instead of a solid wall; the hatch, the width and the
+      // cap tell them from passed ones without colour. The caps go on last so
+      // a slower passed request next to one can't hide it.
+      const w = 4 * px;
+      const caps: [number, number][] = [];
+      const passes: [number, number][] = [];
+      ctx.beginPath();
       for (const e of points) {
         const x = Math.round(u.valToPos(e.started_at_ms / 1000, "x", true));
         if (x < left - 4 * px || x > left + width + 4 * px) continue;
@@ -134,16 +143,20 @@ export function Scope(props: Props) {
           : u.valToPos(Math.min(Y_MAX, Math.max(Y_MIN, e.total_ms)), "y", true);
         const h = Math.max(base - y, 2 * px);
         if (!isBroken(e)) {
-          ctx.fillStyle = passed;
-          ctx.fillRect(x, base - h, Math.max(1, Math.round(px)), h);
+          passes.push([x, h]);
           continue;
         }
-        const w = 5 * px;
-        ctx.fillStyle = hatch ?? broken;
-        ctx.fillRect(x - 2 * px, base - h, w, h);
-        ctx.fillStyle = broken;
-        ctx.fillRect(x - 2 * px, base - h, w, 2 * px);
+        ctx.rect(x - 2 * px, base - h, w, h);
+        caps.push([x, h]);
       }
+      ctx.globalAlpha = 0.28;
+      ctx.fillStyle = hatch ?? broken;
+      ctx.fill();
+      ctx.globalAlpha = 1;
+      ctx.fillStyle = passed;
+      for (const [x, h] of passes) ctx.fillRect(x, base - h, Math.max(1, Math.round(px)), h);
+      ctx.fillStyle = broken;
+      for (const [x, h] of caps) ctx.fillRect(x - 2 * px, base - h, w, 2 * px);
       // The picked request: a dashed lime line, a point on its stick and a tag,
       // like the highlighted point on the Throughput chart.
       const sel = props.selected;
