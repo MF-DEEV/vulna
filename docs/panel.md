@@ -1,6 +1,6 @@
 # The panel
 
-Open `http://localhost:8090` while Vulna runs. The panel is built into the binary, served on the same port as the [control API](control-api.md), and has four tabs: Monitor, Device, Rack and Scenarios. The top bar shows where the proxy listens and the upstream it forwards to, with a button that copies the proxy's address. Its ARM switch turns rule application on and off, ⌘K (Ctrl K) opens a command palette for the common actions, and "Add module" opens the palette on the commands that add a module to the Rack.
+Open `http://localhost:8090` while Vulna runs. The panel is built into the binary, served on the same port as the [control API](control-api.md), and has four tabs: Monitor, Device, Rack and Scenarios. The top bar shows where the proxy listens and the upstream it forwards to, with a button that copies the proxy's address. Its ARM switch turns rule application on and off, ⌘K (Ctrl K) opens a command palette for the common actions, and "Add module" (on every tab but the Rack, which has its own) opens the palette on the commands that add a module to the Rack.
 
 ## Monitor
 
@@ -8,7 +8,7 @@ The top of the Monitor is a dashboard:
 
 - The hero card. Its chip says ARMED, SAFE, OFFLINE (the panel lost Vulna) or CONNECTING. A sphere of particles shows the live traffic: each request flows along a filament into the core, a request a module broke turns red-orange and flares or snaps off, a slow one drifts in, and a mutated one glitches. Hover a particle to see its request, click it to open the request's details, and drag to turn the sphere. Next to it: what is running (the scenario, where its playhead is and which blocks are on, or the Rack's modules), the share of requests a module hit ("Hit by chaos", over the last 10 s, with the change against the 10 s before), the p95, and a live waveform of the traffic. The button under it arms or disarms Vulna, or pauses, resumes and stops the playing scenario.
 - A card for each module that is on, with a small sphere that moves the way the module breaks traffic and flares when its rule fires, how often it fired in the last 10 s, a switch, and a button that opens it in the Rack. Its chip says FIRING, or BREAKING for a module that keeps requests from a proper answer (Error, Drop, Timeout, Offline), IDLE when it hasn't fired in the last 10 s, and SAFE while Vulna is. A rule that only a playing scenario turned on says so instead of showing the switch. Up to four are shown; the rest are counted.
-- A 60-second chart where every request is a stick, as tall as it took. Requests a module touched are hatched in red-orange, the picked request is marked in lime, and a dashed line with a label marks each change in a playing scenario's blocks.
+- A 60-second chart where every request is a stick, as tall as it took. Requests a module touched are drawn wider, with a faint hatched body and a red-orange cap, so a run of them still shows how long each one took. Injected errors reach the top. The picked request is marked in lime, and a dashed line with a label marks each change in a playing scenario's blocks.
 - Throughput: the requests a second over the last minute in 5-second steps (the arrow keys move the highlighted step), and the request rate, the requests a module disturbed in the last 10 s and the 5xx answers of the last minute, each with an arrow for which way it went against the 10 s before.
 - Activity: what Vulna just did, newest first: rules firing (counted per rule over 5 s), scenario blocks changing, ARM and body capture switching, and the connection dropping and coming back. An entry for a rule opens its newest request.
 - Export: the request log as a [HAR file](#har-export) and the [session report](ci.md#session-report) as Markdown.
@@ -23,14 +23,16 @@ Broken requests always carry a text tag (`500 injected`, `+1200ms`, `mutated 3`,
 
 ## Rack
 
-The Rack edits the [rules](rules.md) live, laid out like a modular synth. Each rule shows up as a module with a fader, knobs, a status picker, a method and a path, an on/off switch and a remove button.
+The Rack edits the [rules](rules.md) live, laid out like a modular synth. Each rule shows up as a module with a fader, knobs, a status picker, a method and a path, an on/off switch and a remove button. A knob turns with a vertical drag, the wheel or the arrow keys, and a click or tap on its ring sets it to that point.
+
+Each module has a small particle sphere that moves the way the module breaks traffic and flares when its rule fires. A chip shows its state: FIRING, or BREAKING when the module keeps requests from getting a proper answer; IDLE when it hasn't fired in the last 10 s; SAFE while Vulna is SAFE; UNKNOWN while the panel is disconnected; OFF; or SAVING while an edit is on its way. A module that is on also shows how often it fired in the last 10 s, and so does one a playing scenario turned on, which says so while its own switch stays off. Above the modules, the Rack counts how many are on and off, and the All, On and Off buttons filter the list. A module you switch under On or Off stays in view until you change the filter, and a module opened from ⌘K or the Monitor is always shown.
 
 - A Mutate module has a switch per mutation, a knob for the share of values it changes, a seed field, and "Preview on a sample". The preview runs the module's settings on a JSON document you can edit and shows it before and after; a seed you like can be kept on the module from there.
 - A Drop module picks how the connection breaks, with a "cut after" field for `mid_body`.
 - A Timeout module has a fader for the limit and a status picker.
 - A Bandwidth module picks a profile and shows its rates, with fields for the rates and the round trip when it is `custom`.
 
-"Add module" adds a Latency, Error, Drop, Timeout, Bandwidth, Offline or Mutate module. Changes apply to the running proxy right away and are [saved to `vulna.toml`](configuration.md#what-the-panel-writes-back), unless you started Vulna with `--no-save`. If a change is refused (an invalid path, a file edited by hand, or removing a rule a scenario uses), the reason shows next to the control and the module goes back to what Vulna actually runs.
+"Add module", the empty socket after the last module, adds a Latency, Error, Drop, Timeout, Bandwidth, Offline or Mutate module, each listed with what it does. (On the other tabs, "Add module" in the top bar does the same through ⌘K.) Changes apply to the running proxy right away and are [saved to `vulna.toml`](configuration.md#what-the-panel-writes-back), unless you started Vulna with `--no-save`. If a change is refused (an invalid path, a file edited by hand, or removing a rule a scenario uses), the reason shows next to the control and the module goes back to what Vulna actually runs.
 
 ## Scenarios and Device
 

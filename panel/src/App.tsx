@@ -596,6 +596,7 @@ export function App() {
         showView("rack");
         void rack.add("latency").then((id) => {
           if (id) focusModule(id);
+          else focusById("add-open");
         });
       },
     },
@@ -608,6 +609,7 @@ export function App() {
         showView("rack");
         void rack.add("error").then((id) => {
           if (id) focusModule(id);
+          else focusById("add-open");
         });
       },
     },
@@ -627,6 +629,7 @@ export function App() {
         showView("rack");
         void rack.add(kind).then((id) => {
           if (id) focusModule(id);
+          else focusById("add-open");
         });
       },
     })),
@@ -639,6 +642,7 @@ export function App() {
         showView("rack");
         void rack.add("mutate").then((id) => {
           if (id) focusModule(id);
+          else focusById("add-open");
         });
       },
     },
@@ -860,6 +864,9 @@ export function App() {
             armed={armed()}
             online={online()}
             savePath={live.status()?.config_path ?? null}
+            fires={firesByRule()}
+            fireSource={fireSource}
+            scenarioRules={scenarioRules()}
           />
         </div>
         <div

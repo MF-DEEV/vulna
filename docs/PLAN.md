@@ -120,7 +120,7 @@ The layout is accepted based on the mockup `docs/mockup/index.html` (open it in 
 
 Screens:
 
-- **Top bar:** logo, proxy and upstream address, tabs, "Add module", the `⌘K` palette, a large main `ARM` switch (SAFE/ARMED).
+- **Top bar:** logo, proxy and upstream address, tabs, "Add module" (on every tab but the Rack, which has its own slot), the `⌘K` palette, a large main `ARM` switch (SAFE/ARMED).
 - **Monitor:**
   - a hero card with the ARM state, a particle sphere of the live traffic, what is running, % hit by chaos and p95; cards for the modules that are on; req/s, disturbed requests and 5xx answers with trends; an activity list of what Vulna did; endpoint health,
   - a 60 s traffic chart (the "seismograph"): each request is a line, height means time, and broken ones are highlighted,

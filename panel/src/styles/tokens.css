@@ -22,6 +22,9 @@
   --line: #24252c;
   --line-2: #30313a;
   --line-3: #3e3f49;
+  /* Borders that show where a control is (fields, switch tracks): 3:1 or more
+     on every surface (WCAG 1.4.11). */
+  --line-field: #6a6d79;
   --node: #474955;
   --node-size: 5px;
 
