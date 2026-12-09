@@ -55,6 +55,8 @@ describe("frameOrigin", () => {
     expect(frameOutOfReach("http://127.0.0.1:8070", { hostname: "192.168.1.20" })).toBe(true);
     expect(frameOutOfReach("http://127.0.0.1:8070", { hostname: "localhost" })).toBe(false);
     expect(frameOutOfReach("http://0.0.0.0:8070", { hostname: "192.168.1.20" })).toBe(false);
+    expect(frameOutOfReach("http://0.0.0.0:8070", { hostname: "[fe80::1]" })).toBe(true);
+    expect(frameOutOfReach("http://0.0.0.0:8070", { hostname: "[::1]" })).toBe(false);
   });
 });
 

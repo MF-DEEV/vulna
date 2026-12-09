@@ -263,30 +263,39 @@ fn without_frame_ancestors(header: &[u8]) -> Option<Vec<u8>> {
 }
 
 /// The nonce the page's policy allows scripts with, if any, so the frame
-/// script runs under a nonce-based policy too.
+/// script runs under a nonce-based policy too. Within a policy the directive
+/// that governs `<script>` elements decides: `script-src-elem`, else
+/// `script-src`, else `default-src`.
 fn script_nonce(headers: &HeaderMap) -> Option<String> {
+    let nonce = |directive: &str| {
+        directive
+            .split_ascii_whitespace()
+            .skip(1)
+            .find_map(|source| {
+                let nonce = source.strip_prefix("'nonce-")?.strip_suffix('\'')?;
+                nonce
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"+/=_-".contains(&b))
+                    .then(|| nonce.to_owned())
+            })
+    };
     headers
         .get_all(CONTENT_SECURITY_POLICY)
         .iter()
         .filter_map(|v| v.to_str().ok())
-        .flat_map(|v| v.split([',', ';']))
-        .filter(|directive| {
-            directive
-                .split_ascii_whitespace()
-                .next()
-                .is_some_and(|name| {
-                    ["script-src-elem", "script-src", "default-src"]
-                        .iter()
-                        .any(|n| name.eq_ignore_ascii_case(n))
+        .flat_map(|v| v.split(','))
+        .find_map(|policy| {
+            let directive = |wanted: &str| {
+                policy.split(';').find(|d| {
+                    d.split_ascii_whitespace()
+                        .next()
+                        .is_some_and(|name| name.eq_ignore_ascii_case(wanted))
                 })
-        })
-        .flat_map(|directive| directive.split_ascii_whitespace().skip(1))
-        .find_map(|source| {
-            let nonce = source.strip_prefix("'nonce-")?.strip_suffix('\'')?;
-            nonce
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b"+/=_-".contains(&b))
-                .then(|| nonce.to_owned())
+            };
+            ["script-src-elem", "script-src", "default-src"]
+                .into_iter()
+                .find_map(directive)
+                .and_then(nonce)
         })
 }
 
@@ -388,10 +397,16 @@ fn insertion_point(html: &[u8]) -> Option<usize> {
         if rest.is_empty() || partial(rest, COMMENT) || partial(rest, DOCTYPE) {
             return None;
         }
-        if starts(rest, COMMENT) {
+        if starts(rest, b"<!-->") {
+            at += 5;
+        } else if starts(rest, b"<!--->") {
+            at += 6;
+        } else if starts(rest, COMMENT) {
             let end = rest[COMMENT.len()..].windows(3).position(|w| w == b"-->")?;
             at += COMMENT.len() + end + 3;
-        } else if starts(rest, DOCTYPE) {
+        } else if starts(rest, DOCTYPE) || starts(rest, b"<?") {
+            // A doctype, or an XML declaration, which HTML reads as a comment
+            // that ends at the first `>`.
             at += rest.iter().position(|&b| b == b'>')? + 1;
         } else {
             return Some(at);
@@ -605,6 +620,15 @@ mod tests {
             HeaderValue::from_static("default-src 'self' 'nonce-xyz'"),
         );
         assert_eq!(script_nonce(&h).as_deref(), Some("xyz"));
+        h.insert(
+            CONTENT_SECURITY_POLICY,
+            HeaderValue::from_static("script-src 'nonce-a'; script-src-elem 'nonce-b'"),
+        );
+        assert_eq!(
+            script_nonce(&h).as_deref(),
+            Some("b"),
+            "the element directive wins"
+        );
         assert_eq!(script_nonce(&HeaderMap::new()), None);
     }
 
@@ -620,6 +644,15 @@ mod tests {
             Some(32)
         );
         assert_eq!(insertion_point(b"<html><head>"), Some(0));
+        assert_eq!(
+            insertion_point(b"<?xml version=\"1.0\"?>\n<!DOCTYPE html><html>"),
+            Some(37)
+        );
+        assert_eq!(
+            insertion_point(b"<!--><!doctype html><p>\"<!-- x -->\""),
+            Some(20)
+        );
+        assert_eq!(insertion_point(b"<!---><html>"), Some(6));
         assert_eq!(insertion_point(b"plain text"), Some(0));
         assert_eq!(
             insertion_point(b"<script>var s = '<head>'</script>"),
@@ -627,6 +660,8 @@ mod tests {
         );
         for partial in [
             &b""[..],
+            b"<",
+            b"<?xml",
             b"\xEF\xBB",
             b"  <!-",
             b"<!DOCT",

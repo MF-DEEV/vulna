@@ -206,7 +206,8 @@ export function DeviceStage(props: { frontend: FrontendInfo | null }) {
       >
         <p class="dv-note" role="status">
           Your app is served on {props.frontend?.url ?? ""}, which this device can't reach. Start
-          Vulna with <code>--frontend-host 0.0.0.0</code> to see it here.
+          Vulna with <code>--frontend-host 0.0.0.0</code> (or <code>::</code> over IPv6) to see it
+          here.
         </p>
       </Show>
       <div class="dv-body" ref={stage}>

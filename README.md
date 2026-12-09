@@ -277,7 +277,7 @@ cd panel && bun install && bun run build
 cargo build --release
 ```
 
-For panel work, `bun run dev` in `panel/` serves it with hot reload and forwards `/api` to a running `vulna` on port 8090 (set `VULNA_PANEL_URL` for another address).
+For panel work, `bun run dev` in `panel/` serves it with hot reload and forwards `/api` to a running `vulna` on port 8090 (set `VULNA_PANEL_URL` for another address). The Device view's frame stays empty there: the frontend port lets only pages on the panel's own port frame the app.
 
 ## Device view
 

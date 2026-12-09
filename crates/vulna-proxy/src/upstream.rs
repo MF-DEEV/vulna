@@ -159,9 +159,10 @@ impl Upstream {
         let rest = rest.strip_prefix('/').unwrap_or(rest);
         if self.strip_prefix && self.prefix != "/" {
             Some(format!("{}/{rest}", self.prefix))
-        } else if rest.starts_with(['/', '\\']) {
-            // `//host/...` (browsers read `/\` the same way) would point at
-            // another host once relative; the absolute URL stays as it is.
+        } else if rest.starts_with(['/', '\\']) || rest.contains(['\t', '\n', '\r']) {
+            // `//host/...` (browsers read `/\` the same way, and drop tabs and
+            // line breaks first) would point at another host once relative;
+            // the absolute URL stays as it is.
             None
         } else {
             Some(format!("/{rest}"))
@@ -383,6 +384,8 @@ mod tests {
         // way) would become a link to another host once made relative.
         assert_eq!(local(&root, "http://localhost:5173//evil.test/x"), None);
         assert_eq!(local(&root, "http://localhost:5173/\\evil.test/x"), None);
+        assert_eq!(local(&root, "http://localhost:5173/\t/evil.test/x"), None);
+        assert_eq!(local(&root, "http://localhost:5173/a\nb"), None);
 
         let default_port =
             Upstream::from_config(&cfg("w", "https://app.test", "/", false)).unwrap();

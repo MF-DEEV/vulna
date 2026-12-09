@@ -79,14 +79,20 @@ export function frameOrigin(frontendUrl: string, page: { hostname: string }): st
 
 /**
  * Whether the frontend can't be reached from the device the panel is open
- * on: it listens on loopback only and the panel was opened from elsewhere.
+ * on: it listens on loopback only (or on IPv4 only, for a panel opened over
+ * IPv6) and the panel was opened from elsewhere.
  */
 export function frameOutOfReach(frontendUrl: string, page: { hostname: string }): boolean {
+  let own: string;
   try {
-    return isLoopback(new URL(frontendUrl).hostname) && !isLoopback(page.hostname);
+    own = new URL(frontendUrl).hostname;
   } catch {
     return false;
   }
+  const here = page.hostname;
+  if (isLoopback(own)) return !isLoopback(here);
+  // Every IPv4 address, while the panel was opened over IPv6 from elsewhere.
+  return own === "0.0.0.0" && family(here) === "v6" && !isLoopback(here);
 }
 
 /** What the address bar shows for `href`: its path when it is on the frontend. */
