@@ -3,6 +3,7 @@ import type { ModuleKind } from "../bindings/ModuleKind";
 import type { Rack } from "../lib/rack";
 import { focusById, focusModule } from "../lib/focus";
 import { ModuleCard } from "./ModuleCard";
+import { SavedTo } from "./SavedTo";
 
 export function RackView(props: {
   rack: Rack;
@@ -60,10 +61,7 @@ export function RackView(props: {
           <p>
             Each module breaks one thing. Point it at an endpoint, set how often it fires, and watch
             the Monitor. Changes apply right away
-            {props.savePath
-              ? ` and are saved to ${props.savePath}`
-              : " and stay in memory (saving is off)"}
-            .
+            <SavedTo path={props.savePath} />.
           </p>
         </div>
         <p class="lbl rack-count" aria-live="polite">

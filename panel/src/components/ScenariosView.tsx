@@ -2,7 +2,8 @@ import { createEffect, createMemo, createSignal, For, on, onCleanup, Show } from
 import type { Playback } from "../bindings/Playback";
 import type { RuleConfig } from "../bindings/RuleConfig";
 import type { ScenarioConfig } from "../bindings/ScenarioConfig";
-import { api } from "../lib/api";
+import type { ImportResult } from "../bindings/ImportResult";
+import { api, exportUrl } from "../lib/api";
 import { focusById } from "../lib/focus";
 import type { Scenarios } from "../lib/scenarios";
 import {
@@ -17,6 +18,8 @@ import {
   scenarioLength,
 } from "../lib/timeline";
 import { BlockInspector } from "./BlockInspector";
+import { ImportScenario } from "./ImportScenario";
+import { SavedTo } from "./SavedTo";
 import { Timeline } from "./Timeline";
 import { TimeField } from "./TimeField";
 import { WholeNumberField } from "./WholeNumberField";
@@ -37,6 +40,8 @@ export function ScenariosView(props: {
   /** Whether the screen is showing, so the playhead only animates then. */
   visible: boolean;
   reducedMotion: boolean;
+  /** Hands out a way to open the import dialog, for ⌘K. */
+  bindImport: (open: () => void) => void;
 }) {
   const all = () => [...props.scenarios.list(), ...props.presets];
   const [selectedId, setSelectedId] = createSignal<string | null>(null);
@@ -253,6 +258,7 @@ export function ScenariosView(props: {
     setSelectedId(id);
     setSelectedBlock(null);
     setCue(0);
+    setImportNote(null);
     setPresetLoop(false);
     setIdError(null);
     setPlayError(null);
@@ -261,8 +267,9 @@ export function ScenariosView(props: {
   const create = async () => {
     const id = await props.scenarios.create();
     if (id) {
-      select(id);
+      // Pending first, so the selection effect waits for the echo.
       if (!all().some((s) => s.id === id)) setPending({ to: id, from: null });
+      select(id);
       focusById("sc-title");
     }
   };
@@ -271,10 +278,36 @@ export function ScenariosView(props: {
     if (!s) return;
     const id = await props.scenarios.copy(s);
     if (id) {
-      select(id);
+      // Pending first, so the selection effect waits for the echo.
       if (!all().some((s) => s.id === id)) setPending({ to: id, from: null });
+      select(id);
       focusById("sc-title");
     }
+  };
+  let openImport: () => void = () => undefined;
+  const [importNote, setImportNote] = createSignal<string | null>(null);
+  const imported = (result: ImportResult) => {
+    const id = result.scenario.id;
+    // Pending first, so the selection effect waits for the echo.
+    if (!all().some((s) => s.id === id)) setPending({ to: id, from: null });
+    select(id);
+    const added = result.added_rules.length;
+    const parts = [
+      result.unchanged
+        ? `${scenarioLabel(result.scenario)} (${id}) is already here, unchanged.`
+        : `Imported ${scenarioLabel(result.scenario)} as ${id}.`,
+      added > 0
+        ? `Added ${String(added)} Rack rule${added === 1 ? "" : "s"}, switched off: ${result.added_rules.map((r) => r.id).join(", ")}.`
+        : "",
+      result.reused_rules.length > 0
+        ? `Reused ${result.reused_rules.join(", ")} from the Rack.`
+        : "",
+      result.skipped_rules.length > 0
+        ? `Left out ${result.skipped_rules.join(", ")}, which it doesn't use.`
+        : "",
+    ];
+    setImportNote(parts.filter(Boolean).join(" "));
+    focusById("sc-title");
   };
   const deleteScenario = async () => {
     const id = selectedId();
@@ -375,10 +408,7 @@ export function ScenariosView(props: {
           <p>
             A scenario switches disturbances on and off over time, so you can replay a bad commute
             or a bad deploy. Edits apply while it plays
-            {props.savePath
-              ? ` and are saved to ${props.savePath}`
-              : " and stay in memory (saving is off)"}
-            .
+            <SavedTo path={props.savePath} />.
           </p>
         </div>
       </div>
@@ -400,6 +430,25 @@ export function ScenariosView(props: {
           >
             New scenario
           </button>
+          <button
+            type="button"
+            class="btn ghost sc-new"
+            id="sc-import"
+            disabled={!props.online}
+            onClick={() => {
+              openImport();
+            }}
+          >
+            Import a file
+          </button>
+          <ImportScenario
+            online={props.online}
+            bindOpen={(open) => {
+              openImport = open;
+              props.bindImport(open);
+            }}
+            onImported={imported}
+          />
           <Show when={props.scenarios.createError()}>
             {(m) => (
               <p class="field-error" role="alert">
@@ -433,6 +482,24 @@ export function ScenariosView(props: {
                   </Show>
                 </div>
                 <div class="sc-actions">
+                  <a
+                    class="btn ghost"
+                    href={props.online ? exportUrl(s().id, "toml") : undefined}
+                    aria-disabled={props.online ? undefined : "true"}
+                    download=""
+                    title="The scenario and the Rack rules it uses, as vulna.toml tables"
+                  >
+                    Export TOML
+                  </a>
+                  <a
+                    class="btn ghost"
+                    href={props.online ? exportUrl(s().id, "json") : undefined}
+                    aria-disabled={props.online ? undefined : "true"}
+                    download=""
+                  >
+                    JSON
+                    <span class="sr-only"> export</span>
+                  </a>
                   <Show
                     when={!preset()}
                     fallback={
@@ -533,6 +600,13 @@ export function ScenariosView(props: {
                     ? "Play starts from the marker on the ruler. SAFE pauses it."
                     : "Play starts from the marker on the ruler and arms Vulna. SAFE pauses it."}
               </p>
+              <Show when={importNote()}>
+                {(note) => (
+                  <p class="note" role="status">
+                    {note()}
+                  </p>
+                )}
+              </Show>
               <Show when={otherPlaying()}>
                 {(other) => (
                   <p class="note">

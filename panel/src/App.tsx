@@ -1,4 +1,4 @@
-import { createEffect, createMemo, createSignal, on, onCleanup, onMount } from "solid-js";
+import { createEffect, createMemo, createSignal, on, onCleanup, onMount, Show } from "solid-js";
 import type { RequestEvent } from "./bindings/RequestEvent";
 import type { ScenarioConfig } from "./bindings/ScenarioConfig";
 import { CommandPalette, type Command } from "./components/CommandPalette";
@@ -9,12 +9,14 @@ import { ScenariosView } from "./components/ScenariosView";
 import { Readouts } from "./components/Readouts";
 import { Scope } from "./components/Scope";
 import { TopBar, type View } from "./components/TopBar";
-import { api, downloadHar } from "./lib/api";
+import { api, downloadHar, type Result } from "./lib/api";
 import { indexOfSeq } from "./lib/buffer";
 import { createLive } from "./lib/live";
 import { focusById, focusModule } from "./lib/focus";
 import { createRack } from "./lib/rack";
+import { addMark, markLabel, type ScenarioMark, type Snapshot } from "./lib/marks";
 import { createScenarios } from "./lib/scenarios";
+import { activeLabel, isPreset, scenarioLabel, scenarioLength } from "./lib/timeline";
 import { NETWORK_PROFILES, withProfile } from "./lib/rules";
 
 /** Only `#/…` hashes are routes; plain anchors (skip links) leave the view alone. */
@@ -87,6 +89,37 @@ export function App() {
   );
   const armed = () => live.status()?.armed ?? false;
 
+  const allScenarios = () => [...scenarios.list(), ...presets()];
+  const findScenario = (id: string | null | undefined) =>
+    id ? allScenarios().find((s) => s.id === id) : undefined;
+  const loadedScenario = () => findScenario(live.status()?.playback.scenario);
+  /**
+   * Block changes for the chart, worked out as each playback message arrives,
+   * against the scenario as it was then.
+   */
+  const [marks, setMarks] = createSignal<readonly ScenarioMark[]>([]);
+  let lastSnapshot: Snapshot | undefined;
+  createEffect(
+    on(
+      () => live.status()?.playback,
+      (p) => {
+        if (!p) return;
+        const s = findScenario(p.scenario);
+        const now: Snapshot = {
+          scenario: p.scenario,
+          name: s ? scenarioLabel(s) : (p.scenario ?? ""),
+          state: p.state,
+          on: activeLabel(s, p.active),
+          at_ms: p.at_ms,
+        };
+        // The first snapshot after loading is where things stand, not a change.
+        if (lastSnapshot) setMarks((all) => addMark(all, lastSnapshot, now));
+        lastSnapshot = now;
+      },
+    ),
+  );
+  const chartMarks = createMemo(() => marks().map((m) => ({ atMs: m.at_ms, label: markLabel(m) })));
+
   const showView = (next: View) => {
     setView(next);
     const hash = `#/${next}`;
@@ -121,6 +154,64 @@ export function App() {
         .getElementById("details")
         ?.scrollIntoView({ block: "start", behavior: reducedMotion ? "auto" : "smooth" });
     }
+  };
+
+  let openImport: () => void = () => undefined;
+  /** Why the last scenario command from ⌘K failed. */
+  const [commandError, setCommandError] = createSignal<string | null>(null);
+  /**
+   * Pause, resume and stop for the loaded scenario (`own`), and Play for the
+   * others, which go further down the list.
+   */
+  const scenarioCommands = (): { own: Command[]; plays: Command[] } => {
+    const p = live.status()?.playback;
+    const loadedId = p && p.state !== "stopped" ? p.scenario : null;
+    // Before the presets arrive the loaded one may be unknown; its id will do.
+    const loadedName = loadedId ? (findScenario(loadedId)?.name ?? loadedId) : null;
+    const run = (call: () => Promise<Result<unknown>>) => () => {
+      void call().then((r) => {
+        setCommandError(r.ok ? null : r.message);
+      });
+    };
+    const own: Command[] = loadedName
+      ? [
+          p?.state === "playing"
+            ? {
+                id: "scenario-pause",
+                label: `Pause ${loadedName}`,
+                hint: "scenario",
+                disabled: !online(),
+                run: run(api.pause),
+              }
+            : {
+                id: "scenario-resume",
+                label: `Resume ${loadedName}`,
+                hint: "scenario, arms Vulna",
+                disabled: !online(),
+                run: run(api.resume),
+              },
+          {
+            id: "scenario-stop",
+            label: `Stop ${loadedName}`,
+            hint: "scenario",
+            disabled: !online(),
+            run: run(api.stop),
+          },
+        ]
+      : [];
+    return {
+      own,
+      plays: allScenarios()
+        .filter((s) => s.id !== loadedId)
+        .map((s) => ({
+          id: `scenario-play-${s.id}`,
+          label: `Play ${scenarioLabel(s)}`,
+          // Two scenarios can share a name; the id tells them apart.
+          hint: isPreset(s) ? "preset, arms Vulna" : `scenario ${s.id}, arms Vulna`,
+          disabled: !online() || scenarioLength(s) === 0,
+          run: run(() => api.start({ scenario: s.id })),
+        })),
+    };
   };
 
   const commands = (): Command[] => [
@@ -163,6 +254,17 @@ export function App() {
       run: () => {
         showView("rack");
         focusById("rack-title");
+      },
+    },
+    ...scenarioCommands().own,
+    {
+      id: "import-scenario",
+      label: "Import a scenario",
+      hint: "scenarios",
+      disabled: !online(),
+      run: () => {
+        showView("scenarios");
+        openImport();
       },
     },
     {
@@ -229,6 +331,7 @@ export function App() {
         });
       },
     },
+    ...scenarioCommands().plays,
     ...rack.rules().flatMap((rule) =>
       rule.module === "bandwidth"
         ? NETWORK_PROFILES.filter((p) => p.value !== "custom" && p.value !== rule.profile).map(
@@ -289,7 +392,15 @@ export function App() {
           hidden={view() !== "monitor"}
         >
           <h1 class="sr-only">Monitor</h1>
-          <Readouts live={online()} samples={live.samples()} rules={live.rules()} armed={armed()} />
+          <Readouts
+            live={online()}
+            samples={live.samples()}
+            rules={live.rules()}
+            armed={armed()}
+            playback={live.status()?.playback ?? null}
+            playbackAt={live.playbackAt()}
+            scenario={loadedScenario()}
+          />
           <div class="scope-head">
             <span class="lbl">Traffic, last 60 s</span>
             <div class="legend" aria-hidden="true">
@@ -309,6 +420,7 @@ export function App() {
             onSelect={select}
             reducedMotion={reducedMotion}
             live={online()}
+            marks={chartMarks()}
           />
           <div class="split" id="log" tabIndex={-1}>
             <Log events={live.events()} selected={selected()} onSelect={select} />
@@ -346,9 +458,22 @@ export function App() {
             savePath={live.status()?.config_path ?? null}
             visible={view() === "scenarios"}
             reducedMotion={reducedMotion}
+            bindImport={(open) => {
+              openImport = open;
+            }}
           />
         </div>
       </main>
+      <Show when={commandError()}>
+        {(message) => (
+          <p class="field-error cmd-error" role="alert">
+            {message()}
+            <button type="button" class="btn ghost small" onClick={() => setCommandError(null)}>
+              Dismiss
+            </button>
+          </p>
+        )}
+      </Show>
       <CommandPalette
         commands={commands()}
         bindOpen={(open) => {

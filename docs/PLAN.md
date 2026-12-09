@@ -124,7 +124,7 @@ Screens:
   - a request log with filters (all, broken only, freeze),
   - a detail drawer: status (original and replaced), a timing bar (upstream and added by chaos), which module fired, a body diff "Upstream sent" vs "App received", "Break this endpoint" and "Replay" buttons.
 - **Rack:** disturbance modules laid out like a modular synth (fader, knobs, switches, the endpoint the module is patched into), an "Add module" slot.
-- **Scenarios:** a timeline with tracks (network, API, data), draggable blocks, a playhead. Not in the mockup yet.
+- **Scenarios:** a timeline with tracks (network, API, data), draggable blocks, a playhead. Built in phase 4; not in the mockup.
 - **Device:** a preview of the app's screen (see section 8).
 - **Settings:** upstreams, LAN address and QR code for the phone.
 
@@ -162,9 +162,9 @@ Risk: scope can easily balloon, especially on iOS. That is why it is a separate 
 | **1. Core** | Rust workspace, HTTP proxy with WS/SSE, Latency and Error, per-endpoint rules, terminal log, config file |
 | **2. Panel** | control API, Monitor (readouts, chart, log, drawer), Rack with rule editing, saving to config |
 | **3. Data and network** | opt-in body capture for the drawer's before/after diff, bodies that break off reported as such, Mutate with a before/after preview, Drop, Timeout, Bandwidth, Offline, HAR export |
-| **4. Scenarios** | presets, timeline, import and export |
+| **4. Scenarios** | `[[scenario]]` in vulna.toml (blocks on network, API and data tracks, inline or referencing Rack rules), a player with pause, seek and loop that arms Vulna and goes ahead of the Rack, read-only presets, the Scenarios screen with a timeline editor, the running scenario and its block changes on the Monitor, ⌘K, import and export with the rules a scenario uses |
 | **5. Device** | iframe for web, Android via scrcpy, sync with the log, auto-screenshots; then the iOS simulator |
-| **6. CI** | `vulna run --scenario metro`, helpers for Playwright and Detox, session report |
+| **6. CI** | `vulna run --scenario preset:subway-tunnel`, helpers for Playwright and Detox, session report |
 | **7. Launch** | landing page (live traffic chart as the hero), documentation, demo app to break, publication |
 | Later | WASM plugins, session recording, physical iPhone, possibly a paid team version |
 

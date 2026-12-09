@@ -227,11 +227,28 @@ Vulna ships read-only presets. To change one, save a copy under your own id. The
 | `preset:flaky-mobile` | 3G, EDGE and a 5 s outage over a minute, with 10% of downloads cut off |
 | `preset:bad-data` | 30 s in which 30% of JSON responses come back corrupted |
 
+### Sharing a scenario
+
+"Export TOML" (or "JSON") in the Scenarios view downloads a scenario together with the Rack rules its blocks use, as `[[rule]]` and `[[scenario]]` tables you could paste into a `vulna.toml`. Presets export the same way. "Import a file" takes such a file in either format, or a whole `vulna.toml` with one `[[scenario]]` (its other settings stay out), and adds the scenario and the rules it uses in one step. Either all of it goes in, or nothing does:
+
+- A rule the Rack already has with the same settings is used as it is. A new one is added switched off; it fires inside its blocks either way, and turning it on in the Rack stays your choice.
+- Rules in the file that the scenario doesn't use are left out.
+- A preset comes in as a scenario of your own, under its id without `preset:`.
+- Importing a scenario you already have, unchanged, changes nothing.
+- When the scenario's id, or a rule's id, is taken by something different, the import is refused with a 409. "Import under new ids" then takes the next free ones (`ride-2`, `orders-500-2`), and the scenario's references follow. A file that isn't a scenario, or a block that uses a rule neither the file nor the Rack has, gets a 422.
+
+```
+curl -o ride.toml localhost:8090/api/scenarios/ride/export
+curl -X POST localhost:8090/api/import -H 'content-type: application/json' \
+  --data "$(jq -Rs '{text: .}' ride.toml)"
+```
+
 ## Panel
 
 Open `http://localhost:8090` while Vulna runs. The Monitor view shows:
 - request rate, how many requests a module hit, p95 and recent 5xx
-- a 60-second chart where every request is a stick, with the ones a module touched hatched
+- a 60-second chart where every request is a stick, with the ones a module touched hatched, and a dashed line with a label wherever a playing scenario's blocks changed
+- what is running: the scenario, where its playhead is and which blocks are on, or the Rack's modules
 - a log you can filter and freeze
 - a detail drawer with the original and delivered status, upstream time next to the delay Vulna added, the rule that fired, and, with body capture on, the body the upstream sent next to the body the app received, with changed lines marked `-` and `+`
 
@@ -247,7 +264,7 @@ The Scenarios view lists your scenarios and the presets. It shows the selected o
 
 The + next to a track adds a block at the playhead, and so does double-clicking an empty part of a track. Pick a block to edit it below the timeline: its name, start, length and track, and what it turns on. That is either a module, with the same controls as in the Rack, or Rack rules picked by id. Edits save as you make them, like the Rack's, and a refused edit shows its reason next to the field and marks the block `not saved`. Presets are read-only; "Save a copy to edit" makes one of your own. "Scenario settings" holds the name, the id (renaming keeps it playing), a description, an optional length and a seed. The Loop switch saves `loop` on your own scenarios, and on a preset it applies to this run only. Blocks under the playhead are hatched and say `on`.
 
-Broken requests always carry a text tag, so nothing depends on colour. A body that broke off is tagged `body cut off` in the log even when no module fired. ⌘K also turns body capture on and off, switches a Bandwidth module to another profile and exports the log as HAR. The panel works from about 400 px wide and with the keyboard alone: arrow keys move through the log, and knobs and faders take arrows, Page Up/Down, Home and End as well as dragging and the scroll wheel.
+Broken requests always carry a text tag, so nothing depends on colour. A body that broke off is tagged `body cut off` in the log even when no module fired. ⌘K also turns body capture on and off, switches a Bandwidth module to another profile, exports the log as HAR, plays, pauses, resumes and stops scenarios, and opens the scenario import. The panel works from about 400 px wide and with the keyboard alone: arrow keys move through the log, and knobs and faders take arrows, Page Up/Down, Home and End as well as dragging and the scroll wheel.
 
 The panel is built into the binary. Build it before the release binary, or the binary serves only the API:
 
@@ -270,6 +287,8 @@ The control API runs next to the proxy, on `http://localhost:8090/api` by defaul
 | GET, PUT, DELETE | `/api/rules/{id}` | read, replace (the body may rename it), delete |
 | GET, POST | `/api/scenarios` | list your scenarios, add one (same fields as `[[scenario]]`, with blocks under `block`, as JSON) |
 | GET, PUT, DELETE | `/api/scenarios/{id}` | read (presets too), replace (the body may rename it), delete; presets answer 409 to PUT and DELETE |
+| GET | `/api/scenarios/{id}/export?format=toml` | the scenario (a preset too) and the Rack rules it uses, as a file to download; `format=json` for JSON |
+| POST | `/api/import` | `{"text": "<file>", "rename": true}`: adds a scenario file and the rules it uses, all or nothing, and answers with what it added (`rename` is optional) |
 | GET | `/api/presets` | the built-in scenarios |
 | GET | `/api/playback` | the player: `state` (`stopped`, `playing` or `paused`), `scenario`, `position_ms`, `length_ms`, `loop`, `iteration`, the `active` blocks and `at_ms`, the time the position was read |
 | POST | `/api/playback/start` | `{"scenario": "ride", "at_ms": 0, "loop": true}` (`at_ms` and `loop` are optional; `loop` applies to this run only) |

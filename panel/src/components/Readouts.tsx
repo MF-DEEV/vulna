@@ -1,6 +1,10 @@
 import { createMemo, createSignal, onCleanup } from "solid-js";
+import type { Playback } from "../bindings/Playback";
 import type { RuleConfig } from "../bindings/RuleConfig";
+import type { ScenarioConfig } from "../bindings/ScenarioConfig";
 import { computeReadouts, type Sample } from "../lib/metrics";
+import { describeRunning } from "../lib/running";
+import { playheadAt } from "../lib/timeline";
 
 export function Readouts(props: {
   samples: readonly Sample[];
@@ -8,6 +12,11 @@ export function Readouts(props: {
   armed: boolean;
   /** False while disconnected: the numbers then stay at the last known state. */
   live: boolean;
+  playback: Playback | null;
+  /** `performance.now()` when `playback` arrived. */
+  playbackAt: number;
+  /** The loaded scenario, user or preset, when Vulna has one. */
+  scenario: ScenarioConfig | undefined;
 }) {
   // Windows slide even when no traffic arrives, but not while disconnected,
   // where sliding would make it look like traffic stopped.
@@ -20,7 +29,18 @@ export function Readouts(props: {
   });
 
   const r = createMemo(() => computeReadouts(props.samples, now()));
-  const active = () => props.rules.filter((rule) => rule.enabled).length;
+  /** What is running, read once a second with the rest. */
+  const running = createMemo(() => {
+    now();
+    const p = props.playback;
+    return describeRunning({
+      armed: props.armed,
+      rules: props.rules,
+      playback: p,
+      position: p ? playheadAt(p, props.playbackAt, performance.now()) : 0,
+      scenario: props.scenario,
+    });
+  });
 
   return (
     <div class="readouts" role="group" aria-label="Last seconds at a glance">
@@ -48,16 +68,8 @@ export function Readouts(props: {
       </div>
       <div class="ro">
         <span class="lbl">Running</span>
-        <span class="val txt">
-          {props.armed
-            ? `Manual, ${String(active())} module${active() === 1 ? "" : "s"}`
-            : "Nothing"}
-        </span>
-        <span class="sub">
-          {props.armed
-            ? "Rules from the rack, no scenario loaded"
-            : "SAFE: flip the ARM switch to apply the rack"}
-        </span>
+        <span class="val txt">{running().headline}</span>
+        <span class="sub">{running().detail}</span>
       </div>
     </div>
   );

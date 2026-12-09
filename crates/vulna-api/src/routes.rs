@@ -18,6 +18,7 @@ use crate::{
     error::ApiError,
     events::MissingExchange,
     har,
+    transfer::{self, ImportRequest},
     types::{
         ArmRequest, CaptureRequest, LoopRequest, MutatePreviewRequest, SeekRequest, ServerMessage,
         StartRequest, Status,
@@ -263,6 +264,55 @@ pub(crate) async fn delete_scenario(
         })
         .await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct ExportQuery {
+    #[serde(default)]
+    format: transfer::Format,
+}
+
+/// The scenario (a preset too) and the Rack rules it uses, as a file to download.
+pub(crate) async fn export_scenario(
+    State(state): State<AppState>,
+    ApiPath(id): ApiPath<String>,
+    ApiQuery(query): ApiQuery<ExportQuery>,
+) -> Result<impl IntoResponse, ApiError> {
+    let scenario = find_scenario(&state, &id)?;
+    let text = transfer::render(
+        &transfer::bundle(&scenario, &state.store.rules()),
+        query.format,
+    )?;
+    let content_type = match query.format {
+        transfer::Format::Toml => "application/toml; charset=utf-8",
+        transfer::Format::Json => "application/json",
+    };
+    let disposition = format!(
+        "attachment; filename=\"{}\"",
+        transfer::file_name(&id, query.format)
+    );
+    Ok((
+        [
+            (header::CONTENT_TYPE, content_type.to_owned()),
+            (header::CONTENT_DISPOSITION, disposition),
+            (header::CACHE_CONTROL, "no-store".to_owned()),
+        ],
+        text,
+    ))
+}
+
+/// Adds a scenario file and the Rack rules it uses, all or nothing.
+pub(crate) async fn import_scenario(
+    State(state): State<AppState>,
+    ApiJson(request): ApiJson<ImportRequest>,
+) -> Result<impl IntoResponse, ApiError> {
+    let bundle = transfer::parse(&request.text)?;
+    let rename = request.rename.unwrap_or(false);
+    let result = state
+        .store
+        .update(move |saved| transfer::import(saved, bundle, rename))
+        .await?;
+    Ok((StatusCode::CREATED, Json(result)))
 }
 
 fn read_only(id: &str) -> Result<(), ApiError> {
