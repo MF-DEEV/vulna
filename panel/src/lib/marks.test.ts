@@ -38,6 +38,21 @@ describe("scenario marks", () => {
     expect(addMark([], stopped, stopped)).toEqual([]);
   });
 
+  test("a rename while playing is no new start, and earlier marks follow it", () => {
+    const marks = addMark([], stopped, pb({ active: [0], at_ms: 1000 }));
+    const renamed = addMark(marks, pb({ active: [0] }), pb({ scenario: "commute", active: [0] }));
+    expect(renamed).toEqual([
+      { at_ms: 1000, scenario: "commute", active: [0], started: true, stopped: false },
+    ]);
+    // Another scenario taking over is a start.
+    const other = addMark(
+      marks,
+      pb({ active: [0] }),
+      pb({ scenario: "x", length_ms: 5, active: [] }),
+    );
+    expect(other.at(-1)).toMatchObject({ scenario: "x", started: true });
+  });
+
   test("old marks fall out of the window", () => {
     const marks = addMark([], stopped, pb({ active: [0], at_ms: 1000 }));
     const later = addMark(marks, pb({ active: [0] }), pb({ active: [1], at_ms: 90_000 }));

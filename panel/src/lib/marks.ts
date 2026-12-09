@@ -28,6 +28,19 @@ export function addMark(
 ): readonly ScenarioMark[] {
   const scenario = now.scenario ?? before?.scenario;
   if (!scenario) return marks;
+  // A rename while it plays: same run, new id. Earlier marks follow it.
+  if (
+    before?.scenario &&
+    now.scenario &&
+    now.scenario !== before.scenario &&
+    before.state !== "stopped" &&
+    now.state !== "stopped" &&
+    now.length_ms === before.length_ms &&
+    now.active.join() === before.active.join()
+  ) {
+    const renamed = now.scenario;
+    return marks.map((m) => (m.scenario === before.scenario ? { ...m, scenario: renamed } : m));
+  }
   const stopped = now.state === "stopped";
   const started = !stopped && (now.scenario !== before?.scenario || before.state === "stopped");
   const changed =

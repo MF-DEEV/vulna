@@ -290,7 +290,7 @@ export function ScenariosView(props: {
     if (!all().some((s) => s.id === id)) setPending({ to: id, from: null });
     const added = result.added_rules.length;
     const parts = [
-      `Imported ${scenarioLabel(result.scenario)}.`,
+      `Imported ${scenarioLabel(result.scenario)} as ${id}.`,
       added > 0
         ? `Added ${String(added)} Rack rule${added === 1 ? "" : "s"}, switched off: ${result.added_rules.map((r) => r.id).join(", ")}.`
         : "",
@@ -479,13 +479,19 @@ export function ScenariosView(props: {
                 <div class="sc-actions">
                   <a
                     class="btn ghost"
-                    href={exportUrl(s().id, "toml")}
+                    href={props.online ? exportUrl(s().id, "toml") : undefined}
+                    aria-disabled={props.online ? undefined : "true"}
                     download=""
                     title="The scenario and the Rack rules it uses, as vulna.toml tables"
                   >
                     Export TOML
                   </a>
-                  <a class="btn ghost" href={exportUrl(s().id, "json")} download="">
+                  <a
+                    class="btn ghost"
+                    href={props.online ? exportUrl(s().id, "json") : undefined}
+                    aria-disabled={props.online ? undefined : "true"}
+                    download=""
+                  >
                     JSON
                     <span class="sr-only"> export</span>
                   </a>

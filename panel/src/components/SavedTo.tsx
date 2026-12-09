@@ -11,6 +11,7 @@ export function SavedTo(props: { path: string | null }) {
           {" and are saved to "}
           <span class="mono path" title={props.path}>
             {name()}
+            <span class="sr-only"> ({props.path})</span>
           </span>
         </>
       ) : (

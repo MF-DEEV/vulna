@@ -1,4 +1,4 @@
-import { createMemo, createSignal, For, onCleanup, onMount, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, onCleanup, onMount, Show } from "solid-js";
 
 export interface Command {
   id: string;
@@ -37,6 +37,11 @@ export function CommandPalette(props: {
   const results = createMemo(() => matchCommands(props.commands, query()));
   // Results can shrink underneath (a command gets disabled), so keep in range.
   const activeIndex = () => Math.min(active(), Math.max(0, results().length - 1));
+  // Keep the highlighted command in view as the arrows move it.
+  createEffect(() => {
+    const id = results()[activeIndex()]?.id;
+    if (id) document.getElementById(`cmd-${id}`)?.scrollIntoView({ block: "nearest" });
+  });
 
   const open = () => {
     setQuery("");

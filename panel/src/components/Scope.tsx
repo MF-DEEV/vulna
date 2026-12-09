@@ -90,30 +90,12 @@ export function Scope(props: Props) {
       ctx.beginPath();
       ctx.rect(left, top, width, height);
       ctx.clip();
-      for (const e of points) {
-        const x = Math.round(u.valToPos(e.started_at_ms / 1000, "x", true));
-        if (x < left - 4 * px || x > left + width + 4 * px) continue;
-        const injectedError = e.applied.some((a) => a.module === "error");
-        const y = injectedError
-          ? top
-          : u.valToPos(Math.min(Y_MAX, Math.max(Y_MIN, e.total_ms)), "y", true);
-        const h = Math.max(base - y, 2 * px);
-        if (!isBroken(e)) {
-          ctx.fillStyle = passed;
-          ctx.fillRect(x, base - h, Math.max(1, Math.round(px)), h);
-          continue;
-        }
-        const w = 5 * px;
-        ctx.fillStyle = hatch ?? fg;
-        ctx.fillRect(x - 2 * px, base - h, w, h);
-        ctx.fillStyle = fg;
-        ctx.fillRect(x - 2 * px, base - h, w, 2 * px);
-      }
       // The canvas is in device pixels; uPlot scales its own axis text.
       ctx.font = `${String(Math.round(11 * px))}px ${mono}`;
       ctx.textBaseline = "top";
       // uPlot leaves its axis labels' alignment on the context.
       ctx.textAlign = "left";
+      // Marks go under the sticks, so labels never hide a request.
       // Newest first, so the latest change always gets its label. Labels go
       // on up to four rows; one that fits nowhere leaves just its line.
       const rows: [number, number][][] = [[], [], [], []];
@@ -142,6 +124,25 @@ export function Scope(props: Props) {
         ctx.fillRect(tx, ty, w, 15 * px);
         ctx.fillStyle = fg;
         ctx.fillText(text, tx + 3 * px, ty + 2 * px);
+      }
+      for (const e of points) {
+        const x = Math.round(u.valToPos(e.started_at_ms / 1000, "x", true));
+        if (x < left - 4 * px || x > left + width + 4 * px) continue;
+        const injectedError = e.applied.some((a) => a.module === "error");
+        const y = injectedError
+          ? top
+          : u.valToPos(Math.min(Y_MAX, Math.max(Y_MIN, e.total_ms)), "y", true);
+        const h = Math.max(base - y, 2 * px);
+        if (!isBroken(e)) {
+          ctx.fillStyle = passed;
+          ctx.fillRect(x, base - h, Math.max(1, Math.round(px)), h);
+          continue;
+        }
+        const w = 5 * px;
+        ctx.fillStyle = hatch ?? fg;
+        ctx.fillRect(x - 2 * px, base - h, w, h);
+        ctx.fillStyle = fg;
+        ctx.fillRect(x - 2 * px, base - h, w, 2 * px);
       }
       const sel = props.selected;
       if (sel) {

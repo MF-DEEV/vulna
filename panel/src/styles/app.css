@@ -291,6 +291,10 @@ ul {
   font-size: 22px;
   line-height: 38px;
 }
+.ro .val.txt,
+.ro .sub {
+  overflow-wrap: anywhere;
+}
 .ro .sub {
   font: 12px var(--f-mono);
   color: var(--muted);
@@ -1550,11 +1554,29 @@ input.fader:focus-visible {
 .sc-actions {
   flex-wrap: wrap;
 }
+.cmd-error {
+  position: fixed;
+  right: 16px;
+  bottom: 16px;
+  z-index: 20;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  max-width: min(480px, calc(100vw - 32px));
+  background: var(--panel);
+}
+.cmd-error .btn.small {
+  margin-top: 0;
+}
 .sc-actions a.btn {
   display: inline-flex;
   align-items: center;
   color: inherit;
   text-decoration: none;
+}
+.sc-actions a.btn[aria-disabled="true"] {
+  opacity: 0.5;
+  cursor: not-allowed;
 }
 .rack-head .path {
   font-size: 13px;

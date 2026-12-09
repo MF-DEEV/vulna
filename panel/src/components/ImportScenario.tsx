@@ -38,6 +38,10 @@ export function ImportScenario(props: {
       setError("Pick a file or paste one first.");
       return;
     }
+    if (text().length > MAX_FILE_BYTES) {
+      setError("That is over 1 MiB; a scenario file is much smaller.");
+      return;
+    }
     setBusy(true);
     const result = await api.importScenario({ text: text(), ...(rename ? { rename: true } : {}) });
     setBusy(false);
@@ -55,6 +59,8 @@ export function ImportScenario(props: {
 
   const read = async (input: HTMLInputElement) => {
     const file = input.files?.[0];
+    // Cleared, so picking the same file again reads it again.
+    input.value = "";
     if (!file) return;
     if (file.size > MAX_FILE_BYTES) {
       setError("That file is over 1 MiB; a scenario file is much smaller.");
@@ -90,8 +96,9 @@ export function ImportScenario(props: {
         </button>
       </div>
       <p class="hint" id="import-hint">
-        A file exported from Vulna, or [[scenario]] tables from a vulna.toml, in TOML or JSON. The
-        Rack rules it uses come along, switched off; they fire inside their blocks either way.
+        A file exported from Vulna, or a vulna.toml with one [[scenario]], in TOML or JSON. The Rack
+        rules it uses come along, switched off; they fire inside their blocks either way. Its other
+        settings stay out.
       </p>
       <label class="lbl import-l" for="import-file">
         File
