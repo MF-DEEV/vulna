@@ -7,7 +7,6 @@ Everything for 0.1.0 is in the repository: the binary, the panel, the docs, the 
 Open issues worth closing first, most important first:
 
 - [ ] [#42](https://github.com/MF-DEEV/vulna/issues/42): `rust-version` says 1.85, but the code needs 1.88. People on 1.85 to 1.87 get compile errors instead of a clear message. Raising it turns on clippy lints that need fixing in the same change.
-- [ ] [#45](https://github.com/MF-DEEV/vulna/issues/45): a flaky `vulna run` signal test, which would fail contributors' first PRs at random.
 - [ ] [#29](https://github.com/MF-DEEV/vulna/issues/29): Chromium is left running when Vulna is killed, which new users will run into.
 - [ ] [#40](https://github.com/MF-DEEV/vulna/issues/40): the panel doesn't show the LAN address and QR code for a phone, which the plan promises. The mobile guide works around it for now.
 - [ ] [#41](https://github.com/MF-DEEV/vulna/issues/41): Chromium records a phone at 1x, so the recording looks soft next to the live screen.
