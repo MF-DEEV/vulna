@@ -74,6 +74,11 @@ export interface Step {
   /** Where the spotlight moves once the step is done, to show what it did. */
   doneTarget?: readonly string[];
   illustration?: Illustration;
+  /**
+   * The view the step happens in. "Show me" opens it first, so the step works
+   * from wherever the viewer is, after Back too.
+   */
+  view?: TourSnapshot["view"];
   /** What "Show me" does, in order. Without it the step is read, not done. */
   show?: readonly Action[];
   /**
@@ -134,6 +139,7 @@ export const STEPS: readonly Step[] = [
   },
   {
     id: "rule",
+    view: "rack",
     chapter: "break",
     title: "Switch a rule on",
     body: "Each module in the Rack is a rule. Switch one on and it starts breaking matching requests.",
@@ -159,6 +165,7 @@ export const STEPS: readonly Step[] = [
   },
   {
     id: "sphere",
+    view: "monitor",
     chapter: "break",
     title: "Watch it break",
     body: "Each particle is a request. Red ones are requests a rule broke.",
@@ -172,6 +179,7 @@ export const STEPS: readonly Step[] = [
   },
   {
     id: "inspect",
+    view: "monitor",
     chapter: "break",
     title: "Open a broken request",
     body: "Pick a red row in the log. The drawer says what the upstream sent and what the app got.",
@@ -189,6 +197,7 @@ export const STEPS: readonly Step[] = [
   },
   {
     id: "device",
+    view: "device",
     chapter: "device",
     title: "See the app next to its traffic",
     body: "The Device view runs your app in its own Chromium and records it, next to the log.",
@@ -209,11 +218,13 @@ export const STEPS: readonly Step[] = [
   },
   {
     id: "rewind",
+    view: "device",
     chapter: "device",
     title: "Rewind to a broken request",
     body: "Pick a red row. The recording jumps to the moment that request came back.",
     target: ["#log .rows .row.hit", "#log .rows .row", "#log"],
     show: [
+      { kind: "click", target: "#tab-device", fallback: "show-device" },
       { kind: "wait", ms: 1500 },
       { kind: "click", target: "#log .rows .row.hit", fallback: "pick-broken" },
       { kind: "settle", ms: 4000 },
@@ -225,6 +236,7 @@ export const STEPS: readonly Step[] = [
   },
   {
     id: "scenario",
+    view: "scenarios",
     chapter: "device",
     title: "Play a scenario",
     body: "A scenario changes the rules over time. Subway tunnel: good signal, 10 s of nothing, then slow 3G.",

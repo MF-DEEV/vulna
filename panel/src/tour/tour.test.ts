@@ -38,6 +38,23 @@ describe("steps", () => {
     expect(chapters).toEqual(CHAPTERS.map((c) => c.id));
   });
 
+  test("Show me opens a step's view first, so it works after Back", () => {
+    const withView = STEPS.filter((s) => s.view);
+    expect(withView.map((s) => s.id)).toEqual([
+      "rule",
+      "sphere",
+      "inspect",
+      "device",
+      "rewind",
+      "scenario",
+    ]);
+    for (const step of withView) {
+      const first = step.show?.[0];
+      const opens = first?.kind === "click" ? [first.target, first.fallback] : [];
+      expect(opens, step.id).toEqual([`#tab-${step.view ?? ""}`, `show-${step.view ?? ""}`]);
+    }
+  });
+
   test("every step that does something has a check and a target", () => {
     for (const step of STEPS.filter((s) => s.show)) {
       expect(step.done, step.id).toBeDefined();
