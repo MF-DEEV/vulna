@@ -592,3 +592,8 @@
     font-size: var(--fs-stat);
   }
 }
+.vulna-mark {
+  display: block;
+  width: auto;
+  filter: var(--glow-mark);
+}

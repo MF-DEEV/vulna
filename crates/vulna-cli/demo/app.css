@@ -154,10 +154,10 @@ a {
   min-height: var(--touch);
   text-decoration: none;
 }
-.brand svg {
-  width: 24px;
-  height: 24px;
-  color: var(--accent);
+.brand .logo {
+  display: block;
+  width: auto;
+  height: 34px;
   filter: var(--glow-mark);
 }
 .brand-name {
@@ -167,10 +167,6 @@ a {
   margin: 0;
   font-size: inherit;
   font-weight: inherit;
-}
-.wordmark {
-  font: 500 22px/1 var(--f-sans);
-  letter-spacing: -0.03em;
 }
 .chip {
   font: 400 11px/1 var(--f-mono);

@@ -1,4 +1,11 @@
-# Vulna
+<h1 align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/brand/vulna-logo-readme.svg" />
+    <img alt="Vulna" src="docs/brand/vulna-logo-readme-light.svg" width="380" />
+  </picture>
+</h1>
+
+<p align="center"><a href="https://vulna.vercel.app">vulna.vercel.app</a></p>
 
 Vulna breaks your app's API traffic on purpose, so you can watch what the app does with slow, failing and garbled responses.
 
@@ -256,7 +263,7 @@ Early development. Nothing is released yet, and the CLI, the config format and t
 
 ## Development
 
-The Rust workspace lives in `crates/`, the panel (SolidJS, managed with bun) in `panel/`, the test helpers (a bun workspace) in `packages/`, a test shop in `examples/shop` that the end-to-end tests and most recordings break ([Halftone](examples/shop/README.md), with five bugs to find), a landing page proposal in `site/`, and the scripts that record this README's demos in `scripts/demos`.
+The Rust workspace lives in `crates/`, the panel (SolidJS, managed with bun) in `panel/`, the test helpers (a bun workspace) in `packages/`, a test shop in `examples/shop` that the end-to-end tests and most recordings break ([Halftone](examples/shop/README.md), with five bugs to find), the landing page in `site/`, the scripts that record this README's demos in `scripts/demos`, and the logo with the script that draws it in `docs/brand` and `scripts/brand`.
 
 ```
 cargo fmt --check

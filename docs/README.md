@@ -1,3 +1,10 @@
+<p>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="brand/vulna-logo-readme.svg" />
+    <img alt="Vulna" src="brand/vulna-logo-readme-light.svg" width="260" />
+  </picture>
+</p>
+
 # Vulna documentation
 
 Start with [Getting started](getting-started.md). It takes you from building Vulna to a first broken request, and `vulna --demo` lets you try it before your own app is connected.

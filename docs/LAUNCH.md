@@ -75,11 +75,10 @@ The plan promises `npx vulna --target https://api.example.com`. The way Biome an
 
 ## 7. Deploy the landing page
 
-- [ ] Decide where it lives (Cloudflare Pages, Netlify, GitHub Pages or Vercel all serve a static folder) and under which account.
-- [ ] Register the domain. vulna.io and vulna.sh were free on 2026-12-08.
-- [ ] Build: `cd site && bun install && bun run build`, then upload `site/dist/`. The asset paths are relative, so a subpath works too. The build reads the panel's tokens and `docs/media`, so a host that builds it needs the whole repository, not only `site/`.
-- [ ] Work through the polish in section 1 first.
-- [ ] Link it from the repository's About box and the README.
+- [x] Host it: Vercel, the `vulna` project on the mf-deev account, at https://vulna.vercel.app (since 2026-12-10). How to deploy a new build is in `site/README.md`.
+- [ ] Register the domain. vulna.io and vulna.sh were free on 2026-12-08. Add it to the Vercel project and build with `SITE_URL` set to it, so the link previews point there.
+- [ ] Work through the polish in section 1.
+- [x] Link it from the repository's About box and the README.
 
 ## 8. Posts
 
