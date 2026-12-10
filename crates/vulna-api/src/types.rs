@@ -40,6 +40,9 @@ pub struct Status {
     pub upstreams: Vec<UpstreamInfo>,
     /// The frontend the Device view frames; `null` without `--frontend`.
     pub frontend: Option<FrontendInfo>,
+    /// Whether Vulna runs with `--demo`: the built-in demo app is the
+    /// upstream and the frontend, and nothing is saved.
+    pub demo: bool,
     /// File that rule and scenario changes are written to; `null` when saving
     /// is off.
     pub config_path: Option<String>,

@@ -816,3 +816,145 @@ fn without_run_vulna_serves_until_stopped() {
     assert_eq!(status.code(), Some(0), "{banner}{stderr}");
     assert!(stderr.contains("vulna: stopped"), "{stderr}");
 }
+
+/// A GET over a connection of its own, as a browser asks for a page: the
+/// status line and the body.
+fn get(addr: &str, path: &str) -> (String, String) {
+    let mut stream = TcpStream::connect(addr).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .unwrap();
+    write!(
+        stream,
+        "GET {path} HTTP/1.1\r\nhost: {addr}\r\naccept: text/html,*/*\r\nconnection: close\r\n\r\n"
+    )
+    .unwrap();
+    let mut response = String::new();
+    stream.read_to_string(&mut response).unwrap();
+    let (head, body) = response.split_once("\r\n\r\n").unwrap_or((&response, ""));
+    (
+        head.lines().next().unwrap_or("").to_owned(),
+        body.to_owned(),
+    )
+}
+
+/// `localhost:PORT` from a banner line such as `  proxy     http://localhost:PORT`.
+fn banner_addr(banner: &str, label: &str) -> String {
+    let line = banner
+        .lines()
+        .find(|line| line.trim_start().starts_with(label))
+        .unwrap_or_else(|| panic!("no {label} in {banner}"));
+    let url = line.split_whitespace().nth(1).unwrap();
+    url.strip_prefix("http://")
+        .unwrap()
+        .replace("localhost", "127.0.0.1")
+}
+
+#[test]
+fn demo_serves_its_own_app_and_saves_nothing() {
+    let dir = temp_dir("demo");
+    let mut command = Command::new(env!("CARGO_BIN_EXE_vulna"));
+    strip_vulna_env(&mut command);
+    // A shell set up for a real app can still try the demo.
+    let mut child = command
+        .env("VULNA_TARGET", "http://127.0.0.1:9")
+        .env("VULNA_CONFIG", "missing.toml")
+        .current_dir(&dir.0)
+        .args([
+            "--demo",
+            "-q",
+            "-p",
+            "0",
+            "--panel-port",
+            "0",
+            "--frontend-port",
+            "0",
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdout = BufReader::new(child.stdout.take().unwrap());
+    let mut banner = String::new();
+    while !banner.contains("rules ") {
+        assert!(stdout.read_line(&mut banner).unwrap() > 0, "{banner}");
+    }
+    assert!(
+        banner.contains("demo      built-in demo app, nothing is saved"),
+        "{banner}"
+    );
+    assert!(
+        banner.contains("(demo)"),
+        "the upstream is the demo: {banner}"
+    );
+    assert!(banner.contains("saving    off"), "{banner}");
+    let proxy = banner_addr(&banner, "proxy");
+    let panel = banner_addr(&banner, "panel");
+    let frontend = banner_addr(&banner, "frontend");
+
+    let (status, body) = get(&panel, "/api/status");
+    assert!(status.contains(" 200"), "{status}");
+    let status: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(status["demo"], true);
+    assert_eq!(status["config_path"], Value::Null);
+    assert_eq!(status["upstreams"][0]["name"], "demo");
+    assert!(status["frontend"]["url"].is_string());
+
+    let (status, body) = get(&proxy, "/api/items");
+    assert!(status.contains(" 200"), "{status}");
+    assert!(body.contains("Orbit lamp"), "{body}");
+    let (status, body) = get(&frontend, "/");
+    assert!(status.contains(" 200"), "{status}");
+    assert!(body.contains("Vulna demo app"), "{body}");
+    assert!(body.contains("/__vulna/frame.js"), "served as a frontend");
+    let (_, body) = get(&frontend, "/config.json");
+    let config: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(
+        config["proxy_port"].as_u64().unwrap().to_string(),
+        proxy.rsplit(':').next().unwrap()
+    );
+
+    // The demo's own visitors keep the log busy without a browser open.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let (_, body) = get(&panel, "/api/report");
+        let report: Value = serde_json::from_str(&body).unwrap();
+        if report["totals"]["requests"].as_u64().unwrap_or(0) >= 3 {
+            break;
+        }
+        assert!(Instant::now() < deadline, "no traffic of its own: {report}");
+        std::thread::sleep(Duration::from_millis(200));
+    }
+
+    // Edits stay in memory: a new rule writes no vulna.toml.
+    let mut stream = TcpStream::connect(&panel).unwrap();
+    let rule = r#"{"id":"slow-all","module":"latency","delay_ms":5}"#;
+    write!(
+        stream,
+        "POST /api/rules HTTP/1.1\r\nhost: {panel}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{rule}",
+        rule.len()
+    )
+    .unwrap();
+    let mut response = String::new();
+    stream.read_to_string(&mut response).unwrap();
+    assert!(response.starts_with("HTTP/1.1 201"), "{response}");
+
+    Command::new("kill")
+        .args(["-TERM", &child.id().to_string()])
+        .status()
+        .unwrap();
+    let exit = wait(&mut child, Duration::from_secs(15));
+    let mut stderr = String::new();
+    child
+        .stderr
+        .take()
+        .unwrap()
+        .read_to_string(&mut stderr)
+        .unwrap();
+    assert_eq!(exit.code(), Some(0), "{stderr}");
+    assert!(
+        std::fs::read_dir(&dir.0).unwrap().next().is_none(),
+        "the demo leaves the folder empty"
+    );
+}

@@ -49,6 +49,10 @@ The first release: a local reverse proxy and web panel for breaking an app's API
 - The iOS Simulator is view-only, and a physical iPhone isn't supported.
 - The control API has no authentication. Keep it on `127.0.0.1`.
 
+### Demo
+
+- `vulna --demo` starts a small demo app inside Vulna: a JSON API and a page that calls it through the proxy, with requests of its own every second or so and six rules to switch on. It needs no config, and nothing is saved.
+
 ### Elsewhere in the repository
 
 - Halftone, a demo shop to break, in `examples/shop`, with its own `vulna.toml` and five bugs to find.

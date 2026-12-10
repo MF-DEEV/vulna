@@ -86,7 +86,7 @@ if (unknown.length > 0) {
 const out: string[] = [
   "## Panel",
   "",
-  "The panel the binary serves is built from these npm packages and fonts.",
+  "The panel the binary serves is built from these npm packages and fonts. The demo app (`vulna --demo`) uses the same Geist fonts.",
   "",
 ];
 for (const name of BUNDLED) {

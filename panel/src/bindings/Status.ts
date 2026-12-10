@@ -19,6 +19,11 @@ run_id: number, armed: boolean, proxy_url: string, upstreams: Array<UpstreamInfo
  */
 frontend: FrontendInfo | null, 
 /**
+ * Whether Vulna runs with `--demo`: the built-in demo app is the
+ * upstream and the frontend, and nothing is saved.
+ */
+demo: boolean, 
+/**
  * File that rule and scenario changes are written to; `null` when saving
  * is off.
  */

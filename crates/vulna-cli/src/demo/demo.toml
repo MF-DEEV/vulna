@@ -1,0 +1,62 @@
+# The rules `vulna --demo` starts with, all switched off. Arm Vulna, switch
+# one on in the Rack and watch what the demo app does.
+
+[capture]
+enabled = true
+
+# The list takes its time: skeletons, then the items.
+[[rule]]
+id = "slow-items"
+module = "latency"
+method = "GET"
+path = "/api/items"
+delay_ms = 1800
+jitter_ms = 400
+enabled = false
+
+# The list fails: an error with Try again.
+[[rule]]
+id = "items-500"
+module = "error"
+method = "GET"
+path = "/api/items"
+status = 500
+enabled = false
+
+# An item that never answers: the app stops waiting after 8 s.
+[[rule]]
+id = "item-hang"
+module = "drop"
+method = "GET"
+path = "/api/items/*"
+mode = "hang"
+enabled = false
+
+# Half the orders fail.
+[[rule]]
+id = "orders-503"
+module = "error"
+method = "POST"
+path = "/api/orders"
+status = 503
+probability = 50
+enabled = false
+
+# Some images go missing.
+[[rule]]
+id = "images-404"
+module = "error"
+method = "GET"
+path = "/api/images/*"
+status = 404
+probability = 40
+enabled = false
+
+# The numbers come back with nulls and wrong types.
+[[rule]]
+id = "stats-junk"
+module = "mutate"
+method = "GET"
+path = "/api/stats"
+mutations = ["null", "wrong_type"]
+enabled = false

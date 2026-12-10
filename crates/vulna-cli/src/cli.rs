@@ -6,7 +6,10 @@ use std::{
 };
 
 use anyhow::Context as _;
-use clap::{Args, Parser, Subcommand};
+use clap::{
+    Args, CommandFactory as _, FromArgMatches as _, Parser, Subcommand, error::ErrorKind,
+    parser::ValueSource,
+};
 use vulna_core::{Config, UpstreamConfig};
 
 use crate::run::{Check, ReportTarget};
@@ -22,6 +25,51 @@ pub(crate) struct Cli {
 
     #[command(subcommand)]
     pub(crate) command: Option<Command>,
+}
+
+impl Cli {
+    /// Parses the command line, or prints why it can't and exits.
+    pub(crate) fn from_env() -> Self {
+        Self::try_from_args(std::env::args_os()).unwrap_or_else(|err| err.exit())
+    }
+
+    /// `--demo` stands alone: a `--target`, `--frontend` or `--config` on the
+    /// command line is refused, and the same settings coming from the
+    /// environment (`VULNA_TARGET` and so on) are left out, so a shell set up
+    /// for a real app can still try the demo.
+    pub(crate) fn try_from_args<I, T>(args: I) -> Result<Self, clap::Error>
+    where
+        I: IntoIterator<Item = T>,
+        T: Into<OsString> + Clone,
+    {
+        let mut command = Self::command();
+        let matches = command.try_get_matches_from_mut(args)?;
+        let mut cli = Self::from_arg_matches(&matches).map_err(|err| err.format(&mut command))?;
+        if cli.options.demo {
+            let given = |id: &str| {
+                matches.value_source(id) == Some(ValueSource::CommandLine)
+                    || matches.subcommand().is_some_and(|(_, sub)| {
+                        sub.value_source(id) == Some(ValueSource::CommandLine)
+                    })
+            };
+            for (id, flag) in [
+                ("target", "--target <URL>"),
+                ("frontend", "--frontend <URL>"),
+                ("config", "--config <PATH>"),
+            ] {
+                if given(id) {
+                    return Err(command.error(
+                        ErrorKind::ArgumentConflict,
+                        format!("the argument '--demo' cannot be used with '{flag}'"),
+                    ));
+                }
+            }
+            cli.options.target = None;
+            cli.options.frontend = None;
+            cli.options.config = None;
+        }
+        Ok(cli)
+    }
 }
 
 #[derive(Debug, Subcommand)]
@@ -114,6 +162,13 @@ fn parse_duration(s: &str) -> Result<Duration, String> {
     reason = "each flag is an independent switch"
 )]
 pub(crate) struct Options {
+    /// Try Vulna without an app of your own: a small demo app starts inside
+    /// Vulna, with traffic of its own and a few rules to switch on. Nothing
+    /// is read from or saved to a config file, and --target, --frontend and
+    /// --config can't be used with it.
+    #[arg(global = true, long)]
+    pub(crate) demo: bool,
+
     #[arg(
         global = true,
         short,
@@ -212,6 +267,9 @@ pub(crate) struct Options {
 impl Options {
     /// The config file that will be read, if any.
     pub(crate) fn config_source(&self) -> Option<&Path> {
+        if self.demo {
+            return None;
+        }
         match &self.config {
             Some(path) => Some(path),
             None => Path::new(DEFAULT_CONFIG)
@@ -222,9 +280,9 @@ impl Options {
 
     /// Where rule and scenario edits are saved: the loaded config file, or
     /// `./vulna.toml`, which is created on the first edit. `None` with
-    /// `--no-save`.
+    /// `--no-save` or `--demo`.
     pub(crate) fn save_path(&self) -> Option<PathBuf> {
-        if self.no_save {
+        if self.no_save || self.demo {
             return None;
         }
         Some(
@@ -234,12 +292,15 @@ impl Options {
     }
 
     /// Loads the config file (if any) and applies command-line overrides.
-    pub(crate) fn resolve_config(&self) -> anyhow::Result<Config> {
-        let mut config = match self.config_source() {
-            Some(path) => {
+    /// With `--demo`, `demo` is where the demo app listens, and the demo's
+    /// own config takes the file's place.
+    pub(crate) fn resolve_config(&self, demo: Option<&str>) -> anyhow::Result<Config> {
+        let mut config = match (demo, self.config_source()) {
+            (Some(url), _) => demo_config(url)?,
+            (None, Some(path)) => {
                 Config::load(path).with_context(|| format!("invalid config {}", path.display()))?
             }
-            None => Config::default(),
+            (None, None) => Config::default(),
         };
         self.apply(&mut config);
         config.validate()?;
@@ -318,6 +379,20 @@ impl Options {
     }
 }
 
+/// The demo's rules, with the demo app as the upstream at `/` and as the
+/// frontend.
+fn demo_config(url: &str) -> anyhow::Result<Config> {
+    let mut config = Config::from_toml(crate::demo::CONFIG).context("invalid demo config")?;
+    config.upstreams.push(UpstreamConfig {
+        name: crate::demo::UPSTREAM.to_owned(),
+        url: url.to_owned(),
+        prefix: "/".to_owned(),
+        strip_prefix: false,
+    });
+    config.frontend.url = Some(url.to_owned());
+    Ok(config)
+}
+
 /// Paths named in the config or on the command line have to exist.
 fn check_device_paths(config: &vulna_core::Config) -> anyhow::Result<()> {
     let named = [
@@ -370,7 +445,7 @@ mod tests {
     use super::*;
 
     fn parse(args: &[&str]) -> Options {
-        Cli::try_parse_from(std::iter::once("vulna").chain(args.iter().copied()))
+        Cli::try_from_args(std::iter::once("vulna").chain(args.iter().copied()))
             .unwrap()
             .options
     }
@@ -463,6 +538,57 @@ mod tests {
             Some(PathBuf::from("team.toml"))
         );
         assert_eq!(parse(&["-c", "team.toml", "--no-save"]).save_path(), None);
+    }
+
+    #[test]
+    fn demo_stands_alone() {
+        let parse_err = |args: &[&str]| {
+            Cli::try_from_args(std::iter::once("vulna").chain(args.iter().copied()))
+                .unwrap_err()
+                .kind()
+        };
+        for other in [
+            ["--target", "http://localhost:3000"],
+            ["--frontend", "http://localhost:5173"],
+            ["-c", "team.toml"],
+        ] {
+            let mut args = vec!["--demo"];
+            args.extend(other);
+            assert_eq!(
+                parse_err(&args),
+                clap::error::ErrorKind::ArgumentConflict,
+                "{args:?}"
+            );
+        }
+        assert_eq!(
+            parse_err(&["run", "--demo", "-t", "http://x", "--duration", "1s"]),
+            clap::error::ErrorKind::ArgumentConflict
+        );
+        let options = parse(&["--demo", "-p", "0", "--arm"]);
+        assert!(options.demo);
+        assert_eq!(options.save_path(), None, "the demo never saves");
+        assert_eq!(options.config_source(), None, "nor reads vulna.toml");
+        let run = Cli::try_from_args(["vulna", "run", "--demo", "--duration", "1s"]).unwrap();
+        assert!(run.options.demo, "works with run too");
+    }
+
+    #[test]
+    fn demo_config_points_at_the_demo_app() {
+        let options = parse(&["--demo", "-p", "0", "--panel-port", "0", "--arm"]);
+        let config = options
+            .resolve_config(Some("http://127.0.0.1:4321"))
+            .unwrap();
+        assert_eq!(config.upstreams.len(), 1);
+        assert_eq!(config.upstreams[0].name, "demo");
+        assert_eq!(config.upstreams[0].prefix, "/");
+        assert_eq!(config.upstreams[0].url, "http://127.0.0.1:4321");
+        assert_eq!(
+            config.frontend.url.as_deref(),
+            Some("http://127.0.0.1:4321")
+        );
+        assert!(config.armed, "flags still apply");
+        assert!(config.rules.len() >= 5);
+        assert!(config.rules.iter().all(|rule| !rule.enabled));
     }
 
     #[test]

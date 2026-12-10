@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="dark" />
+    <title>Vulna demo app</title>
+    <link rel="stylesheet" href="/app.css" />
+    <script type="module" src="/app.js"></script>
+  </head>
+  <body>
+    <header class="top">
+      <a class="brand" href="#">
+        <svg
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.4"
+          aria-hidden="true"
+        >
+          <path d="M9 3h6M10 3v6.5L4.6 18.4A1.7 1.7 0 0 0 6 21h12a1.7 1.7 0 0 0 1.4-2.6L14 9.5V3" />
+          <path d="M7.5 15h9" />
+        </svg>
+        <h1 class="brand-name">
+          <span class="wordmark">vulna</span> <span class="chip">demo app</span>
+        </h1>
+      </a>
+      <p class="via mono" id="via">connecting</p>
+    </header>
+
+    <main id="main">
+      <section class="stats frame" aria-labelledby="stats-title">
+        <h2 id="stats-title" class="visually-hidden">Numbers</h2>
+        <div class="stat">
+          <span class="label">Orders</span>
+          <span class="numeral" id="stat-orders">0</span>
+        </div>
+        <div class="stat">
+          <span class="label">In stock</span>
+          <span class="numeral" id="stat-stock">0</span>
+        </div>
+        <div class="stat">
+          <span class="label">Up for</span>
+          <span class="numeral" id="stat-uptime">0:00</span>
+        </div>
+        <p class="call mono" id="stats-call"></p>
+      </section>
+
+      <section class="view" id="view"></section>
+      <p class="visually-hidden" id="announce" role="status" aria-live="polite"></p>
+    </main>
+
+    <footer class="foot mono">
+      Every call goes through Vulna. Switch a rule on in the panel and watch this page.
+    </footer>
+  </body>
+</html>
