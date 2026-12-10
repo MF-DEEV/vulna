@@ -81,6 +81,9 @@ pub struct ProxyInfo {
     pub proxy_url: String,
     pub upstreams: Vec<UpstreamInfo>,
     pub frontend: Option<FrontendInfo>,
+    /// Whether this is `vulna --demo`, with the built-in demo app as the
+    /// upstream and the frontend.
+    pub demo: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -179,6 +182,7 @@ impl AppState {
             proxy_url: self.info.proxy_url.clone(),
             upstreams: self.info.upstreams.clone(),
             frontend: self.info.frontend.clone(),
+            demo: self.info.demo,
             config_path: self.store.path().map(|p| p.display().to_string()),
             capture: self.engine.capture(),
             playback: self.player.playback(),

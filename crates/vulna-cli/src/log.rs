@@ -31,6 +31,8 @@ pub(crate) struct Banner<'a> {
     pub(crate) scenarios: usize,
     pub(crate) config: Option<&'a Path>,
     pub(crate) save: Option<&'a Path>,
+    /// Whether this is `vulna --demo`.
+    pub(crate) demo: bool,
 }
 
 /// Prints the banner to stdout, or to stderr where stdout belongs to
@@ -87,6 +89,9 @@ pub(crate) fn banner(b: &Banner<'_>, to_stderr: bool) {
     }
     if b.device.ios.available {
         let _ = writeln!(out, "  ios       Xcode's simctl (view-only)");
+    }
+    if b.demo {
+        let _ = writeln!(out, "  demo      built-in demo app, nothing is saved");
     }
     if let Some(path) = b.config {
         let _ = writeln!(out, "  config    {}", path.display());

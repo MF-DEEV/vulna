@@ -2001,6 +2001,7 @@ dependencies = [
  "jiff",
  "rust-embed",
  "rustix",
+ "serde",
  "serde_json",
  "tokio",
  "tokio-util",

@@ -10,7 +10,7 @@ use vulna_core::{Engine, EventSink, Tee};
 use vulna_device::{Device, DeviceOptions};
 use vulna_proxy::{Frontend, Proxy, Upstreams};
 
-use crate::{cli::Options, log, panel};
+use crate::{cli::Options, demo::Demo, log, panel};
 
 /// How long open panel and frontend requests get to finish after Ctrl-C.
 const PANEL_DRAIN: Duration = Duration::from_secs(5);
@@ -28,6 +28,8 @@ pub(crate) struct Session {
     proxy: JoinHandle<anyhow::Result<()>>,
     panel: JoinHandle<anyhow::Result<()>>,
     frontend: Option<JoinHandle<anyhow::Result<()>>>,
+    /// The demo app, with `--demo`.
+    demo: Option<JoinHandle<anyhow::Result<()>>>,
 }
 
 impl std::fmt::Debug for Session {
@@ -56,10 +58,10 @@ impl Session {
         save: Option<PathBuf>,
         run: bool,
     ) -> anyhow::Result<Self> {
-        let config = options.resolve_config()?;
+        let (config, demo) = config(options).await?;
         let upstreams = Upstreams::new(&config.upstreams).map_err(|e| match e {
             vulna_proxy::UpstreamError::Empty => anyhow::anyhow!(
-                "no upstream configured: pass --target <URL> or add an [[upstream]] to vulna.toml"
+                "no upstream configured: pass --target <URL>, add an [[upstream]] to vulna.toml, or try vulna --demo"
             ),
             other => other.into(),
         })?;
@@ -89,6 +91,7 @@ impl Session {
                 &proxy,
                 &proxy_addr,
                 frontend.as_ref().map(|(f, _, addr)| (f, addr)),
+                demo.is_some(),
             ),
             save.clone(),
             config.scenarios.clone(),
@@ -109,6 +112,7 @@ impl Session {
                 scenarios: config.scenarios.len(),
                 config: options.config_source(),
                 save: save.as_deref(),
+                demo: demo.is_some(),
             },
             run,
         );
@@ -145,6 +149,8 @@ impl Session {
             })
         };
 
+        let demo = demo.map(|demo| demo.spawn(proxy_addr, &shutdown));
+
         Ok(Self {
             state,
             proxy_addr,
@@ -155,6 +161,7 @@ impl Session {
             proxy,
             panel,
             frontend,
+            demo,
         })
     }
 
@@ -177,10 +184,26 @@ impl Session {
             Some(task) => drained(task, "frontend").await,
             None => Ok(()),
         };
+        let demo_result = match self.demo {
+            Some(task) => drained(task, "demo app").await,
+            None => Ok(()),
+        };
         proxy_result?;
         panel_result?;
-        frontend_result
+        frontend_result?;
+        demo_result
     }
+}
+
+/// The config, and with `--demo` the demo app it points at.
+async fn config(options: &Options) -> anyhow::Result<(vulna_core::Config, Option<Demo>)> {
+    let demo = if options.demo {
+        Some(Demo::bind().await?)
+    } else {
+        None
+    };
+    let config = options.resolve_config(demo.as_ref().map(Demo::url).as_deref())?;
+    Ok((config, demo))
 }
 
 /// The frontend for the Device view, when one is configured.
@@ -237,6 +260,7 @@ fn proxy_info(
     proxy: &Proxy,
     proxy_addr: &SocketAddr,
     frontend: Option<(&Frontend, &SocketAddr)>,
+    demo: bool,
 ) -> ProxyInfo {
     ProxyInfo {
         proxy_url: format!("http://{}", log::display_addr(proxy_addr)),
@@ -255,6 +279,7 @@ fn proxy_info(
             upstream: frontend.upstream().url(),
             url: format!("http://{addr}"),
         }),
+        demo,
     }
 }
 

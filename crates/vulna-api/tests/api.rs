@@ -71,6 +71,7 @@ impl Api {
                     upstream: "http://localhost:5173".into(),
                     url: "http://localhost:8070".into(),
                 }),
+                demo: false,
             },
             config.clone(),
             Vec::new(),
@@ -159,6 +160,7 @@ async fn reports_status_and_toggles_arm() {
     assert_eq!(body["upstreams"][0]["name"], "api");
     assert_eq!(body["frontend"]["upstream"], "http://localhost:5173");
     assert_eq!(body["frontend"]["url"], "http://localhost:8070");
+    assert_eq!(body["demo"], false);
     assert!(
         body["config_path"]
             .as_str()

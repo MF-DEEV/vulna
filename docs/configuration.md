@@ -85,7 +85,7 @@ status = 503
 `--target` replaces the upstream mounted at `/`, or adds one. Vulna needs at least one upstream, from either place, and says so when it has none:
 
 ```
-Error: no upstream configured: pass --target <URL> or add an [[upstream]] to vulna.toml
+Error: no upstream configured: pass --target <URL>, add an [[upstream]] to vulna.toml, or try vulna --demo
 ```
 
 Vulna talks to `https` upstreams over TLS with your system's certificates. Your app talks to Vulna over plain HTTP: Vulna doesn't terminate TLS or intercept HTTPS.
@@ -107,6 +107,7 @@ When you change a rule or a scenario in the panel (or through the control API), 
 
 | Flag | Variable | |
 |---|---|---|
+| `--demo` | | try Vulna on its built-in demo app instead of your own. It can't be combined with `--target`, `--frontend` or `--config`, and leaves out `VULNA_TARGET`, `VULNA_FRONTEND` and `VULNA_CONFIG`. Nothing is read from or saved to `vulna.toml`, and the demo's own requests count in a `vulna run` report |
 | `-t`, `--target <URL>` | `VULNA_TARGET` | the upstream at `/` |
 | `-c`, `--config <PATH>` | `VULNA_CONFIG` | the config file. `./vulna.toml` when it exists |
 | `-p`, `--port <PORT>` | `VULNA_PORT` | the proxy's port |
