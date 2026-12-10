@@ -217,6 +217,9 @@
   --z-top: 10;
   --z-toast: 20;
   --z-skip: 30;
+  /* The tour floats over the top bar and the drawer, under toasts, the skip
+     link and the command palette (top layer). */
+  --z-tour: 15;
 }
 
 @media (max-width: 720px) {

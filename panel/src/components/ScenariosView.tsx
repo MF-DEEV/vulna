@@ -7,14 +7,23 @@ import {
   IconPlayerPause,
   IconPlus,
 } from "@tabler/icons-solidjs";
-import { createEffect, createMemo, createSignal, For, on, onCleanup, Show } from "solid-js";
+import {
+  createEffect,
+  createMemo,
+  createSignal,
+  For,
+  on,
+  onCleanup,
+  onMount,
+  Show,
+} from "solid-js";
 import type { Playback } from "../bindings/Playback";
 import type { RuleConfig } from "../bindings/RuleConfig";
 import type { ScenarioConfig } from "../bindings/ScenarioConfig";
 import type { ImportResult } from "../bindings/ImportResult";
 import { api, exportUrl } from "../lib/api";
 import type { EventFeed } from "../lib/feed";
-import { focusById } from "../lib/focus";
+import { focusById, onRequest, OPEN_SCENARIO } from "../lib/focus";
 import type { Scenarios } from "../lib/scenarios";
 import {
   addBlock,
@@ -278,6 +287,13 @@ export function ScenariosView(props: {
     else focusById("tl-add-network");
   };
 
+  onMount(() => {
+    onCleanup(
+      onRequest(OPEN_SCENARIO, (detail) => {
+        if (typeof detail === "string") select(detail);
+      }),
+    );
+  });
   const select = (id: string) => {
     setSelectedId(id);
     setSelectedBlock(null);
@@ -411,6 +427,7 @@ export function ScenariosView(props: {
         <button
           type="button"
           class="sc-item"
+          data-tour={`scenario-${s.id}`}
           classList={{ live: playing() === "playing" }}
           aria-current={selectedId() === s.id ? "true" : undefined}
           onClick={() => {

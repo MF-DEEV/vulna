@@ -30,6 +30,7 @@ import type { ScreenshotInfo } from "../bindings/ScreenshotInfo";
 import { api } from "../lib/api";
 import { cornerRadius, fitScale, presetInfo, type Preset, type Size } from "../lib/device";
 import { formatClock } from "../lib/events";
+import { onRequest, START_DEVICE } from "../lib/focus";
 import {
   browserAddress,
   frameUrl,
@@ -436,6 +437,16 @@ export function DeviceScreen(props: {
     setBusy(false);
     setError(r.ok ? null : r.message);
   };
+  // The tour's "Show me", when the Start button is out of reach.
+  onMount(() => {
+    onCleanup(
+      onRequest(START_DEVICE, () => {
+        const blocked =
+          busy() || !props.online || busyElsewhere() || !ready() || (phone() && !picked());
+        if (!blocked && !(mine() && running())) void start();
+      }),
+    );
+  });
   const stop = async () => {
     setBusy(true);
     const r = await api.stopBrowser();
@@ -607,6 +618,7 @@ export function DeviceScreen(props: {
             <button
               type="button"
               class="btn accent"
+              data-tour="device-start"
               disabled={
                 busy() || !props.online || busyElsewhere() || !ready() || (phone() && !picked())
               }

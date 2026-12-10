@@ -1,0 +1,594 @@
+/*
+ * The first-run tour (src/tour): a spotlight cut out of a light scrim, a card
+ * in the panel's own frame, and a cursor. Everything lets clicks through but
+ * the card. Motion here is CSS transitions and keyframes, which the global
+ * reduced-motion rules and the palette's "Pause the panel's motion" stop.
+ */
+.tour {
+  /* Light enough that the panel stays readable while the viewer works in it. */
+  --tour-scrim: rgb(6 7 10 / 0.3);
+  --tour-card-w: 384px;
+  position: fixed;
+  inset: 0;
+  z-index: var(--z-tour);
+  pointer-events: none;
+}
+
+/* ---------- spotlight ---------- */
+.tour-spot {
+  position: fixed;
+  left: 0;
+  top: 0;
+  border-radius: var(--r-2);
+  box-shadow:
+    0 0 0 1px var(--accent-line),
+    var(--glow-accent),
+    0 0 0 200vmax var(--tour-scrim);
+  transition:
+    transform var(--t-slow) var(--ease-spring),
+    width var(--t-slow) var(--ease-spring),
+    height var(--t-slow) var(--ease-spring),
+    box-shadow var(--t-base);
+}
+.tour-spot.empty {
+  box-shadow: 0 0 0 200vmax var(--tour-scrim);
+}
+/* The viewer's turn: no dimming, just the ring. */
+.tour-spot.waiting {
+  --tour-scrim: transparent;
+  animation: tour-ring 1.6s var(--ease-out) infinite;
+}
+.tour-spot.met {
+  box-shadow:
+    0 0 0 2px var(--accent),
+    var(--glow-accent),
+    0 0 0 200vmax var(--tour-scrim);
+}
+@keyframes tour-ring {
+  0%,
+  100% {
+    box-shadow:
+      0 0 0 1px var(--accent-line),
+      0 0 0 0 rgb(114 230 238 / 0.45),
+      0 0 0 200vmax var(--tour-scrim);
+  }
+  60% {
+    box-shadow:
+      0 0 0 1px var(--accent),
+      0 0 0 10px rgb(114 230 238 / 0),
+      0 0 0 200vmax var(--tour-scrim);
+  }
+}
+
+/* ---------- card ---------- */
+.tour-card {
+  position: fixed;
+  left: 0;
+  top: 0;
+  width: var(--tour-card-w);
+  max-width: calc(100vw - 32px);
+  max-height: calc(100dvh - 32px);
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 16px 20px 18px;
+  background: var(--panel);
+  box-shadow: var(--shadow-float), var(--glow-inner);
+  pointer-events: auto;
+  transition: translate var(--t-slow) var(--ease-out);
+}
+.tour-card.wide {
+  --tour-card-w: 520px;
+}
+.tour-card.sheet {
+  width: calc(100vw - 32px);
+  max-height: 62dvh;
+}
+.tour-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+.tour-rail {
+  display: flex;
+  gap: 10px;
+  margin: 6px 0 0;
+  padding: 0;
+  list-style: none;
+  font: var(--fw-strong) var(--fs-label) / 1 var(--f-mono);
+  letter-spacing: var(--ls-label);
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.tour-rail li {
+  display: grid;
+  gap: 7px;
+  min-width: 44px;
+}
+.tour-rail .bar {
+  display: block;
+  width: 100%;
+  height: 2px;
+  background: var(--line-3);
+  transition:
+    background var(--t-base),
+    box-shadow var(--t-base);
+}
+.tour-rail .past .bar {
+  background: var(--accent-mid);
+}
+.tour-rail .now {
+  color: var(--fg);
+}
+.tour-rail .now .bar {
+  background: var(--accent);
+  box-shadow: var(--glow-bar);
+}
+.tour-skip {
+  min-height: var(--touch);
+  margin: -8px -12px 0 0;
+  padding: 0 12px;
+  gap: 6px;
+}
+.tour-count {
+  margin: 14px 0 0;
+  font-size: var(--fs-mono);
+  color: var(--muted);
+}
+.tour-count b {
+  font: var(--fw-numeral) var(--fs-numeral-s) / 1 var(--f-display);
+  letter-spacing: -0.03em;
+  color: var(--fg);
+  filter: var(--glow-numeral);
+}
+.tour-title {
+  margin: 10px 0 6px;
+  font: var(--fw-heading) var(--fs-h2) / 1.25 var(--f-display);
+  letter-spacing: -0.01em;
+  color: var(--fg);
+}
+.tour-title:focus {
+  outline: none;
+}
+.tour-body {
+  margin: 0;
+  font-size: var(--fs-body);
+  line-height: 1.55;
+  color: var(--fg-2);
+}
+.tour-done-line,
+.tour-wait-line,
+.tour-fail-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 12px 0 0;
+  font: var(--fs-small) / 1.4 var(--f-mono);
+}
+.tour-done-line {
+  color: var(--accent);
+}
+.tour-wait-line {
+  color: var(--fg-2);
+}
+.tour-fail-line {
+  color: var(--danger-text);
+}
+.tour-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 18px;
+}
+.tour-actions .btn {
+  min-height: var(--touch);
+}
+.tour-gap {
+  flex: 1;
+}
+.tour-primary.btn.accent {
+  min-width: 112px;
+  color: var(--accent-ink);
+  background: var(--accent);
+  border-color: var(--accent);
+}
+.tour-primary.btn.accent:not(:disabled):hover {
+  color: var(--accent-ink);
+  background: #8cecf2;
+}
+
+/* ---------- traffic through Vulna ---------- */
+.tour-flow {
+  display: grid;
+  grid-template-columns: auto minmax(24px, 1fr) auto minmax(24px, 1fr) auto;
+  align-items: center;
+  margin: 16px 0 6px;
+}
+.tour-node {
+  position: relative;
+  display: grid;
+  justify-items: center;
+  gap: 5px;
+  padding: 10px 10px 8px;
+  border: 1px solid var(--line-2);
+  background: var(--bg);
+  font: var(--fs-label) / 1 var(--f-mono);
+  color: var(--muted);
+}
+.tour-node svg {
+  color: var(--fg-2);
+}
+.tour-node.vulna {
+  border-color: var(--accent-line);
+  color: var(--fg);
+  animation: tour-catch 2.4s linear 1.6s infinite;
+}
+.tour-node.vulna svg {
+  color: var(--accent);
+  filter: var(--glow-mark);
+}
+.tour-wire {
+  position: relative;
+  height: 8px;
+  overflow: hidden;
+}
+.tour-wire::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 3.5px;
+  border-top: 1px dashed var(--line-3);
+}
+/* Each packet is a lane as wide as the wire, so a percentage moves it along. */
+.tour-wire .pk {
+  position: absolute;
+  inset: 0;
+  transform: translateX(var(--rest, 50%));
+}
+.tour-wire .pk::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 1px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--gl-pass);
+  box-shadow: var(--glow-bar);
+}
+.tour-wire .pk.broken::before {
+  background: var(--danger);
+  box-shadow: var(--glow-bar-danger);
+}
+.tour-wire.in .pk:nth-child(1) {
+  --rest: 18%;
+}
+.tour-wire.in .pk:nth-child(2) {
+  --rest: 52%;
+}
+.tour-wire.in .pk:nth-child(3) {
+  --rest: 82%;
+}
+.tour-wire.out .pk:nth-child(1) {
+  --rest: 30%;
+}
+.tour-wire.out .pk:nth-child(2) {
+  --rest: 70%;
+}
+.tour-wire .pk {
+  animation: tour-packet 2.4s linear var(--d, 0s) infinite backwards;
+}
+.tour-wire .pk.broken {
+  animation-name: tour-packet-broken;
+}
+@keyframes tour-packet {
+  0% {
+    transform: translateX(-6%);
+    opacity: 0;
+  }
+  12% {
+    opacity: 1;
+  }
+  86% {
+    opacity: 1;
+  }
+  100% {
+    transform: translateX(94%);
+    opacity: 0;
+  }
+}
+/* It reaches Vulna and goes no further. */
+@keyframes tour-packet-broken {
+  0% {
+    transform: translateX(-6%);
+    opacity: 0;
+  }
+  12% {
+    opacity: 1;
+  }
+  78% {
+    transform: translateX(86%) scale(1);
+    opacity: 1;
+  }
+  100% {
+    transform: translateX(86%) scale(2.2);
+    opacity: 0;
+  }
+}
+@keyframes tour-catch {
+  0%,
+  70%,
+  100% {
+    border-color: var(--accent-line);
+  }
+  80% {
+    border-color: var(--danger-line);
+  }
+}
+
+/* ---------- where to point the app ---------- */
+.tour-connect {
+  margin-top: 14px;
+}
+.tour-tabs {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+.tour-tabs [role="tab"] {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: var(--touch);
+  padding: 0 10px;
+  border: 1px solid var(--line-2);
+  border-radius: var(--r-1);
+  font: var(--fs-mono) var(--f-mono);
+  color: var(--fg-2);
+  text-align: left;
+  transition:
+    border-color var(--t-fast),
+    background var(--t-fast),
+    color var(--t-fast);
+}
+.tour-tabs [role="tab"]:hover {
+  border-color: var(--accent-line);
+}
+.tour-tabs [role="tab"][aria-selected="true"] {
+  border-color: var(--accent-line);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.tour-tabs.small {
+  grid-template-columns: repeat(2, max-content);
+}
+.tour-tabpanel {
+  margin-top: 12px;
+}
+.tour-route {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 10px;
+  color: var(--fg-2);
+  font-size: var(--fs-mono);
+}
+.tour-route svg:nth-of-type(2) {
+  color: var(--accent);
+}
+.tour-route-line {
+  flex: 1;
+  height: 1px;
+  background: repeating-linear-gradient(90deg, var(--accent-line) 0 6px, transparent 6px 10px);
+  background-size: 20px 1px;
+  animation: tour-dash 0.8s linear infinite;
+}
+@keyframes tour-dash {
+  to {
+    background-position: 20px 0;
+  }
+}
+.tour-code {
+  display: flex;
+  align-items: stretch;
+  border: 1px solid var(--line-2);
+  background: var(--bg);
+}
+.tour-code code {
+  flex: 1;
+  min-width: 0;
+  padding: 12px;
+  overflow-x: auto;
+  font: var(--fs-mono) / 1.5 var(--f-mono);
+  color: var(--fg);
+  white-space: pre;
+}
+.tour-code.block code {
+  max-height: 190px;
+}
+.tour-copy {
+  align-self: flex-start;
+  border-left: 1px solid var(--line);
+  border-radius: 0;
+}
+.tour-hint {
+  margin: 10px 0 0;
+  font-size: var(--fs-small);
+  line-height: 1.5;
+  color: var(--fg-2);
+}
+.tour-doc {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: var(--touch);
+  font: var(--fs-mono) var(--f-mono);
+  color: var(--accent);
+  text-decoration: none;
+}
+.tour-doc:hover {
+  text-decoration: underline;
+}
+
+/* ---------- CI ---------- */
+.tour-ci {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 14px;
+  margin-top: 14px;
+}
+.tour-term {
+  border: 1px solid var(--line-2);
+  background: var(--bg);
+}
+.tour-term-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-left: 12px;
+  border-bottom: 1px solid var(--line);
+}
+.tour-replay {
+  min-height: var(--touch);
+  padding: 0 12px;
+  font: var(--fs-mono) var(--f-mono);
+  color: var(--muted);
+}
+.tour-replay:hover {
+  color: var(--accent);
+}
+.tour-term pre {
+  min-height: 9.6em;
+  margin: 0;
+  padding: 12px;
+  font: var(--fs-mono) / 1.6 var(--f-mono);
+  color: var(--fg-2);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.tour-term .prompt {
+  color: var(--accent);
+}
+.tour-term .ok {
+  color: var(--accent);
+}
+.tour-term .dim {
+  color: var(--muted);
+}
+.tour-term .exit {
+  display: inline-block;
+  margin-top: 4px;
+  padding: 0 6px;
+  border: 1px solid var(--accent-line);
+  color: var(--accent);
+  box-shadow: var(--glow-accent-soft);
+}
+.tour-term .caret {
+  display: inline-block;
+  width: 7px;
+  height: 1.1em;
+  margin-left: 1px;
+  vertical-align: text-bottom;
+  background: var(--accent);
+  animation: tour-blink 1s steps(1) infinite;
+}
+@keyframes tour-blink {
+  50% {
+    opacity: 0;
+  }
+}
+.tour-snip [role="tabpanel"] {
+  margin-top: 8px;
+}
+
+/* ---------- finale ---------- */
+.tour-finale {
+  margin-top: 14px;
+}
+.tour-undo {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+  margin-top: 12px;
+}
+.tour-undo .btn {
+  min-height: var(--touch);
+}
+.tour-undo .tour-done-line {
+  margin: 0;
+}
+
+/* ---------- after a skip ---------- */
+.tour-note {
+  position: fixed;
+  left: 16px;
+  bottom: 16px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  max-width: calc(100vw - 32px);
+  padding: 10px 12px 10px 16px;
+  background: var(--panel);
+  box-shadow: var(--shadow-float);
+  pointer-events: auto;
+}
+.tour-note p {
+  margin: 0;
+  font-size: var(--fs-small);
+  color: var(--fg-2);
+}
+.tour-note .btn {
+  min-height: var(--touch);
+}
+
+/* ---------- cursor ---------- */
+.tour-cursor {
+  position: fixed;
+  left: 0;
+  top: 0;
+  width: 22px;
+  height: 26px;
+  opacity: 0;
+  pointer-events: none;
+  filter: drop-shadow(0 2px 4px rgb(4 5 8 / 0.7));
+  transition: opacity var(--t-fast);
+}
+.tour-cursor.on {
+  opacity: 1;
+}
+.tour-cursor svg {
+  display: block;
+  transform-origin: 3px 2px;
+  transition: transform var(--t-press) var(--ease-out);
+}
+.tour-cursor svg.down {
+  transform: scale(0.86);
+}
+.tour-cursor path {
+  fill: var(--fg);
+  stroke: #0b0c10;
+  stroke-width: 1.4px;
+}
+.tour-ripple {
+  position: fixed;
+  width: 38px;
+  height: 38px;
+  margin: -19px 0 0 -19px;
+  border: 2px solid var(--accent);
+  border-radius: 50%;
+  box-shadow: var(--glow-accent);
+  pointer-events: none;
+}
+
+@media (max-width: 720px) {
+  .tour-card {
+    padding: 12px 16px 14px;
+  }
+  .tour-count b {
+    font-size: var(--fs-stat);
+  }
+}

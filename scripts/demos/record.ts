@@ -127,6 +127,11 @@ async function panelScene(scene: PanelScene): Promise<void> {
       acceptDownloads: true,
     });
     await installCursor(context);
+    if (scene.tour !== true) {
+      await context.addInitScript(() => {
+        localStorage.setItem("vulna.tour", JSON.stringify({ status: "finished" }));
+      });
+    }
     const page = await context.newPage();
     await page.goto(scene.url ?? PANEL);
     await page.waitForLoadState("networkidle").catch(() => {});

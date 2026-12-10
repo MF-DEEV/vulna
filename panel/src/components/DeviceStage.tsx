@@ -30,6 +30,7 @@ import {
   IconRotateClockwise2,
 } from "@tabler/icons-solidjs";
 import type { EventFeed } from "../lib/feed";
+import { onRequest, SHOW_SOURCE } from "../lib/focus";
 import { DeviceScreen, type Mark, type Seek } from "./DeviceScreen";
 import { Choice } from "./Choice";
 import { StatusChip } from "./ui/StatusChip";
@@ -66,6 +67,14 @@ export function DeviceStage(props: {
   const [picks, setPicks] = createSignal(0);
   createEffect(() => {
     savePrefs({ preset: preset(), rotated: rotated(), source: source() });
+  });
+  onMount(() => {
+    onCleanup(
+      onRequest(SHOW_SOURCE, (detail) => {
+        if (detail === "frame" || detail === "chromium" || detail === "android" || detail === "ios")
+          setSource(detail);
+      }),
+    );
   });
   // A request picked while the frame shows the app can only be replayed in
   // the browser; switch to it when it has a recording.
