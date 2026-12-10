@@ -133,7 +133,7 @@ The step fails when a test fails (with the runner's own exit code), when the sce
 
 The step `exec`s Vulna because a cancelled job signals only the step's shell. With `exec`, that shell is Vulna, which passes the signal on, so the tests and whatever they started stop too and the report is still written.
 
-With the [Playwright helper](test-helpers.md#playwright), the tests attach to this Vulna through `VULNA_PANEL_URL` and can switch rules for a single test, and the report covers all of them. `--report vulna-report/junit.xml` gives a CI system that reads JUnit a test case for the run and one for each check. This repo's own CI runs the same kind of step against the [demo shop](../examples/shop/README.md) and checks the report it writes.
+With the [Playwright helper](test-helpers.md#playwright), the tests attach to this Vulna through `VULNA_PANEL_URL` and can switch rules for a single test, and the report covers all of them. `--report vulna-report/junit.xml` gives a CI system that reads JUnit a test case for the run and one for each check. This repo's own CI runs the same kind of step against the [test shop](../examples/shop/README.md) and checks the report it writes.
 
 ## Session report
 

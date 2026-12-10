@@ -1,6 +1,6 @@
 # Launch checklist
 
-Everything for 0.1.0 is in the repository: the binary, the panel, the docs, the demo shop, the landing page, the third-party notices and a release workflow. What's left below needs the owner's accounts and decisions, roughly in this order.
+Everything for 0.1.0 is in the repository: the binary, the panel with its first-run tour, the built-in demo app, the docs, the test shop, the landing page, the third-party notices and a release workflow. What's left below needs the owner's accounts and decisions, roughly in this order.
 
 ## 1. Fix before going public
 
@@ -45,7 +45,7 @@ The release workflow (`.github/workflows/release.yml`) builds `aarch64-apple-dar
 
 - [ ] Run the workflow by hand once (Actions > Release > Run workflow). That's a dry run: it builds all four archives and keeps them as workflow artifacts, without a release. It works while the repository is private too; the two macOS jobs are the ones that cost minutes there.
 - [ ] The archives carry `README.md` without `docs/`, so its recordings (`docs/media`, about 36 MB) and guide links don't resolve there. Decide whether that is fine, or have the Package step point them at the repository (or ship a shorter README).
-- [ ] Download the archives and try each binary: `vulna --version`, then the demo shop's walkthrough. Check that the panel loads (it's embedded at build time).
+- [ ] Download the archives and try each binary: `vulna --version`, then `vulna --demo` and its tour. Check that the panel loads (it's embedded at build time).
 - [ ] macOS: the binaries aren't signed or notarized, so a downloaded binary gets Gatekeeper's quarantine. Either say so in the release notes (`xattr -d com.apple.quarantine ./vulna`) or sign and notarize with a Developer ID in the workflow.
 - [ ] Put the date in `CHANGELOG.md` (`## [0.1.0] - YYYY-MM-DD`) in a PR and merge it. The workflow refuses a tag whose section still says Unreleased.
 - [ ] Tag the merge commit: `git tag -a v0.1.0 -m "Vulna 0.1.0"` then `git push origin v0.1.0`.

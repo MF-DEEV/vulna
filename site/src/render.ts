@@ -3,7 +3,6 @@ import type { Session } from "./session.ts";
 
 export const REPO = "https://github.com/MF-DEEV/vulna";
 const DOCS = `${REPO}/blob/main/docs`;
-const EXAMPLE = `${REPO}/tree/main/examples/shop`;
 const TRACKS = ["network", "api", "data"] as const;
 
 export interface Preset {
@@ -97,7 +96,6 @@ export function renderPage(template: string, data: PageData): string {
   const replacements: Record<string, string> = {
     "@DOCS@": DOCS,
     "@REPO@": REPO,
-    "@EXAMPLE@": EXAMPLE,
     "@CHART_SUMMARY@": escape(describeSession(data.session)),
     "@CHART_TOTALS@": escape(
       `${number(n.requests)} requests and ${number(n.resets)} reset connections in ${String(

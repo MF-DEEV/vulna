@@ -2,6 +2,27 @@
 
 Open `http://localhost:8090` while Vulna runs. The panel is built into the binary, served on the same port as the [control API](control-api.md), and has four tabs: Monitor, Device, Rack and Scenarios. The top bar shows where the proxy listens and the upstream it forwards to, with a button that copies the proxy's address. Its ARM switch turns rule application on and off, ⌘K (Ctrl K) opens a command palette for the common actions, and "Add module" (on every tab but the Rack, which has its own) opens the palette on the commands that add a module to the Rack.
 
+## The tour
+
+The first time the panel opens, a tour starts. It has eleven steps in four chapters:
+
+- Connect: what Vulna does, and where to point a web app, an Android emulator, an iOS Simulator or a phone on Wi-Fi, with a line to copy for each.
+- Break: turn ARM on, switch a rule on, watch the Monitor's sphere, and open a broken request.
+- Device: start the app in Vulna's own Chromium, rewind the recording to a broken request, and play the subway tunnel scenario.
+- CI: a `vulna run` around a test command, with a Playwright and a GitHub Actions example to copy.
+
+The last card gives the command to put Vulna in front of your own API.
+
+A spotlight sits on the control a step is about, and a card next to it says what it does. On a step with something to do, "Show me" sends a cursor that does it on the live panel, and "I'll do it" waits until the panel shows it done (Vulna armed, a rule on, a request picked, Chromium running, the scenario playing). Everything stays usable while the tour is on: the spotlight lets clicks through to the panel, and the card doesn't take over the page.
+
+- Esc skips the tour. The arrow keys move between steps while focus is on the card, and focus moves to each new card.
+- The tour remembers its step across a reload. Once it is finished or skipped, it waits for ⌘K "Start the tour".
+- Under `vulna --demo` it starts again until it has been finished there, even if a real session on the same address skipped it.
+- The last card's "Undo the tour's changes" puts back what the tour itself changed: ARM, the rule switches it flipped, a module it added, and a scenario or browser it started. Changes you made by hand stay. Skip with changes still on, and a note offers the same undo.
+- Under reduced motion (or "Pause the panel's motion") the cursor jumps instead of gliding, and the pictures on the cards hold still.
+
+Steps that need a frontend (the Device view) are left out when Vulna has none.
+
 ## Monitor
 
 The top of the Monitor is a dashboard:
@@ -44,7 +65,7 @@ The panel works from about 400 px wide and with the keyboard alone.
 
 - The arrow keys move through the log.
 - Knobs and faders take the arrows, Page Up/Down, Home and End, as well as dragging and the scroll wheel.
-- ⌘K opens a palette (the arrows move, Enter runs, Esc closes) that arms and disarms Vulna, switches tabs, adds modules, turns rules on and off, moves a Bandwidth module to another profile, turns body capture on and off, exports the log as HAR, plays, pauses, resumes and stops scenarios, opens the scenario import, and pauses the panel's motion.
+- ⌘K opens a palette (the arrows move, Enter runs, Esc closes) that arms and disarms Vulna, starts the tour, switches tabs, adds modules, turns rules on and off, moves a Bandwidth module to another profile, turns body capture on and off, exports the log as HAR, plays, pauses, resumes and stops scenarios, opens the scenario import, and pauses the panel's motion.
 - The Activity list holds still while focus is in it, as the request log does.
 
 `prefers-reduced-motion`, or "Pause the panel's motion" in ⌘K, turns the panel's motion off: the particle spheres hold still and redraw only when the traffic they show changes, and the waveform stops. Without WebGL, or on a GPU too slow to animate them, the spheres are a still picture. They stop drawing while they are scrolled out of view or the tab is hidden.

@@ -47,7 +47,7 @@ The `vulna` fixture is a `VulnaScope` with `proxyUrl` and `panelUrl`, and whatev
 - Under `vulna run -- npx playwright test`, it attaches to that Vulna through `VULNA_PANEL_URL`, and the run's report covers every test. All tests share that one Vulna, so run them with `workers: 1`.
 - Otherwise it starts a Vulna for each worker from the `vulnaStart` option, such as `use: { vulnaStart: { target: "http://localhost:3000", config: "vulna.toml" } }`, so workers don't get in each other's way. `vulnaUrl` attaches to a Vulna you started yourself.
 
-The example above comes from the [demo shop's tests](../packages/playwright/e2e/shop.e2e.ts), which show both ways (`bun run test:e2e` in `packages/`).
+The example above comes from the [test shop's tests](../packages/playwright/e2e/shop.e2e.ts), which show both ways (`bun run test:e2e` in `packages/`).
 
 ## Detox
 

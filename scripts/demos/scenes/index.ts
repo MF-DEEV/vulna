@@ -7,8 +7,10 @@ import * as terminal from "./terminal.ts";
 import * as modules from "./modules.ts";
 import * as rack from "./rack.ts";
 import * as report from "./report.ts";
+import * as tour from "./tour.ts";
 
 export const scenes: Scene[] = [
+  tour.tour,
   terminal.cli,
   monitor.hero,
   monitor.dashboard,
