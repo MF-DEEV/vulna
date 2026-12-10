@@ -817,6 +817,16 @@ fn without_run_vulna_serves_until_stopped() {
     assert!(stderr.contains("vulna: stopped"), "{stderr}");
 }
 
+/// A Vulna that is killed if the test fails before it stops it.
+struct Running(Child);
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
 /// A GET over a connection of its own, as a browser asks for a page: the
 /// status line and the body.
 fn get(addr: &str, path: &str) -> (String, String) {
@@ -856,26 +866,28 @@ fn demo_serves_its_own_app_and_saves_nothing() {
     let mut command = Command::new(env!("CARGO_BIN_EXE_vulna"));
     strip_vulna_env(&mut command);
     // A shell set up for a real app can still try the demo.
-    let mut child = command
-        .env("VULNA_TARGET", "http://127.0.0.1:9")
-        .env("VULNA_CONFIG", "missing.toml")
-        .current_dir(&dir.0)
-        .args([
-            "--demo",
-            "-q",
-            "-p",
-            "0",
-            "--panel-port",
-            "0",
-            "--frontend-port",
-            "0",
-        ])
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let mut stdout = BufReader::new(child.stdout.take().unwrap());
+    let mut child = Running(
+        command
+            .env("VULNA_TARGET", "http://127.0.0.1:9")
+            .env("VULNA_CONFIG", "missing.toml")
+            .current_dir(&dir.0)
+            .args([
+                "--demo",
+                "-q",
+                "-p",
+                "0",
+                "--panel-port",
+                "0",
+                "--frontend-port",
+                "0",
+            ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    let mut stdout = BufReader::new(child.0.stdout.take().unwrap());
     let mut banner = String::new();
     while !banner.contains("rules ") {
         assert!(stdout.read_line(&mut banner).unwrap() > 0, "{banner}");
@@ -941,12 +953,13 @@ fn demo_serves_its_own_app_and_saves_nothing() {
     assert!(response.starts_with("HTTP/1.1 201"), "{response}");
 
     Command::new("kill")
-        .args(["-TERM", &child.id().to_string()])
+        .args(["-TERM", &child.0.id().to_string()])
         .status()
         .unwrap();
-    let exit = wait(&mut child, Duration::from_secs(15));
+    let exit = wait(&mut child.0, Duration::from_secs(15));
     let mut stderr = String::new();
     child
+        .0
         .stderr
         .take()
         .unwrap()
