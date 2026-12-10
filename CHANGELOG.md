@@ -52,7 +52,7 @@ The first release: a local reverse proxy and web panel for breaking an app's API
 ### First run
 
 - `vulna --demo` starts a small demo app inside Vulna: a JSON API and a page that calls it through the proxy, with requests of its own every second or so and six rules to switch on. It needs no config, and nothing is saved.
-- A tour in the panel for the first visit: eleven steps from connecting an app to CI, each with a spotlight on the real control. "Show me" lets a cursor do the step on the live panel, "I'll do it" waits for you, and the last card undoes what the tour changed. ⌘K "Start the tour" brings it back.
+- A tour in the panel for the first visit: eleven steps from connecting an app to CI, with a spotlight on the real control for each hands-on step. "Show me" lets a cursor do the step on the live panel, "I'll do it" waits for you, and the last card offers to undo what the tour changed. ⌘K "Start the tour" brings it back.
 
 ### Elsewhere in the repository
 

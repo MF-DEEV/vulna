@@ -12,6 +12,13 @@ export const OUT = join(import.meta.dir, "../out");
 
 /** The first of the 20 ports a recording uses; the tapes assume 19400. */
 const BASE = Number(process.env["DEMO_PORT_BASE"] ?? 19400);
+if (!Number.isInteger(BASE) || BASE < 1024 || BASE > 65_000) {
+  throw new Error(
+    `DEMO_PORT_BASE must be a port number, got ${String(process.env["DEMO_PORT_BASE"])}`,
+  );
+}
+/** Whether the ports are the ones the terminal tapes type out. */
+export const DEFAULT_PORTS = BASE === 19400;
 
 export const PORTS = {
   proxy: BASE,

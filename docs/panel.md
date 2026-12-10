@@ -15,10 +15,10 @@ The last card gives the command to put Vulna in front of your own API.
 
 A spotlight sits on the control a step is about, and a card next to it says what it does. On a step with something to do, "Show me" sends a cursor that does it on the live panel, and "I'll do it" waits until the panel shows it done (Vulna armed, a rule on, a request picked, Chromium running, the scenario playing). Everything stays usable while the tour is on: the spotlight lets clicks through to the panel, and the card doesn't take over the page.
 
-- Esc skips the tour. The arrow keys move between steps while focus is on the card, and focus moves to each new card.
+- Esc skips the tour while focus is on its card (or nowhere in particular). On the card, Right moves on once the step is done, Left goes back, and focus moves to each new card.
 - The tour remembers its step across a reload. Once it is finished or skipped, it waits for ⌘K "Start the tour".
-- Under `vulna --demo` it starts again until it has been finished there, even if a real session on the same address skipped it.
-- The last card's "Undo the tour's changes" puts back what the tour itself changed: ARM, the rule switches it flipped, a module it added, and a scenario or browser it started. Changes you made by hand stay. Skip with changes still on, and a note offers the same undo.
+- Under `vulna --demo`, a skip from a real session on the same address doesn't count, so the tour starts again.
+- The last card's "Undo the tour's changes" puts back ARM, the rule switches, the playing scenario and the browser as they were when the tour began, and removes a module the tour added. Rule settings you changed and modules you added yourself stay. Skip with changes still on, and a note offers the same undo.
 - Under reduced motion (or "Pause the panel's motion") the cursor jumps instead of gliding, and the pictures on the cards hold still.
 
 Steps that need a frontend (the Device view) are left out when Vulna has none.

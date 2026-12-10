@@ -85,6 +85,6 @@ The plan promises `npx vulna --target https://api.example.com`. The way Biome an
 
 - [ ] A short screen recording: the Halftone shop in the Device view while `preset:subway-tunnel` plays, with a broken request picked.
 - [ ] Show HN, with a plain title ("Show HN: Vulna, a local proxy that breaks your app's API traffic on purpose") and a first comment on why it exists and what it doesn't do yet (no HTTPS interception, no Windows).
-- [ ] r/rust (how the proxy is built: hyper, tower layers, byte-level throttling), r/reactnative and r/webdev (the Device view and the demo shop's five bugs), Lobsters, Bluesky, X and Mastodon.
-- [ ] A dev.to or blog post walking through the demo shop's bugs.
+- [ ] r/rust (how the proxy is built: hyper, tower layers, byte-level throttling), r/reactnative and r/webdev (the Device view and the test shop's five bugs), Lobsters, Bluesky, X and Mastodon.
+- [ ] A dev.to or blog post walking through the test shop's bugs.
 - [ ] Keep the first days free to answer questions and triage issues.

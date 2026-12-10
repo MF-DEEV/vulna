@@ -16,6 +16,7 @@ import { Director, installCursor } from "./lib/director.ts";
 import { MEDIA, Recorder, encodeConcat, reencodeTake, sideBySide } from "./lib/record.ts";
 import type { PanelScene, Scene, TapeScene } from "./lib/scene.ts";
 import {
+  DEFAULT_PORTS,
   OUT,
   PANEL,
   ROOT,
@@ -217,6 +218,9 @@ async function vulnaOnPath(): Promise<string> {
 }
 
 async function tapeScene(scene: TapeScene): Promise<void> {
+  if (!DEFAULT_PORTS) {
+    throw new Error(`${scene.name}: the tapes type out ports 19400 and up; unset DEMO_PORT_BASE`);
+  }
   let shoppers: { stop: () => Promise<void> } | null = null;
   undo = [
     async () => {

@@ -21,7 +21,7 @@ That puts `vulna` in `~/.cargo/bin`. Build the panel first: the binary embeds it
 vulna --demo
 ```
 
-Vulna starts with a small app of its own: a JSON API and a page that calls it through the proxy, with a few requests a second of its own so the panel has traffic straight away. Open the panel at `http://localhost:8090` and a tour starts. It walks you through arming Vulna, switching a rule on, opening a broken request, the Device view, a scenario and CI, and can do each step for you. The demo comes with six rules, all off:
+Vulna starts with a small app of its own: a JSON API and a page that calls it through the proxy, with about a request a second of its own so the panel has traffic straight away. Open the panel at `http://localhost:8090` and a tour starts. It walks you through arming Vulna, switching a rule on, opening a broken request, the Device view, a scenario and CI, and can do the hands-on steps for you. The demo comes with six rules, all off:
 
 | Rule         | What it does                         | What the demo app shows               |
 | ------------ | ------------------------------------ | ------------------------------------- |

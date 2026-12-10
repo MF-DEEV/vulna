@@ -6,7 +6,7 @@ import type { PanelScene } from "../lib/scene.ts";
 export const tour: PanelScene = {
   kind: "panel",
   name: "tour",
-  about: "the first-run tour on vulna --demo, with Show me on every step",
+  about: "the first-run tour on vulna --demo, with Show me on each step that has one",
   stack: "demo",
   tour: true,
   output: { speed: 1.6, width: 960, fps: 7, poster: 14, quality: 65, lossy: 30 },

@@ -8,7 +8,7 @@ It works with any app that talks HTTP to an API, web apps and React Native or Ex
 
 ![The Monitor: a sphere of particles where every request of a test shop flows into the core, broken ones in red-orange, next to the share of requests a module hit and the p95. The pointer turns the sphere and rests on a request to show its method, path and status.](docs/media/hero.gif)
 
-Every recording in this README is the real panel and the real binary. The first one runs on the demo app built into Vulna; the others break a small test shop. Scripts in [`scripts/demos`](scripts/demos) record them, so any of them can be recorded again when its feature changes. The longer ones play back a little faster than they happened.
+Every recording in this README is the real panel and the real binary. The tour's recording runs on the demo app built into Vulna; the others break a small test shop. Scripts in [`scripts/demos`](scripts/demos) record them, so any of them can be recorded again when its feature changes. The longer ones play back a little faster than they happened.
 
 ## Contents
 
@@ -61,7 +61,7 @@ Point your app's API URL at `http://localhost:8080` and open the panel. In the R
 
 ### Onboarding tour
 
-The first time you open the panel, a tour walks you through Vulna in eleven short steps: pointing an app at the proxy, arming Vulna and switching a rule on, watching requests break and opening one, the Device view, a scenario, and the same run in CI. A spotlight sits on the real control and a card says what it does. Press Show me and a cursor does the step on the live panel, or press I'll do it and the tour waits for you. The last card can undo everything the tour changed.
+The first time you open the panel, a tour walks you through Vulna in eleven short steps: pointing an app at the proxy, arming Vulna and switching a rule on, watching requests break and opening one, the Device view, a scenario, and the same run in CI. A spotlight sits on the real control and a card says what it does. Press "Show me" and a cursor does the step on the live panel, or press "I'll do it" and the tour waits for you. The last card offers to undo what the tour changed.
 
 It runs best on `vulna --demo`, which brings an app to break, and it remembers where you left off. ⌘K "Start the tour" brings it back. See [the tour](docs/panel.md#the-tour).
 
