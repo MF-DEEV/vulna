@@ -6,9 +6,9 @@ It's a local reverse proxy with a web panel. Put it between your app and its API
 
 It works with any app that talks HTTP to an API, web apps and React Native or Expo apps on an emulator, a simulator or a phone alike, as long as you can change the app's API URL.
 
-![The Monitor: a sphere of particles where every request of the demo shop flows into the core, broken ones in red-orange, next to the share of requests a module hit and the p95. The pointer turns the sphere and rests on a request to show its method, path and status.](docs/media/hero.gif)
+![The Monitor: a sphere of particles where every request of the demo app flows into the core, broken ones in red-orange, next to the share of requests a module hit and the p95. The pointer turns the sphere and rests on a request to show its method, path and status.](docs/media/hero.gif)
 
-Every recording in this README is the real panel and the real binary, breaking the [demo shop](examples/shop/README.md). Scripts in [`scripts/demos`](scripts/demos) record them, so any of them can be recorded again when its feature changes. The longer ones play back a little faster than they happened.
+Every recording in this README is the real panel and the real binary, breaking a small demo app. Scripts in [`scripts/demos`](scripts/demos) record them, so any of them can be recorded again when its feature changes. The longer ones play back a little faster than they happened.
 
 ## Contents
 
@@ -24,7 +24,6 @@ Every recording in this README is the real panel and the real binary, breaking t
   - [Device view](#device-view)
   - [CI](#ci)
   - [The control API](#the-control-api)
-  - [Halftone, the demo shop](#halftone-the-demo-shop)
 - [Documentation](#documentation)
 - [Status](#status)
 - [Development](#development)
@@ -49,7 +48,7 @@ vulna --target http://localhost:3000
 
 Point your app's API URL at `http://localhost:8080` and open the panel at `http://localhost:8090`. In the Rack, add a Latency module and switch it on, flip ARM, and use your app.
 
-To try it on an app made for breaking, run [Halftone](examples/shop/README.md), the demo shop, and look for its five hidden bugs.
+To try it without an app of your own, run the small demo app in [`examples/shop`](examples/shop/README.md) and point Vulna at it.
 
 ## Features
 
@@ -65,7 +64,7 @@ Guides: [Getting started](docs/getting-started.md), [web apps](docs/web.md), [mo
 
 ### Seven modules
 
-A rule matches requests by method, path glob and header, fires on a share of them, and applies one module. At most one rule of each module fires on a request, and different modules combine, so a request can be slow and failing at once. The takes below show each one on the demo shop, in the Device view's frame on the left with the request log on the right. Every setting is in [Rules and modules](docs/rules.md).
+A rule matches requests by method, path glob and header, fires on a share of them, and applies one module. At most one rule of each module fires on a request, and different modules combine, so a request can be slow and failing at once. The takes below show each one on the demo app, in the Device view's frame on the left with the request log on the right. Every setting is in [Rules and modules](docs/rules.md).
 
 #### Latency
 
@@ -209,25 +208,19 @@ Vulna shows an iOS Simulator, view-only, from `simctl` screenshots about three t
 
 ![The Markdown report of that run as GitHub renders it: a table of totals, the checks, the scenario timeline and the rules that fired, with a folded section opened.](docs/media/ci-report.gif)
 
-The [Playwright helper](docs/test-helpers.md#playwright) gives each test a `vulna` fixture that switches rules on for that test and puts them back afterwards. Under `vulna run` the tests attach to that Vulna, and the report covers all of them. These are the demo shop's own tests for its five bugs.
+The [Playwright helper](docs/test-helpers.md#playwright) gives each test a `vulna` fixture that switches rules on for that test and puts them back afterwards. Under `vulna run` the tests attach to that Vulna, and the report covers all of them. These are the demo app's own tests.
 
 ![A terminal: vulna run around the shop's Playwright tests that look for its bugs. The tests pass one by one, and the run exits 0.](docs/media/ci-playwright.gif)
 
 The [Detox helper](docs/test-helpers.md#detox) registers Jest hooks that attach to Vulna (or start one), give an Android device the proxy's port as its own `localhost`, hand the app the proxy's address as a launch argument, and put back what each test changed. Its tests run against a real Vulna with a stand-in for Detox's `device`; it hasn't been tried with Jest, Detox or a React Native app yet, so there is no recording of it.
 
-The [GitHub Actions example](docs/ci.md#github-actions) runs a Playwright suite on a flaky mobile network, writes the report to the job summary, and keeps the report files as an artifact. This repo's own CI runs the same kind of step against the demo shop.
+The [GitHub Actions example](docs/ci.md#github-actions) runs a Playwright suite on a flaky mobile network, writes the report to the job summary, and keeps the report files as an artifact. This repo's own CI runs the same kind of step against the demo app.
 
 ### The control API
 
 Everything the panel does goes through a REST and WebSocket API on the panel's port, which the [TypeScript client](docs/test-helpers.md#client) wraps and your scripts can call too. Set `seed` in `vulna.toml` (or pass `--seed`) and probabilities, jitter and mutations come out the same for the same requests in the same order, so a broken run can be replayed. A Mutate rule with a seed of its own changes every response the same way, as below. See [the control API](docs/control-api.md).
 
 ![A terminal: curl arms Vulna and adds a Mutate rule with seed 3. The same product comes back from the proxy mangled the same way twice, and whole again once Vulna is disarmed.](docs/media/control-api.gif)
-
-### Halftone, the demo shop
-
-[Halftone](examples/shop/README.md) is a small print shop with its own API, made for breaking. It loads carefully (skeletons, retries, time limits, a Try again button), and it has five bugs that show up only when the network or the API misbehaves. Its `vulna.toml` has a rule or a scenario for each, and the README has hints.
-
-![Bug two: with product-junk on, opening a print leaves the page on "Loading print…" for good. The request in the log is a 200 tagged mutated, and its details show the price turned to null.](docs/media/shop-bug.gif)
 
 ## Documentation
 
@@ -248,7 +241,7 @@ Early development. Nothing is released yet, and the CLI, the config format and t
 
 ## Development
 
-The Rust workspace lives in `crates/`, the panel (SolidJS, managed with bun) in `panel/`, the test helpers (a bun workspace) in `packages/`, the demo shop in `examples/shop`, a landing page proposal in `site/`, and the scripts that record this README's demos in `scripts/demos`.
+The Rust workspace lives in `crates/`, the panel (SolidJS, managed with bun) in `panel/`, the test helpers (a bun workspace) in `packages/`, the demo app in `examples/shop`, a landing page proposal in `site/`, and the scripts that record this README's demos in `scripts/demos`.
 
 ```
 cargo fmt --check
@@ -284,7 +277,7 @@ The packages' tests run the debug binary (`cargo build` first), or the one `VULN
 
 ### Keeping the README current
 
-Each recording above comes from a scene in `scripts/demos`, run against a release build and the demo shop. When you change a feature the README shows, update its section and record its scene again:
+Each recording above comes from a scene in `scripts/demos`, run against a release build and the demo app. When you change a feature the README shows, update its section and record its scene again:
 
 ```
 cd panel && bun run build && cd ..

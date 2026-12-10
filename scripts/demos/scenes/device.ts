@@ -192,25 +192,3 @@ export const drawer: PanelScene = {
     await d.wait(2500);
   },
 };
-
-export const bug: PanelScene = {
-  kind: "panel",
-  name: "shop-bug",
-  about: "Finding a bug in the demo shop: a mangled price leaves a print stuck on Loading",
-  traffic: 0,
-  setup: async () => {
-    await setRule("product-junk", { enabled: true });
-    await arm(true);
-  },
-  viewport: { width: 1440, height: 1000 },
-  output: { width: 1200, fps: 10, poster: 6 },
-  run: async (d, { page, action }) => {
-    const shop = await deviceFrame(page);
-    await action();
-    await d.wait(1200);
-    await d.click(shop.getByRole("link", { name: /Orbit/ }).first());
-    await d.wait(3500);
-    await d.click(await logRow(page, /mutated/));
-    await d.wait(3500);
-  },
-};

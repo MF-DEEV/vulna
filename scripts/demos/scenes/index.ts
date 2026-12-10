@@ -34,7 +34,6 @@ export const scenes: Scene[] = [
   mobile.android,
   mobile.ios,
   device.drawer,
-  device.bug,
   terminal.run,
   report.report,
   terminal.playwright,
