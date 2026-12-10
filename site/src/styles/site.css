@@ -896,7 +896,7 @@ main > section + section {
   color: var(--ink-3);
 }
 
-/* Request details: two recordings side by side */
+/* Request details: the drawer recording */
 
 .pair {
   display: grid;
@@ -909,6 +909,11 @@ main > section + section {
     grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
     align-items: start;
   }
+}
+
+.pair.single {
+  grid-template-columns: minmax(0, 1fr);
+  max-width: 960px;
 }
 
 /* CI */

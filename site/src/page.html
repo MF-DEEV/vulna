@@ -80,9 +80,8 @@
           <figcaption>
             <p id="chart-caption">
               A real session, replayed at 3× speed: six shoppers on the
-              <a href="@EXAMPLE@">Halftone demo shop</a> going through
-              <code>preset:subway-tunnel</code>, recorded with <code>vulna run</code>.
-              @CHART_TOTALS@
+              <a href="@EXAMPLE@">demo app</a> going through <code>preset:subway-tunnel</code>,
+              recorded with <code>vulna run</code>. @CHART_TOTALS@
             </p>
             <ul class="legend" aria-label="Legend">
               <li><span class="key key-ok" aria-hidden="true"></span>untouched</li>
@@ -100,7 +99,7 @@
         <h2 id="breaks-title">Seven ways to break a request</h2>
         <p class="section-lede">
           A rule picks a module, a method and a path, and how often it fires. Most recordings are
-          the demo shop on the left and Vulna's request log on the right.
+          the demo app on the left and Vulna's request log on the right.
         </p>
         <div class="modules" data-tabs>
           <div class="module-list" role="tablist" aria-label="Modules">
@@ -146,7 +145,7 @@
                   height="834"
                   loading="lazy"
                   decoding="async"
-                  alt="The demo shop in a phone frame: picking a category shows Loading prints for a second and a half, and the log tags each catalogue request with the delay."
+                  alt="The demo app in a phone frame: picking a category shows Loading prints for a second and a half, and the log tags each catalogue request with the delay."
                 />
                 <video
                   muted
@@ -361,7 +360,7 @@
                 height="450"
                 loading="lazy"
                 decoding="async"
-                alt="The Monitor's sphere of particles with the demo shop's traffic flowing into its core, broken requests in red-orange, next to the share of requests a module hit and the p95. The pointer turns the sphere and rests on a request to show its path and status."
+                alt="The Monitor's sphere of particles with the demo app's traffic flowing into its core, broken requests in red-orange, next to the share of requests a module hit and the p95. The pointer turns the sphere and rests on a request to show its path and status."
               />
               <video
                 muted
@@ -425,7 +424,7 @@
                   height="834"
                   loading="lazy"
                   decoding="async"
-                  alt="Vulna's own Chromium showing the demo shop as a phone. A tap loads a category, a rule turned on from the command palette breaks the next one, and picking earlier requests in the log replays those moments on the screen."
+                  alt="Vulna's own Chromium showing the demo app as a phone. A tap loads a category, a rule turned on from the command palette breaks the next one, and picking earlier requests in the log replays those moments on the screen."
                 />
                 <video
                   muted
@@ -449,7 +448,7 @@
                   height="834"
                   loading="lazy"
                   decoding="async"
-                  alt="An Android emulator mirrored in the panel with the demo shop in its browser. A tap on a category loads it slowly through a Latency rule, and a drag scrolls the list."
+                  alt="An Android emulator mirrored in the panel with the demo app in its browser. A tap on a category loads it slowly through a Latency rule, and a drag scrolls the list."
                 />
                 <video
                   muted
@@ -472,7 +471,7 @@
                   height="834"
                   loading="lazy"
                   decoding="async"
-                  alt="An iOS Simulator in the panel with the demo shop in Safari. The catalogue answers 500, and picking that request shows the moment on the simulator's screen next to its details."
+                  alt="An iOS Simulator in the panel with the demo app in Safari. The catalogue answers 500, and picking that request shows the moment on the simulator's screen next to its details."
                 />
                 <video
                   muted
@@ -551,10 +550,9 @@
         <h2 id="details-title">What reached the app</h2>
         <p class="section-lede">
           Pick a request and Vulna shows the status the API sent next to the one the app got, the
-          rule that fired, the values Mutate changed, and the two bodies side by side. That is how
-          the demo shop's bugs give themselves away.
+          rule that fired, the values Mutate changed, and the two bodies side by side.
         </p>
-        <div class="pair">
+        <div class="pair single">
           <figure class="clip frame" data-clip data-autoplay>
             <div class="clip-media" style="aspect-ratio: 1200 / 834">
               <img
@@ -579,31 +577,7 @@
               and what the app got.
             </figcaption>
           </figure>
-          <figure class="clip frame" data-clip>
-            <div class="clip-media" style="aspect-ratio: 1200 / 834">
-              <img
-                src="./media/shop-bug.jpg"
-                width="1200"
-                height="834"
-                loading="lazy"
-                decoding="async"
-                alt="Bug two in the demo shop: with product-junk on, opening a print leaves the page on Loading print for good, and the request's details show its price turned to null."
-              />
-              <video
-                muted
-                playsinline
-                loop
-                preload="none"
-                aria-hidden="true"
-                data-src="./media/shop-bug.mp4"
-              ></video>
-            </div>
-            <figcaption>
-              <strong>A bug, found.</strong> A null price leaves a print stuck on Loading.
-            </figcaption>
-          </figure>
         </div>
-        <a class="more" href="@EXAMPLE@">The demo shop and its five bugs</a>
       </section>
 
       <section class="ci" id="ci" aria-labelledby="ci-title">
@@ -773,7 +747,7 @@ vulna --target http://localhost:3000</code></pre>
             </p>
             <div class="actions">
               <a class="button primary" href="@DOCS@/getting-started.md">Get started</a>
-              <a class="button" href="@EXAMPLE@">Try the demo shop</a>
+              <a class="button" href="@EXAMPLE@">Try the demo app</a>
             </div>
           </div>
         </div>
@@ -785,7 +759,7 @@ vulna --target http://localhost:3000</code></pre>
         <p>Vulna is open source, under MIT or Apache-2.0.</p>
         <nav aria-label="Footer">
           <a href="@DOCS@/README.md">Docs</a>
-          <a href="@EXAMPLE@">Demo shop</a>
+          <a href="@EXAMPLE@">Demo app</a>
           <a href="@REPO@">GitHub</a>
         </nav>
       </div>
