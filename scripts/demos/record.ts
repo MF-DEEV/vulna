@@ -16,10 +16,12 @@ import { Director, installCursor } from "./lib/director.ts";
 import { MEDIA, Recorder, encodeConcat, reencodeTake, sideBySide } from "./lib/record.ts";
 import type { PanelScene, Scene, TapeScene } from "./lib/scene.ts";
 import {
+  DEFAULT_PORTS,
   OUT,
   PANEL,
   ROOT,
   VULNA_BIN,
+  startDemo,
   startShop,
   startVulna,
   stopAll,
@@ -103,13 +105,20 @@ async function panelScene(scene: PanelScene): Promise<void> {
   ];
   let recs: Recorder[] = [];
   try {
-    await startShop();
-    const vulna = await startVulna({
+    const demo = scene.stack === "demo";
+    const flags = {
       ...(scene.args === undefined ? {} : { args: scene.args }),
       ...(scene.env === undefined ? {} : { env: scene.env }),
-      ...(scene.config === undefined ? {} : { config: scene.config }),
-    });
-    shoppers = (scene.traffic ?? 8) > 0 ? traffic(scene.traffic ?? 8) : null;
+    };
+    if (!demo) await startShop();
+    const vulna = demo
+      ? await startDemo(flags)
+      : await startVulna({
+          ...flags,
+          ...(scene.config === undefined ? {} : { config: scene.config }),
+        });
+    const perSecond = scene.traffic ?? (demo ? 0 : 8);
+    shoppers = perSecond > 0 ? traffic(perSecond) : null;
     const executablePath = process.env["PLAYWRIGHT_CHROMIUM_PATH"];
     browser = await chromium.launch({
       ...(executablePath === undefined ? {} : { executablePath }),
@@ -209,6 +218,9 @@ async function vulnaOnPath(): Promise<string> {
 }
 
 async function tapeScene(scene: TapeScene): Promise<void> {
+  if (!DEFAULT_PORTS) {
+    throw new Error(`${scene.name}: the tapes type out ports 19400 and up; unset DEMO_PORT_BASE`);
+  }
   let shoppers: { stop: () => Promise<void> } | null = null;
   undo = [
     async () => {

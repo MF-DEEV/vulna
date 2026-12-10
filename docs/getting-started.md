@@ -15,6 +15,25 @@ cargo install --locked --path crates/vulna-cli
 
 That puts `vulna` in `~/.cargo/bin`. Build the panel first: the binary embeds it, and one built without it serves only the API.
 
+## Try it without an app
+
+```
+vulna --demo
+```
+
+Vulna starts with a small app of its own: a JSON API and a page that calls it through the proxy, with about a request a second of its own so the panel has traffic straight away. Open the panel at `http://localhost:8090` and a tour starts. It walks you through arming Vulna, switching a rule on, opening a broken request, the Device view, a scenario and CI, and can do the hands-on steps for you. The demo comes with six rules, all off:
+
+| Rule         | What it does                         | What the demo app shows               |
+| ------------ | ------------------------------------ | ------------------------------------- |
+| `slow-items` | 1.8 s (±0.4 s) on the item list      | skeletons, then the items             |
+| `items-500`  | 500 on the item list                 | "The API answered 500" with Try again |
+| `item-hang`  | an item that never answers           | "No answer after 8 s"                 |
+| `orders-503` | 503 on half the orders               | the order fails                       |
+| `images-404` | 404 on 40% of the images             | "Image missing" in their place        |
+| `stats-junk` | nulls and wrong types in the numbers | `n/a` where a number should be        |
+
+Nothing is read from or saved to `vulna.toml`, and `--demo` can't be combined with `--target`, `--frontend` or `--config`. The tour starts again from ⌘K "Start the tour".
+
 ## Run it in front of your API
 
 Say your API runs on `http://localhost:3000`:
@@ -89,17 +108,6 @@ With an `[[upstream]]` in the file, `vulna` alone is enough. Add `--no-save` whi
 ## Play a scenario
 
 A scenario turns disturbances on and off over time. Go to the Scenarios tab, pick `preset:subway-tunnel` and press Play: 30 s of a good connection, then 10 s with no network at all, then 20 s of 3G. Watch what your app does when the tunnel starts, and whether it recovers when it ends.
-
-## Try it on the demo shop
-
-The repo has an app made for this. [Halftone](../examples/shop/README.md) is a small shop with its own API, a `vulna.toml` with rules and scenarios for it, and five bugs to find:
-
-```
-cd examples/shop
-bun start
-```
-
-Then run `vulna` in the same folder, in a second terminal.
 
 ## Next
 

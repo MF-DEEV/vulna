@@ -63,7 +63,7 @@ Find your computer's address (`ipconfig getifaddr en0` on macOS, `hostname -I` o
 - iOS 14 and later ask the user before an app talks to devices on the local network. Accept the prompt on the phone.
 - Anyone on the network can reach the proxy while it listens on `0.0.0.0`. The panel and the control API stay on `127.0.0.1` unless you also pass `--panel-host` (or set `[panel] listen`).
 
-For a web app on a phone, also pass `--frontend <your dev server> --frontend-host 0.0.0.0` and open `http://<that address>:8070` on the phone. Its API calls need to go to `http://<that address>:8080` too. The [demo shop](../examples/shop/README.md#on-a-phone) does this by taking the API's host name from the page.
+For a web app on a phone, also pass `--frontend <your dev server> --frontend-host 0.0.0.0` and open `http://<that address>:8070` on the phone. Its API calls need to go to `http://<that address>:8080` too. The built-in demo app (`vulna --demo`) does this: it calls the proxy on the host name the page was opened on.
 
 ## Next
 

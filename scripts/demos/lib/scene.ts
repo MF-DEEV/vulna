@@ -20,10 +20,15 @@ export interface PanelScene {
   name: string;
   /** What the take shows, for `--list`. */
   about: string;
+  /**
+   * What Vulna breaks: the Halftone shop with its vulna.toml (the default), or
+   * `vulna --demo`, which brings its own app, rules and requests.
+   */
+  stack?: "shop" | "demo";
   /** Extra flags for Vulna. */
   args?: string[];
   env?: Record<string, string>;
-  /** Shoppers' requests a second through the proxy, 0 for none. 8 by default. */
+  /** Shoppers' requests a second through the proxy, 0 for none. 8 by default, 0 for `demo`. */
   traffic?: number;
   viewport?: { width: number; height: number };
   /** Rewrites the shop's vulna.toml before Vulna starts. */

@@ -6,14 +6,15 @@ It's a local reverse proxy with a web panel. Put it between your app and its API
 
 It works with any app that talks HTTP to an API, web apps and React Native or Expo apps on an emulator, a simulator or a phone alike, as long as you can change the app's API URL.
 
-![The Monitor: a sphere of particles where every request of the demo app flows into the core, broken ones in red-orange, next to the share of requests a module hit and the p95. The pointer turns the sphere and rests on a request to show its method, path and status.](docs/media/hero.gif)
+![The Monitor: a sphere of particles where every request of a test shop flows into the core, broken ones in red-orange, next to the share of requests a module hit and the p95. The pointer turns the sphere and rests on a request to show its method, path and status.](docs/media/hero.gif)
 
-Every recording in this README is the real panel and the real binary, breaking a small demo app. Scripts in [`scripts/demos`](scripts/demos) record them, so any of them can be recorded again when its feature changes. The longer ones play back a little faster than they happened.
+Every recording in this README is the real panel and the real binary. The tour's recording runs on the demo app built into Vulna; the others break a small test shop. Scripts in [`scripts/demos`](scripts/demos) record them, so any of them can be recorded again when its feature changes. The longer ones play back a little faster than they happened.
 
 ## Contents
 
 - [Quickstart](#quickstart)
 - [Features](#features)
+  - [Onboarding tour](#onboarding-tour)
   - [The proxy and the terminal](#the-proxy-and-the-terminal)
   - [Seven modules](#seven-modules): [Latency](#latency), [Bandwidth](#bandwidth), [Error](#error), [Timeout](#timeout), [Drop](#drop), [Offline](#offline), [Mutate](#mutate)
   - [The Rack](#the-rack)
@@ -40,17 +41,31 @@ cd panel && bun install && bun run build && cd ..
 cargo install --locked --path crates/vulna-cli
 ```
 
-Start it in front of your API:
+Try it first on the demo app built into Vulna:
+
+```
+vulna --demo
+```
+
+Open the panel at `http://localhost:8090`. A tour starts and walks you through it, and the demo app already sends its calls through the proxy, so there is something to break right away. Nothing is saved.
+
+Then start it in front of your own API:
 
 ```
 vulna --target http://localhost:3000
 ```
 
-Point your app's API URL at `http://localhost:8080` and open the panel at `http://localhost:8090`. In the Rack, add a Latency module and switch it on, flip ARM, and use your app.
-
-To try it without an app of your own, run the small demo app in [`examples/shop`](examples/shop/README.md) and point Vulna at it.
+Point your app's API URL at `http://localhost:8080` and open the panel. In the Rack, add a Latency module and switch it on, flip ARM, and use your app.
 
 ## Features
+
+### Onboarding tour
+
+The first time you open the panel, a tour walks you through Vulna in eleven short steps: pointing an app at the proxy, arming Vulna and switching a rule on, watching requests break and opening one, the Device view, a scenario, and the same run in CI. A spotlight sits on the real control and a card says what it does. Press "Show me" and a cursor does the step on the live panel, or press "I'll do it" and the tour waits for you. The last card offers to undo what the tour changed.
+
+It runs best on `vulna --demo`, which brings an app to break, and it remembers where you left off. ⌘K "Start the tour" brings it back. See [the tour](docs/panel.md#the-tour).
+
+![The tour on vulna --demo: a card next to each control, and Show me sending a cursor that arms Vulna, switches on the items-500 rule, opens a broken request in the drawer, starts the demo app as a phone, plays the subway tunnel, and undoes it all at the end.](docs/media/tour.gif)
 
 ### The proxy and the terminal
 
@@ -64,7 +79,7 @@ Guides: [Getting started](docs/getting-started.md), [web apps](docs/web.md), [mo
 
 ### Seven modules
 
-A rule matches requests by method, path glob and header, fires on a share of them, and applies one module. At most one rule of each module fires on a request, and different modules combine, so a request can be slow and failing at once. The takes below show each one on the demo app, in the Device view's frame on the left with the request log on the right. Every setting is in [Rules and modules](docs/rules.md).
+A rule matches requests by method, path glob and header, fires on a share of them, and applies one module. At most one rule of each module fires on a request, and different modules combine, so a request can be slow and failing at once. The takes below show each one on a test shop, in the Device view's frame on the left with the request log on the right. Every setting is in [Rules and modules](docs/rules.md).
 
 #### Latency
 
@@ -160,7 +175,7 @@ A scenario exports as TOML or JSON together with the Rack rules it uses, and imp
 
 ### The command palette
 
-⌘K (Ctrl K) opens a palette for the common actions: arm and disarm, switch tabs, add modules, turn rules on and off, change a Bandwidth profile, turn body capture on and off, export HAR, play, pause, resume and stop scenarios, import one, and pause the panel's motion. The whole panel works with the keyboard alone and from about 400 px wide. See [the keyboard](docs/panel.md#keyboard).
+⌘K (Ctrl K) opens a palette for the common actions: arm and disarm, start the tour, switch tabs, add modules, turn rules on and off, change a Bandwidth profile, turn body capture on and off, export HAR, play, pause, resume and stop scenarios, import one, and pause the panel's motion. The whole panel works with the keyboard alone and from about 400 px wide. See [the keyboard](docs/panel.md#keyboard).
 
 ![⌘K, "arm" and Enter arms Vulna; ⌘K, "subway" and Enter plays the subway tunnel preset; ⌘K and "catalog-500" turns that rule on, and the Monitor's Activity shows each step.](docs/media/palette.gif)
 
@@ -208,13 +223,13 @@ Vulna shows an iOS Simulator, view-only, from `simctl` screenshots about three t
 
 ![The Markdown report of that run as GitHub renders it: a table of totals, the checks, the scenario timeline and the rules that fired, with a folded section opened.](docs/media/ci-report.gif)
 
-The [Playwright helper](docs/test-helpers.md#playwright) gives each test a `vulna` fixture that switches rules on for that test and puts them back afterwards. Under `vulna run` the tests attach to that Vulna, and the report covers all of them. These are the demo app's own tests.
+The [Playwright helper](docs/test-helpers.md#playwright) gives each test a `vulna` fixture that switches rules on for that test and puts them back afterwards. Under `vulna run` the tests attach to that Vulna, and the report covers all of them. These are the test shop's own tests.
 
 ![A terminal: vulna run around the shop's Playwright tests that look for its bugs. The tests pass one by one, and the run exits 0.](docs/media/ci-playwright.gif)
 
 The [Detox helper](docs/test-helpers.md#detox) registers Jest hooks that attach to Vulna (or start one), give an Android device the proxy's port as its own `localhost`, hand the app the proxy's address as a launch argument, and put back what each test changed. Its tests run against a real Vulna with a stand-in for Detox's `device`; it hasn't been tried with Jest, Detox or a React Native app yet, so there is no recording of it.
 
-The [GitHub Actions example](docs/ci.md#github-actions) runs a Playwright suite on a flaky mobile network, writes the report to the job summary, and keeps the report files as an artifact. This repo's own CI runs the same kind of step against the demo app.
+The [GitHub Actions example](docs/ci.md#github-actions) runs a Playwright suite on a flaky mobile network, writes the report to the job summary, and keeps the report files as an artifact. This repo's own CI runs the same kind of step against the test shop.
 
 ### The control API
 
@@ -241,7 +256,7 @@ Early development. Nothing is released yet, and the CLI, the config format and t
 
 ## Development
 
-The Rust workspace lives in `crates/`, the panel (SolidJS, managed with bun) in `panel/`, the test helpers (a bun workspace) in `packages/`, the demo app in `examples/shop`, a landing page proposal in `site/`, and the scripts that record this README's demos in `scripts/demos`.
+The Rust workspace lives in `crates/`, the panel (SolidJS, managed with bun) in `panel/`, the test helpers (a bun workspace) in `packages/`, a test shop in `examples/shop` that the end-to-end tests and most recordings break ([Halftone](examples/shop/README.md), with five bugs to find), a landing page proposal in `site/`, and the scripts that record this README's demos in `scripts/demos`.
 
 ```
 cargo fmt --check
@@ -277,7 +292,7 @@ The packages' tests run the debug binary (`cargo build` first), or the one `VULN
 
 ### Keeping the README current
 
-Each recording above comes from a scene in `scripts/demos`, run against a release build and the demo app. When you change a feature the README shows, update its section and record its scene again:
+Each recording above comes from a scene in `scripts/demos`, run against a release build, with the test shop or `vulna --demo`. When you change a feature the README shows, update its section and record its scene again:
 
 ```
 cd panel && bun run build && cd ..

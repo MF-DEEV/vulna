@@ -742,6 +742,39 @@ main > section + section {
   }
 }
 
+/* First run: the tour's take on the left, the command beside it */
+
+.first-run {
+  display: grid;
+  gap: var(--space-8);
+  align-items: center;
+}
+
+.first-run-copy {
+  display: grid;
+  gap: var(--space-4);
+  max-width: 34rem;
+}
+
+.first-run-copy p {
+  color: var(--ink-2);
+}
+
+.first-run-copy .commands pre {
+  padding-block: var(--space-4);
+}
+
+@media (min-width: 1000px) {
+  .first-run {
+    grid-template-columns: minmax(0, 8fr) minmax(0, 4fr);
+    column-gap: var(--space-12);
+  }
+
+  .first-run-copy {
+    order: 2;
+  }
+}
+
 /* Device view: a bento of the four screens */
 
 .bento {

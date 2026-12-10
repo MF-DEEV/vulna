@@ -33,6 +33,7 @@
           <span>vulna</span>
         </a>
         <nav aria-label="Main">
+          <a class="wide-only" href="#first-run">Tour</a>
           <a class="wide-only" href="#breaks">Modules</a>
           <a class="wide-only" href="#device">Device view</a>
           <a class="wide-only" href="#ci">CI</a>
@@ -79,9 +80,9 @@
           <canvas class="chart-canvas" role="img" aria-label="@CHART_SUMMARY@"></canvas>
           <figcaption>
             <p id="chart-caption">
-              A real session, replayed at 3× speed: six shoppers on the
-              <a href="@EXAMPLE@">demo app</a> going through <code>preset:subway-tunnel</code>,
-              recorded with <code>vulna run</code>. @CHART_TOTALS@
+              A real session, replayed at 3× speed: six shoppers on a small test shop going through
+              <code>preset:subway-tunnel</code>, recorded with <code>vulna run</code>.
+              @CHART_TOTALS@
             </p>
             <ul class="legend" aria-label="Legend">
               <li><span class="key key-ok" aria-hidden="true"></span>untouched</li>
@@ -95,11 +96,50 @@
         </figure>
       </section>
 
+      <section class="first-run wrap" id="first-run" aria-labelledby="first-run-title">
+        <div class="first-run-copy">
+          <h2 id="first-run-title">A guided first run</h2>
+          <p>
+            <code>vulna --demo</code> starts Vulna with an app of its own to break, and the panel
+            walks you through it. Press Show me and a cursor arms Vulna, switches a rule on, opens a
+            broken request, runs the app as a phone and plays a scenario, or do each step yourself.
+          </p>
+          <div class="commands frame">
+            <pre
+              data-scroll-label="The demo command"
+            ><code id="demo-command">vulna --demo</code></pre>
+            <button class="button small copy" type="button" data-copy="demo-command">Copy</button>
+            <p class="sr-only" role="status" data-copy-status></p>
+          </div>
+          <a class="more" href="@DOCS@/panel.md#the-tour">What the tour covers</a>
+        </div>
+        <figure class="clip frame" data-clip data-autoplay>
+          <div class="clip-media" style="aspect-ratio: 960 / 600">
+            <img
+              src="./media/tour.jpg"
+              width="960"
+              height="600"
+              loading="lazy"
+              decoding="async"
+              alt="The panel's first-run tour on vulna --demo. A card next to each control explains the step, and pressing Show me sends a cursor that arms Vulna, switches on the items-500 rule, opens a broken request, starts the demo app as a phone and plays the subway tunnel, before undoing it all."
+            />
+            <video
+              muted
+              playsinline
+              loop
+              preload="none"
+              aria-hidden="true"
+              data-src="./media/tour.mp4"
+            ></video>
+          </div>
+        </figure>
+      </section>
+
       <section class="breaks wrap" id="breaks" aria-labelledby="breaks-title">
         <h2 id="breaks-title">Seven ways to break a request</h2>
         <p class="section-lede">
-          A rule picks a module, a method and a path, and how often it fires. Most recordings are
-          the demo app on the left and Vulna's request log on the right.
+          A rule picks a module, a method and a path, and how often it fires. Most recordings are a
+          test shop on the left and Vulna's request log on the right.
         </p>
         <div class="modules" data-tabs>
           <div class="module-list" role="tablist" aria-label="Modules">
@@ -145,7 +185,7 @@
                   height="834"
                   loading="lazy"
                   decoding="async"
-                  alt="The demo app in a phone frame: picking a category shows Loading prints for a second and a half, and the log tags each catalogue request with the delay."
+                  alt="A test shop in a phone frame: picking a category shows Loading prints for a second and a half, and the log tags each catalogue request with the delay."
                 />
                 <video
                   muted
@@ -360,7 +400,7 @@
                 height="450"
                 loading="lazy"
                 decoding="async"
-                alt="The Monitor's sphere of particles with the demo app's traffic flowing into its core, broken requests in red-orange, next to the share of requests a module hit and the p95. The pointer turns the sphere and rests on a request to show its path and status."
+                alt="The Monitor's sphere of particles with a test shop's traffic flowing into its core, broken requests in red-orange, next to the share of requests a module hit and the p95. The pointer turns the sphere and rests on a request to show its path and status."
               />
               <video
                 muted
@@ -424,7 +464,7 @@
                   height="834"
                   loading="lazy"
                   decoding="async"
-                  alt="Vulna's own Chromium showing the demo app as a phone. A tap loads a category, a rule turned on from the command palette breaks the next one, and picking earlier requests in the log replays those moments on the screen."
+                  alt="Vulna's own Chromium showing a test shop as a phone. A tap loads a category, a rule turned on from the command palette breaks the next one, and picking earlier requests in the log replays those moments on the screen."
                 />
                 <video
                   muted
@@ -448,7 +488,7 @@
                   height="834"
                   loading="lazy"
                   decoding="async"
-                  alt="An Android emulator mirrored in the panel with the demo app in its browser. A tap on a category loads it slowly through a Latency rule, and a drag scrolls the list."
+                  alt="An Android emulator mirrored in the panel with a test shop in its browser. A tap on a category loads it slowly through a Latency rule, and a drag scrolls the list."
                 />
                 <video
                   muted
@@ -471,7 +511,7 @@
                   height="834"
                   loading="lazy"
                   decoding="async"
-                  alt="An iOS Simulator in the panel with the demo app in Safari. The catalogue answers 500, and picking that request shows the moment on the simulator's screen next to its details."
+                  alt="An iOS Simulator in the panel with a test shop in Safari. The catalogue answers 500, and picking that request shows the moment on the simulator's screen next to its details."
                 />
                 <video
                   muted
@@ -724,7 +764,7 @@
       </section>
 
       <section class="start wrap" id="start" aria-labelledby="start-title">
-        <h2 id="start-title">Run it in front of your API</h2>
+        <h2 id="start-title">Try it, then put it in front of your API</h2>
         <div class="start-grid">
           <div class="commands frame">
             <pre
@@ -733,7 +773,7 @@
 cd vulna
 cd panel &amp;&amp; bun install &amp;&amp; bun run build &amp;&amp; cd ..
 cargo install --locked --path crates/vulna-cli
-vulna --target http://localhost:3000</code></pre>
+vulna --demo</code></pre>
             <button class="button small copy" type="button" data-copy="install-commands">
               Copy
             </button>
@@ -741,13 +781,16 @@ vulna --target http://localhost:3000</code></pre>
           </div>
           <div class="start-copy">
             <p>
-              Point your app's API URL at <code>http://localhost:8080</code> and open the panel at
-              <code>http://localhost:8090</code>. Vulna runs on macOS and Linux, and isn't on a
-              package registry yet.
+              Open the panel at <code>http://localhost:8090</code> and the tour starts. For your own
+              app, run <code>vulna --target http://localhost:3000</code> with your API's address and
+              point the app's API URL at <code>http://localhost:8080</code>. Vulna runs on macOS and
+              Linux, and isn't on a package registry yet.
             </p>
             <div class="actions">
               <a class="button primary" href="@DOCS@/getting-started.md">Get started</a>
-              <a class="button" href="@EXAMPLE@">Try the demo app</a>
+              <a class="button" href="@DOCS@/getting-started.md#try-it-without-an-app"
+                >Try the demo app</a
+              >
             </div>
           </div>
         </div>
@@ -759,7 +802,7 @@ vulna --target http://localhost:3000</code></pre>
         <p>Vulna is open source, under MIT or Apache-2.0.</p>
         <nav aria-label="Footer">
           <a href="@DOCS@/README.md">Docs</a>
-          <a href="@EXAMPLE@">Demo app</a>
+          <a href="@DOCS@/getting-started.md#try-it-without-an-app">Demo app</a>
           <a href="@REPO@">GitHub</a>
         </nav>
       </div>

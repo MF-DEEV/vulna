@@ -64,4 +64,4 @@ Open `http://localhost:8090`, go to Device, and use the app there. Pick a broken
 
 ## Testing
 
-[`vulna run`](ci.md) plays a scenario around a test command, and the [Playwright helper](test-helpers.md#playwright) switches rules on for a single test and puts them back afterwards. The [demo shop's tests](../packages/playwright/e2e/shop.e2e.ts) use both.
+[`vulna run`](ci.md) plays a scenario around a test command, and the [Playwright helper](test-helpers.md#playwright) switches rules on for a single test and puts them back afterwards. The [test shop's tests](../packages/playwright/e2e/shop.e2e.ts) use both.

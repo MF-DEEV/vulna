@@ -1,7 +1,7 @@
 // Starts what a recording needs: the Halftone shop, a release build of Vulna
-// in front of it, and a stream of real shoppers' requests through the proxy.
-// Everything listens on 19400-19419, so a Vulna on the default ports keeps
-// running untouched.
+// in front of it, and a stream of real shoppers' requests through the proxy;
+// or `vulna --demo` on its own. Everything listens on 19400-19419 (or from
+// DEMO_PORT_BASE on), so a Vulna on the default ports keeps running untouched.
 import { copyFile, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 
@@ -10,12 +10,22 @@ import type { Subprocess } from "bun";
 export const ROOT = join(import.meta.dir, "../../..");
 export const OUT = join(import.meta.dir, "../out");
 
+/** The first of the 20 ports a recording uses; the tapes assume 19400. */
+const BASE = Number(process.env["DEMO_PORT_BASE"] ?? 19400);
+if (!Number.isInteger(BASE) || BASE < 1024 || BASE > 65_000) {
+  throw new Error(
+    `DEMO_PORT_BASE must be a port number, got ${String(process.env["DEMO_PORT_BASE"])}`,
+  );
+}
+/** Whether the ports are the ones the terminal tapes type out. */
+export const DEFAULT_PORTS = BASE === 19400;
+
 export const PORTS = {
-  proxy: 19400,
-  panel: 19401,
-  frontend: 19402,
-  shopWeb: 19410,
-  shopApi: 19411,
+  proxy: BASE,
+  panel: BASE + 1,
+  frontend: BASE + 2,
+  shopWeb: BASE + 10,
+  shopApi: BASE + 11,
 } as const;
 
 export const PROXY = `http://localhost:${String(PORTS.proxy)}`;
@@ -93,7 +103,7 @@ export interface VulnaOptions {
 
 export interface Vulna {
   proc: Subprocess;
-  /** The copy of the shop's vulna.toml this Vulna reads and saves to. */
+  /** The copy of the shop's vulna.toml this Vulna reads and saves to; empty for `--demo`. */
   config: string;
 }
 
@@ -143,6 +153,44 @@ export async function startVulna(opts: VulnaOptions = {}): Promise<Vulna> {
   );
   await waitFor(`${PANEL}/api/status`, "vulna", proc);
   return { proc, config };
+}
+
+/**
+ * Starts `vulna --demo`: its own demo app as the upstream and the frontend,
+ * with requests of its own, and nothing read from or saved to a config.
+ */
+export async function startDemo(opts: Pick<VulnaOptions, "args" | "env"> = {}): Promise<Vulna> {
+  const work = join(OUT, "work");
+  await rm(work, { recursive: true, force: true });
+  await mkdir(work, { recursive: true });
+  await mustBeFree(`${PANEL}/api/status`, "Vulna");
+  const proc = track(
+    Bun.spawn(
+      [
+        VULNA_BIN,
+        "--demo",
+        "-q",
+        "-p",
+        String(PORTS.proxy),
+        "--panel-port",
+        String(PORTS.panel),
+        "--frontend-port",
+        String(PORTS.frontend),
+        "--seed",
+        "7",
+        ...(opts.args ?? []),
+      ],
+      {
+        cwd: work,
+        env: { ...process.env, ...opts.env },
+        stdout: "ignore",
+        stderr: "inherit",
+      },
+    ),
+    "vulna --demo",
+  );
+  await waitFor(`${PANEL}/api/status`, "vulna", proc);
+  return { proc, config: "" };
 }
 
 /** Calls the control API and throws on an error answer. */
