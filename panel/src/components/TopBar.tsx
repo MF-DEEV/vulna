@@ -7,6 +7,7 @@ import { reducedMotion } from "../lib/motion";
 import { uiSpring } from "../lib/tokens";
 import { isMac } from "./CommandPalette";
 import { burst } from "./ui/burst";
+import logoUrl from "../assets/brand/logo.svg";
 
 function host(url: string): string {
   try {
@@ -138,17 +139,7 @@ export function TopBar(props: Props) {
   return (
     <header class="top" ref={header} classList={{ armed: armed() && online(), offline: !online() }}>
       <div class="brand">
-        <svg
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          stroke-width="1.4"
-          aria-hidden="true"
-        >
-          <path d="M9 3h6M10 3v6.5L4.6 18.4A1.7 1.7 0 0 0 6 21h12a1.7 1.7 0 0 0 1.4-2.6L14 9.5V3" />
-          <path d="M7.5 15h9" />
-        </svg>
-        <span class="wordmark">vulna</span>
+        <img class="logo" src={logoUrl} alt="Vulna" width="149" height="36" />
         <Show when={props.status}>{(s) => <span class="ver mono">v{s().version}</span>}</Show>
       </div>
       <Show when={props.status}>

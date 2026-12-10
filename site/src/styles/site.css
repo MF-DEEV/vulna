@@ -197,10 +197,10 @@ strong {
   text-decoration: none;
 }
 
-.mark svg {
-  width: 24px;
-  height: 24px;
-  color: var(--accent);
+.mark .logo {
+  display: block;
+  width: auto;
+  height: 36px;
   filter: var(--glow-mark);
 }
 

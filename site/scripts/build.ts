@@ -22,6 +22,8 @@ const FONTS = [
 ] as const;
 /** The README's recordings, which the page shows from media/. */
 const MEDIA = join(root, "../docs/media");
+/** Where the page is hosted; link previews need absolute URLs. */
+const SITE_URL = process.env["SITE_URL"] ?? "https://vulna.vercel.app";
 
 const page = await Bun.file(join(src, "page.html")).text();
 const html = renderPage(page, {
@@ -58,6 +60,18 @@ const named = mediaNamedIn(html);
 for (const file of named) {
   await cp(join(MEDIA, file), join(dist, "media", file));
 }
+// The link preview image, from the logo's files.
+await cp(join(root, "../docs/brand/vulna-og.png"), join(dist, "og.png"));
+const preview = [
+  `<meta property="og:type" content="website">`,
+  `<meta property="og:url" content="${SITE_URL}/">`,
+  `<meta property="og:title" content="Vulna">`,
+  `<meta property="og:description" content="Break the API. Watch your app.">`,
+  `<meta property="og:image" content="${SITE_URL}/og.png">`,
+  `<meta property="og:image:width" content="1200">`,
+  `<meta property="og:image:height" content="630">`,
+  `<meta name="twitter:card" content="summary_large_image">`,
+].join("");
 // Bun's HTML bundler resolves every link, so the font preloads go in after it.
 const preloads = FONTS.slice(0, 2)
   .map(([, f]) => f)
@@ -66,7 +80,10 @@ const preloads = FONTS.slice(0, 2)
   )
   .join("");
 const built = join(dist, "index.html");
-await Bun.write(built, (await Bun.file(built).text()).replace("</head>", `${preloads}</head>`));
+await Bun.write(
+  built,
+  (await Bun.file(built).text()).replace("</head>", `${preloads}${preview}</head>`),
+);
 let bytes = 0;
 for (const output of result.outputs) bytes += output.size;
 console.log(

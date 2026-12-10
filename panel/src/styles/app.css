@@ -228,15 +228,11 @@ strong {
   gap: 10px;
   color: var(--fg);
 }
-.brand svg {
-  width: 26px;
-  height: 26px;
-  color: var(--accent);
+.brand .logo {
+  display: block;
+  width: auto;
+  height: 36px;
   filter: var(--glow-mark);
-}
-.wordmark {
-  font: 500 24px/1 var(--f-sans);
-  letter-spacing: -0.03em;
 }
 .brand .ver {
   font-size: var(--fs-label);
@@ -2742,8 +2738,8 @@ a.chip {
   }
 }
 @media (max-width: 480px) {
-  .wordmark {
-    font-size: 21px;
+  .brand .logo {
+    height: 30px;
   }
 }
 @media (prefers-reduced-motion: reduce) {

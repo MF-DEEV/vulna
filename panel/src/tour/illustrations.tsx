@@ -11,7 +11,6 @@ import {
   IconCopy,
   IconDeviceMobile,
   IconExternalLink,
-  IconFlask,
   IconServer,
   IconWifi,
 } from "@tabler/icons-solidjs";
@@ -19,6 +18,7 @@ import { createEffect, createSignal, For, on, onCleanup, onMount, Show, type JSX
 import { Dynamic } from "solid-js/web";
 import { reducedMotion } from "../lib/motion";
 import type { Icon } from "../components/ui/StatusChip";
+import { VulnaMark } from "../components/ui/VulnaMark";
 
 const DOCS = "https://github.com/MF-DEEV/vulna/blob/main/docs";
 
@@ -83,7 +83,7 @@ export function FlowDiagram() {
         <i class="pk" style={{ "--d": "0.8s" }} />
         <i class="pk broken" style={{ "--d": "1.6s" }} />
       </div>
-      {node(IconFlask, "vulna", "vulna")}
+      {node(VulnaMark, "vulna", "vulna")}
       <div class="tour-wire out" aria-hidden="true">
         <i class="pk" style={{ "--d": "0.4s" }} />
         <i class="pk" style={{ "--d": "1.2s" }} />
@@ -207,7 +207,7 @@ export function ConnectTabs(props: { proxyUrl: string | null }) {
             <div class="tour-route" aria-hidden="true">
               <Dynamic component={t().icon} size={18} strokeWidth={1.4} />
               <span class="tour-route-line" />
-              <IconFlask size={18} strokeWidth={1.4} />
+              <VulnaMark size={18} />
               <span class="mono">{proxy().url.replace(/^https?:\/\//, "")}</span>
             </div>
             <CopyLine text={t().code(proxy())} label={t().copies} />
