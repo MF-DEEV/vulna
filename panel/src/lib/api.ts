@@ -91,6 +91,8 @@ export const api = {
   previewMutation: (request: MutatePreviewRequest) =>
     call<MutationPreview>("POST", "/api/mutate/preview", request),
   createRule: (rule: RuleConfig) => call<RuleConfig>("POST", "/api/rules", rule),
+  /** Replaces the whole list, as the tour does to put the Rack back. */
+  replaceRules: (rules: RuleConfig[]) => call<RuleConfig[]>("PUT", "/api/rules", rules),
   updateRule: (id: string, rule: RuleConfig) => call<RuleConfig>("PUT", ruleUrl(id), rule),
   deleteRule: (id: string) => call<undefined>("DELETE", ruleUrl(id)),
   presets: () => call<ScenarioConfig[]>("GET", "/api/presets"),

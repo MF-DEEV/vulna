@@ -287,6 +287,10 @@ test("the Device view frames the shop next to its traffic", async ({ page, vulna
 
   await vulna.arm();
   await vulna.enableRule("catalog-500");
+  // As someone who has seen the first-run tour (tour.e2e.ts covers it).
+  await page.addInitScript(() => {
+    localStorage.setItem("vulna.tour", JSON.stringify({ status: "finished" }));
+  });
   await page.goto(`${vulna.panelUrl}/#/device`);
   await page.getByRole("radio", { name: "Frame" }).check();
   const address = page.getByRole("textbox", { name: "Address in your app" });

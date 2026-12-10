@@ -11,6 +11,7 @@ import {
   IconPlayerPlay,
   IconPlayerStop,
   IconPower,
+  IconRoute,
   IconSearch,
   IconShield,
   IconSparkles,
@@ -54,6 +55,7 @@ const ICONS: Record<string, Icon> = {
   device: IconDeviceMobile,
   rack: IconAdjustmentsHorizontal,
   scenarios: IconTimeline,
+  tour: IconRoute,
   "import-scenario": IconFileImport,
 };
 

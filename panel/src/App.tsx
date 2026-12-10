@@ -43,7 +43,7 @@ import {
 } from "./lib/trace";
 import { frameUrl, momentOf, screenshotFor, screenshotUrl, SETTLE_MS } from "./lib/screen";
 import { createLive } from "./lib/live";
-import { focusById, focusModule } from "./lib/focus";
+import { focusById, focusModule, OPEN_SCENARIO, SHOW_SOURCE, START_DEVICE } from "./lib/focus";
 import { createRack } from "./lib/rack";
 import { addMark, markLabel, type ScenarioMark, type Snapshot } from "./lib/marks";
 import { createScenarios } from "./lib/scenarios";
@@ -57,6 +57,8 @@ import {
   scenarioLength,
 } from "./lib/timeline";
 import { NETWORK_PROFILES, withProfile } from "./lib/rules";
+import { TourOverlay } from "./tour/TourOverlay";
+import { ruleToEnable, TUNNEL, type Call, type TourSnapshot } from "./tour/steps";
 
 /** Only `#/…` hashes are routes; plain anchors (skip links) leave the view alone. */
 function viewFromHash(current: View): View {
@@ -455,6 +457,107 @@ export function App() {
   };
 
   let openImport: () => void = () => undefined;
+  let startTour: () => void = () => undefined;
+  /** What the tour sees of the panel. */
+  const tourSnapshot = createMemo(
+    (): TourSnapshot => {
+      const status = live.status();
+      const playback = status?.playback;
+      const pick = selected();
+      return {
+        online: online(),
+        demo: status?.demo ?? false,
+        armed: armed(),
+        rules: live.rules().map((r) => ({ id: r.id, enabled: r.enabled })),
+        view: view(),
+        picked: pick !== null,
+        pickKey: pick?.seq ?? null,
+        pickedBroken: pick !== null && isFaulty(pick),
+        chromium: (status?.device.chromium ?? null) !== null,
+        browser: status?.device.browser ?? "stopped",
+        frontend: (status?.frontend ?? null) !== null,
+        playing: playback && playback.state === "playing" ? playback.scenario : null,
+      };
+    },
+    undefined,
+    {
+      equals: (a, b) => JSON.stringify(a) === JSON.stringify(b),
+    },
+  );
+  /** What the tour's "Show me" does when a control isn't on screen. */
+  const tourCalls: Record<Call, () => Promise<unknown> | undefined> = {
+    arm: () => arm(true),
+    "enable-rule": async () => {
+      const id = ruleToEnable(tourSnapshot());
+      const rule = id ? live.rules().find((r) => r.id === id) : undefined;
+      if (rule) {
+        if (!rule.enabled) rack.toggle(rule.id);
+        return;
+      }
+      // An empty Rack gets an Error module, switched on once the panel has it.
+      const added = await rack.add("error");
+      for (let i = 0; added && i < 30; i++) {
+        const now = live.rules().find((r) => r.id === added);
+        if (now) {
+          if (!now.enabled) rack.toggle(added);
+          break;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+      // The tour removes it again on undo.
+      return added ?? undefined;
+    },
+    "show-monitor": () => {
+      showView("monitor");
+      return undefined;
+    },
+    "show-device": () => {
+      showView("device");
+      return undefined;
+    },
+    "show-rack": () => {
+      showView("rack");
+      return undefined;
+    },
+    "show-scenarios": () => {
+      showView("scenarios");
+      return undefined;
+    },
+    "pick-broken": () => {
+      const events = live.events();
+      const event = events.findLast(isFaulty) ?? events.at(-1);
+      if (event) select(event, "jump");
+      return undefined;
+    },
+    "use-chromium": () => {
+      document.dispatchEvent(new CustomEvent(SHOW_SOURCE, { detail: "chromium" }));
+      return undefined;
+    },
+    "start-chromium": () => {
+      document.dispatchEvent(new CustomEvent(START_DEVICE));
+      return undefined;
+    },
+    "pick-tunnel": () => {
+      document.dispatchEvent(new CustomEvent(OPEN_SCENARIO, { detail: TUNNEL }));
+      return undefined;
+    },
+    "play-tunnel": () => {
+      const p = live.status()?.playback;
+      if (p?.scenario === TUNNEL && p.state === "playing") return undefined;
+      return api.start({ scenario: TUNNEL });
+    },
+    // Close to the tunnel, so it comes while the card is still up.
+    "near-tunnel": async () => {
+      for (let i = 0; i < 20; i++) {
+        const p = live.status()?.playback;
+        if (p?.scenario === TUNNEL && p.state === "playing") {
+          if (p.position_ms < 26_000) await api.seek(26_000);
+          return;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+    },
+  };
   /** Why the last scenario command from ⌘K failed. */
   const [commandError, setCommandError] = createSignal<string | null>(null);
   /**
@@ -533,6 +636,15 @@ export function App() {
       hint: "spheres, waveform and other animation",
       run: () => {
         setMotionPaused(!motionPaused());
+      },
+    },
+    {
+      id: "tour",
+      label: "Start the tour",
+      hint: "a walk through Vulna, step by step",
+      disabled: live.status() === null,
+      run: () => {
+        startTour();
       },
     },
     {
@@ -914,6 +1026,15 @@ export function App() {
         commands={commands()}
         bindOpen={(open) => {
           openPalette = open;
+        }}
+      />
+      <TourOverlay
+        snapshot={tourSnapshot}
+        status={live.status}
+        rules={live.rules}
+        calls={tourCalls}
+        bindStart={(start) => {
+          startTour = start;
         }}
       />
     </>

@@ -37,6 +37,11 @@ export interface PanelScene {
   setup?: () => Promise<void>;
   /** The page to open, the panel by default. */
   url?: string;
+  /**
+   * Lets the panel's first-run tour start. Every other take opens the panel
+   * as someone who has seen it, so the tour stays out of the way.
+   */
+  tour?: boolean;
   output: Output;
   run: (d: Director, ctx: SceneContext) => Promise<void>;
   /** Runs after the take, also when it failed: stop devices and the like. */
