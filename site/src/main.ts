@@ -1,7 +1,10 @@
 import { mountChart } from "./chart.ts";
 import { mountClips } from "./clips.ts";
 import data from "./data/session.json";
+import { mountFlow } from "./flow.ts";
+import { mountMotion } from "./motion.ts";
 import { type StoredSession, decode } from "./session.ts";
+import { mountShowcase } from "./showcase.ts";
 import { mountTabs } from "./tabs.ts";
 
 function need(selector: string): HTMLElement {
@@ -20,8 +23,12 @@ mountChart(decode(data as unknown as StoredSession), {
   announcer: need("[data-chart-announcer]"),
 });
 
+const flow = document.querySelector<HTMLElement>("[data-flow]");
+if (flow) mountFlow(flow);
 mountTabs();
+mountShowcase();
 mountClips();
+mountMotion();
 
 // Copy buttons hold all three of their labels and show one, so the button
 // keeps its size whatever it says. When the clipboard says no, the command is
@@ -70,19 +77,14 @@ const scrollers = new ResizeObserver((entries) => {
 });
 for (const el of document.querySelectorAll("[data-scroll-label]")) scrollers.observe(el);
 
-// Sections fade in as they arrive, once.
-const sections = document.querySelectorAll("main > section:not(.hero)");
-const observer = new IntersectionObserver(
-  (entries) => {
-    for (const entry of entries) {
-      if (!entry.isIntersecting) continue;
-      entry.target.classList.add("is-in");
-      observer.unobserve(entry.target);
-    }
-  },
-  { rootMargin: "0px 0px -12% 0px" },
-);
-for (const section of sections) {
-  section.classList.add("reveal");
-  observer.observe(section);
+// A table that scrolls sideways fades at its right edge while there is more
+// of it to the right.
+for (const wrap of document.querySelectorAll<HTMLElement>(".table-wrap")) {
+  const box = wrap.querySelector<HTMLElement>(".table-scroll");
+  if (!box) continue;
+  const check = () => {
+    wrap.dataset["more"] = String(box.scrollLeft + box.clientWidth < box.scrollWidth - 2);
+  };
+  box.addEventListener("scroll", check, { passive: true });
+  new ResizeObserver(check).observe(box);
 }

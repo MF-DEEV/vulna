@@ -1,6 +1,6 @@
 // Runs under `vulna run` (see record.ts): a few shoppers browse the Halftone
 // shop through the proxy while the scenario plays, then the session is saved
-// for the landing page's hero chart.
+// for the chart in the landing page's CI section.
 import { writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 

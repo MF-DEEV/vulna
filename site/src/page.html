@@ -21,789 +21,1013 @@
           <img class="logo" src="./assets/logo.svg" alt="" width="149" height="36" />
         </a>
         <nav aria-label="Main">
-          <a class="wide-only" href="#first-run">Tour</a>
-          <a class="wide-only" href="#breaks">Modules</a>
-          <a class="wide-only" href="#device">Device view</a>
-          <a class="wide-only" href="#ci">CI</a>
+          <a class="wide-only" href="#how" data-spy>How it works</a>
+          <a class="wide-only" href="#modules" data-spy>Modules</a>
+          <a class="wide-only" href="#panel" data-spy>Panel</a>
+          <a class="wide-only" href="#ci" data-spy>CI</a>
           <a href="@DOCS@/README.md">Docs</a>
-          <a href="@REPO@">GitHub</a>
+          <a class="nav-github" href="@REPO@">@ICON(brand-github)@<span>GitHub</span></a>
         </nav>
       </div>
+      <div class="progress" aria-hidden="true"></div>
     </header>
 
     <main id="main">
-      <section class="hero wrap" id="top" aria-labelledby="hero-title">
-        <div class="hero-copy">
-          <h1 id="hero-title">Break the API. Watch your&nbsp;app.</h1>
-          <p class="lede">
-            Vulna sits between your app and its API and breaks the traffic on purpose: slow,
-            failing, cut off or corrupted.
-          </p>
-          <div class="actions">
-            <a class="button primary" href="@DOCS@/getting-started.md">Get started</a>
-            <a class="button" href="@REPO@">View on GitHub</a>
-          </div>
-        </div>
-
-        <figure class="chart frame glow" aria-labelledby="chart-caption">
-          <span class="chip" aria-hidden="true">Replay</span>
-          <dl class="readouts" aria-hidden="true">
-            <div>
-              <dt>req/s</dt>
-              <dd data-readout="rate">-</dd>
-            </div>
-            <div>
-              <dt>broken</dt>
-              <dd data-readout="broken">-</dd>
-            </div>
-            <div>
-              <dt>p95</dt>
-              <dd data-readout="p95">-</dd>
-            </div>
-            <div class="phase">
-              <dt>now</dt>
-              <dd data-readout="phase">-</dd>
-            </div>
-          </dl>
-          <canvas class="chart-canvas" role="img" aria-label="@CHART_SUMMARY@"></canvas>
-          <figcaption>
-            <p id="chart-caption">
-              A real session, replayed at 3× speed: six shoppers on a small test shop going through
-              <code>preset:subway-tunnel</code>, recorded with <code>vulna run</code>.
-              @CHART_TOTALS@
-            </p>
-            <ul class="legend" aria-label="Legend">
-              <li><span class="key key-ok" aria-hidden="true"></span>untouched</li>
-              <li><span class="key key-slowed" aria-hidden="true"></span>slowed by Vulna</li>
-              <li><span class="key key-broken" aria-hidden="true"></span>broken</li>
-              <li><span class="key key-reset" aria-hidden="true"></span>connection reset</li>
-            </ul>
-            <button
-              class="button small toggle"
-              type="button"
-              data-chart-toggle
-              data-state="playing"
-            >
-              <span class="face" data-face="playing">@ICON(filled/player-pause)@Pause</span>
-              <span class="face" data-face="paused">@ICON(filled/player-play)@Play</span>
-            </button>
-          </figcaption>
-          <p class="sr-only" aria-live="polite" data-chart-announcer></p>
-        </figure>
-      </section>
-
-      <section class="first-run wrap" id="first-run" aria-labelledby="first-run-title">
-        <div class="first-run-copy">
-          <h2 id="first-run-title">A guided first run</h2>
-          <p>
-            <code>vulna --demo</code> starts Vulna with an app of its own to break, and the panel
-            walks you through it. Press Show me and a cursor arms Vulna, switches a rule on, opens a
-            broken request, runs the app as a phone and plays a scenario, or do each step yourself.
-          </p>
-          <div class="commands frame one-line">
-            <pre
-              data-scroll-label="The demo command"
-            ><code id="demo-command">vulna --demo</code></pre>
-            <button
-              class="button small copy"
-              type="button"
-              data-copy="demo-command"
-              data-state="idle"
-            >
-              <span class="face" data-face="idle">@ICON(copy)@Copy</span>
-              <span class="face" data-face="done">@ICON(check)@Copied</span>
-              <span class="face" data-face="failed">@ICON(select-all)@Selected</span>
-            </button>
-            <p class="sr-only" role="status" data-copy-status></p>
-          </div>
-          <a class="more" href="@DOCS@/panel.md#the-tour">What the tour covers</a>
-        </div>
-        <figure class="clip frame" data-clip data-autoplay>
-          <div class="clip-media" style="aspect-ratio: 960 / 600">
-            <img
-              src="./media/tour.jpg"
-              width="960"
-              height="600"
-              loading="lazy"
-              decoding="async"
-              alt="The panel's first-run tour on vulna --demo. A card next to each control explains the step, and pressing Show me sends a cursor that arms Vulna, switches on the items-500 rule, opens a broken request, starts the demo app as a phone and plays the subway tunnel, before undoing it all."
-            />
-            <video
-              muted
-              playsinline
-              loop
-              preload="none"
-              aria-hidden="true"
-              data-src="./media/tour.mp4"
-            ></video>
-          </div>
-        </figure>
-      </section>
-
-      <section class="breaks wrap" id="breaks" aria-labelledby="breaks-title">
-        <h2 id="breaks-title">Seven ways to break a request</h2>
-        <p class="section-lede">
-          A rule picks a module, a method and a path, and how often it fires. Most recordings are a
-          test shop on the left and Vulna's request log on the right.
-        </p>
-        <div class="modules" data-tabs>
-          <div class="module-list" role="tablist" aria-label="Modules">
-            <button type="button" role="tab" id="tab-latency" aria-controls="panel-latency">
-              <span class="module-name">Latency</span><span class="tag">+1500ms</span>
-            </button>
-            <button type="button" role="tab" id="tab-bandwidth" aria-controls="panel-bandwidth">
-              <span class="module-name">Bandwidth</span><span class="tag">throttled EDGE</span>
-            </button>
-            <button type="button" role="tab" id="tab-error" aria-controls="panel-error">
-              <span class="module-name">Error</span><span class="tag">500 injected</span>
-            </button>
-            <button type="button" role="tab" id="tab-timeout" aria-controls="panel-timeout">
-              <span class="module-name">Timeout</span><span class="tag">504</span>
-            </button>
-            <button type="button" role="tab" id="tab-drop" aria-controls="panel-drop">
-              <span class="module-name">Drop</span><span class="tag">hung</span>
-            </button>
-            <button type="button" role="tab" id="tab-offline" aria-controls="panel-offline">
-              <span class="module-name">Offline</span><span class="tag">reset</span>
-            </button>
-            <button type="button" role="tab" id="tab-mutate" aria-controls="panel-mutate">
-              <span class="module-name">Mutate</span><span class="tag">mutated 3</span>
-            </button>
-          </div>
-
-          <div
-            class="module-panel"
-            role="tabpanel"
-            id="panel-latency"
-            aria-labelledby="tab-latency"
-          >
-            <h3 class="module-panel-name">Latency</h3>
-            <p>
-              Holds the answer back, with jitter if you want it. The shop shows its loading state
-              for a second and a half.
-            </p>
-            <figure class="clip frame" data-clip data-autoplay>
-              <div class="clip-media" style="aspect-ratio: 1200 / 834">
-                <img
-                  src="./media/module-latency.jpg"
-                  width="1200"
-                  height="834"
-                  loading="lazy"
-                  decoding="async"
-                  alt="A test shop in a phone frame: picking a category shows Loading prints for a second and a half, and the log tags each catalogue request with the delay."
-                />
-                <video
-                  muted
-                  playsinline
-                  loop
-                  preload="none"
-                  aria-hidden="true"
-                  data-src="./media/module-latency.mp4"
-                ></video>
-              </div>
-            </figure>
-          </div>
-
-          <div
-            class="module-panel"
-            role="tabpanel"
-            id="panel-bandwidth"
-            aria-labelledby="tab-bandwidth"
-          >
-            <h3 class="module-panel-name">Bandwidth</h3>
-            <p>
-              Slows requests down to EDGE, 3G, 4G or Wi-Fi, or to rates you set. Here a print's
-              image comes down over EDGE.
-            </p>
-            <figure class="clip frame" data-clip data-autoplay>
-              <div class="clip-media" style="aspect-ratio: 1200 / 834">
-                <img
-                  src="./media/module-bandwidth.jpg"
-                  width="1200"
-                  height="834"
-                  loading="lazy"
-                  decoding="async"
-                  alt="A print's page over EDGE: its large image paints slowly from the top while the log tags the image requests throttled EDGE."
-                />
-                <video
-                  muted
-                  playsinline
-                  loop
-                  preload="none"
-                  aria-hidden="true"
-                  data-src="./media/module-bandwidth.mp4"
-                ></video>
-              </div>
-            </figure>
-          </div>
-
-          <div class="module-panel" role="tabpanel" id="panel-error" aria-labelledby="tab-error">
-            <h3 class="module-panel-name">Error</h3>
-            <p>
-              Swaps the answer for a 500, a 429, a 401 or any other 4xx or 5xx. The request still
-              reaches your API first.
-            </p>
-            <figure class="clip frame" data-clip data-autoplay>
-              <div class="clip-media" style="aspect-ratio: 1200 / 834">
-                <img
-                  src="./media/module-error.jpg"
-                  width="1200"
-                  height="834"
-                  loading="lazy"
-                  decoding="async"
-                  alt="Picking a category turns into the shop's error with a Try again button, and the log shows the upstream's 200 struck through next to 500 injected."
-                />
-                <video
-                  muted
-                  playsinline
-                  loop
-                  preload="none"
-                  aria-hidden="true"
-                  data-src="./media/module-error.mp4"
-                ></video>
-              </div>
-            </figure>
-          </div>
-
-          <div
-            class="module-panel"
-            role="tabpanel"
-            id="panel-timeout"
-            aria-labelledby="tab-timeout"
-          >
-            <h3 class="module-panel-name">Timeout</h3>
-            <p>Waits, then answers 504, the way a gateway gives up on a slow backend.</p>
-            <figure class="clip frame" data-clip data-autoplay>
-              <div class="clip-media" style="aspect-ratio: 1200 / 834">
-                <img
-                  src="./media/module-timeout.jpg"
-                  width="1200"
-                  height="834"
-                  loading="lazy"
-                  decoding="async"
-                  alt="Opening a print: the page waits two seconds, then shows an error, and the log tags the request 504."
-                />
-                <video
-                  muted
-                  playsinline
-                  loop
-                  preload="none"
-                  aria-hidden="true"
-                  data-src="./media/module-timeout.mp4"
-                ></video>
-              </div>
-            </figure>
-          </div>
-
-          <div class="module-panel" role="tabpanel" id="panel-drop" aria-labelledby="tab-drop">
-            <h3 class="module-panel-name">Drop</h3>
-            <p>
-              Closes the connection before the headers, cuts the body off partway, or never answers
-              at all.
-            </p>
-            <figure class="clip frame" data-clip data-autoplay>
-              <div class="clip-media" style="aspect-ratio: 1200 / 834">
-                <img
-                  src="./media/module-drop.jpg"
-                  width="1200"
-                  height="834"
-                  loading="lazy"
-                  decoding="async"
-                  alt="A print's page that never gets an answer: the shop shows Loading print, then says it is taking too long to answer, and the log marks the request hung."
-                />
-                <video
-                  muted
-                  playsinline
-                  loop
-                  preload="none"
-                  aria-hidden="true"
-                  data-src="./media/module-drop.mp4"
-                ></video>
-              </div>
-            </figure>
-          </div>
-
-          <div
-            class="module-panel"
-            role="tabpanel"
-            id="panel-offline"
-            aria-labelledby="tab-offline"
-          >
-            <h3 class="module-panel-name">Offline</h3>
-            <p>
-              Resets the connections of the requests it matches. On every request it takes the
-              network down, open connections included, like a train going into a tunnel.
-            </p>
-            <figure class="clip frame" data-clip data-autoplay>
-              <div class="clip-media" style="aspect-ratio: 1200 / 834">
-                <img
-                  src="./media/module-offline.jpg"
-                  width="1200"
-                  height="834"
-                  loading="lazy"
-                  decoding="async"
-                  alt="With the API offline, picking a category ends in Can't reach the shop after the shop's retries, and the log lists the reset connections."
-                />
-                <video
-                  muted
-                  playsinline
-                  loop
-                  preload="none"
-                  aria-hidden="true"
-                  data-src="./media/module-offline.mp4"
-                ></video>
-              </div>
-            </figure>
-          </div>
-
-          <div class="module-panel" role="tabpanel" id="panel-mutate" aria-labelledby="tab-mutate">
-            <h3 class="module-panel-name">Mutate</h3>
-            <p>
-              Corrupts the JSON on its way back: nulls, wrong types, missing keys, empty arrays,
-              long strings and odd characters. Preview it on a sample first.
-            </p>
-            <figure class="clip frame" data-clip data-autoplay>
-              <div class="clip-media" style="aspect-ratio: 1200 / 834">
-                <img
-                  src="./media/module-mutate.jpg"
-                  width="1200"
-                  height="834"
-                  loading="lazy"
-                  decoding="async"
-                  alt="A Mutate module in the Rack: two more mutations switched on, and the preview showing a sample document before and after, with a seed kept on the module."
-                />
-                <video
-                  muted
-                  playsinline
-                  loop
-                  preload="none"
-                  aria-hidden="true"
-                  data-src="./media/module-mutate.mp4"
-                ></video>
-              </div>
-            </figure>
-          </div>
-        </div>
-      </section>
-
-      <section class="monitor" id="monitor" aria-labelledby="monitor-title">
+      <section class="hero" id="top" aria-labelledby="hero-title">
         <div class="wrap">
-          <div class="monitor-copy">
-            <h2 id="monitor-title">Every request, live</h2>
-            <p>
-              The Monitor draws each request as a particle flowing into the core. Broken ones flare
-              red-orange and slow ones drift in. Drag the sphere to turn it and hover a request to
-              read it.
+          <div class="hero-copy">
+            <p class="eyebrow">@ICON(brand-open-source)@Open source, for macOS and Linux</p>
+            <h1 id="hero-title">Break the API. Watch your&nbsp;app.</h1>
+            <p class="lede">
+              Vulna sits between your app and its API and makes requests slow, failing, cut off or
+              corrupted, so you can see how the app copes.
             </p>
-            <a class="more" href="@DOCS@/panel.md#monitor">What the Monitor shows</a>
-          </div>
-          <figure class="clip frame wide" data-clip data-autoplay>
-            <div class="clip-media" style="aspect-ratio: 960 / 450">
-              <img
-                src="./media/hero.jpg"
-                width="960"
-                height="450"
-                loading="lazy"
-                decoding="async"
-                alt="The Monitor's sphere of particles with a test shop's traffic flowing into its core, broken requests in red-orange, next to the share of requests a module hit and the p95. The pointer turns the sphere and rests on a request to show its path and status."
-              />
-              <video
-                muted
-                playsinline
-                loop
-                preload="none"
-                aria-hidden="true"
-                data-src="./media/hero.mp4"
-              ></video>
+            <div class="actions">
+              <a class="button primary" href="@DOCS@/getting-started.md"
+                >Install Vulna@ICON(arrow-right)@</a
+              >
+              <a class="button" href="@REPO@">@ICON(brand-github)@View on GitHub</a>
             </div>
-          </figure>
-        </div>
-      </section>
-
-      <section class="rack wrap" id="rack" aria-labelledby="rack-title">
-        <div class="rack-copy">
-          <h2 id="rack-title">Rules live in your repo</h2>
-          <p>
-            Turn a knob in the Rack and the change lands in <code>vulna.toml</code>, with your
-            comments left alone. Commit the file and the whole team breaks things the same way.
-          </p>
-          <a class="more" href="@DOCS@/configuration.md#what-the-panel-writes-back"
-            >How saving works</a
-          >
-        </div>
-        <figure class="clip frame" data-clip data-autoplay>
-          <div class="clip-media" style="aspect-ratio: 1130 / 640">
-            <img
-              src="./media/rack-save.jpg"
-              width="1130"
-              height="640"
-              loading="lazy"
-              decoding="async"
-              alt="The Rack next to vulna.toml on disk: adding an Error module writes a new rule table, and each change in the panel shows up as a changed line in the file."
-            />
-            <video
-              muted
-              playsinline
-              loop
-              preload="none"
-              aria-hidden="true"
-              data-src="./media/rack-save.mp4"
-            ></video>
           </div>
-        </figure>
-      </section>
 
-      <section class="device" id="device" aria-labelledby="device-title">
-        <div class="wrap">
-          <h2 id="device-title">See what the user saw</h2>
-          <p class="section-lede">
-            The Device tab puts your app's screen next to its traffic. Vulna records it, so picking
-            a broken request jumps the screen to that moment.
-          </p>
-          <div class="bento">
-            <figure class="clip frame cell-main" data-clip data-autoplay>
-              <div class="clip-media" style="aspect-ratio: 1200 / 834">
-                <img
-                  src="./media/device-chromium.jpg"
-                  width="1200"
-                  height="834"
-                  loading="lazy"
-                  decoding="async"
-                  alt="Vulna's own Chromium showing a test shop as a phone. A tap loads a category, a rule turned on from the command palette breaks the next one, and picking earlier requests in the log replays those moments on the screen."
-                />
-                <video
-                  muted
-                  playsinline
-                  loop
-                  preload="none"
-                  aria-hidden="true"
-                  data-src="./media/device-chromium.mp4"
-                ></video>
+          <figure class="flow frame glow" data-flow aria-labelledby="flow-caption">
+            <div class="flow-stage">
+              <canvas class="flow-canvas" aria-hidden="true"></canvas>
+              <div class="flow-node node-app">
+                <p class="node-label">@ICON(device-mobile)@Your app</p>
+                <div class="phone" data-app="ok" aria-hidden="true">
+                  <div class="phone-top"><span>Prints</span>@ICON(shopping-bag)@</div>
+                  <ul class="phone-list">
+                    <li>
+                      <span class="thumb t1"></span
+                      ><span class="row"><b>Tide 03</b><i>$42</i></span>
+                    </li>
+                    <li class="row-mut">
+                      <span class="thumb t2"></span
+                      ><span class="row"
+                        ><b><span class="v-ok">Orbit</span><span class="v-mut">undefined</span></b
+                        ><i><span class="v-ok">$36</span><span class="v-mut">$NaN</span></i></span
+                      >
+                    </li>
+                    <li>
+                      <span class="thumb t3"></span
+                      ><span class="row"><b>Dusk bands</b><i>$38</i></span>
+                    </li>
+                    <li>
+                      <span class="thumb t4"></span
+                      ><span class="row"><b>Halftone sun</b><i>$40</i></span>
+                    </li>
+                    <li>
+                      <span class="thumb t5"></span
+                      ><span class="row"><b>Field grid</b><i>$34</i></span>
+                    </li>
+                  </ul>
+                  <p class="phone-loading"><span class="spinner"></span>Loading</p>
+                  <div class="phone-tabs">@ICON(home)@@ICON(search)@@ICON(heart)@@ICON(user)@</div>
+                  <div class="phone-msg" data-msg="error">
+                    @ICON(alert-triangle)@<b>Couldn't load prints</b
+                    ><span class="phone-btn">Try again</span>
+                  </div>
+                  <div class="phone-msg" data-msg="timeout">
+                    @ICON(hourglass)@<b>The shop took too long</b
+                    ><span class="phone-btn">Try again</span>
+                  </div>
+                  <div class="phone-msg" data-msg="noanswer">
+                    @ICON(scissors)@<b>No answer from the shop</b
+                    ><span class="phone-btn">Try again</span>
+                  </div>
+                  <div class="phone-msg" data-msg="offline">
+                    @ICON(wifi-off)@<b>You're offline</b><span class="phone-btn">Retry</span>
+                  </div>
+                </div>
               </div>
-              <figcaption>
-                <strong>Chromium.</strong> Your web app in a browser of Vulna's own, used like a
-                phone.
-              </figcaption>
-            </figure>
-            <figure class="clip frame" data-clip>
-              <div class="clip-media" style="aspect-ratio: 1200 / 834">
-                <img
-                  src="./media/device-android.jpg"
-                  width="1200"
-                  height="834"
-                  loading="lazy"
-                  decoding="async"
-                  alt="An Android emulator mirrored in the panel with a test shop in its browser. A tap on a category loads it slowly through a Latency rule, and a drag scrolls the list."
-                />
-                <video
-                  muted
-                  playsinline
-                  loop
-                  preload="none"
-                  aria-hidden="true"
-                  data-src="./media/device-android.mp4"
-                ></video>
+              <div class="flow-node node-vulna">
+                <div class="sphere-slot"></div>
+                <p class="node-label">vulna</p>
+                <p class="flow-chip" data-flow-chip data-on="false" aria-hidden="true"></p>
               </div>
-              <figcaption>
-                <strong>Android.</strong> A phone or emulator, mirrored, with touch going back.
-              </figcaption>
-            </figure>
-            <figure class="clip frame" data-clip>
-              <div class="clip-media" style="aspect-ratio: 1200 / 834">
-                <img
-                  src="./media/device-ios.jpg"
-                  width="1200"
-                  height="834"
-                  loading="lazy"
-                  decoding="async"
-                  alt="An iOS Simulator in the panel with a test shop in Safari. The catalogue answers 500, and picking that request shows the moment on the simulator's screen next to its details."
-                />
-                <video
-                  muted
-                  playsinline
-                  loop
-                  preload="none"
-                  aria-hidden="true"
-                  data-src="./media/device-ios.mp4"
-                ></video>
+              <div class="flow-node node-api">
+                <p class="node-label">@ICON(server-2)@Your API</p>
+                <div class="api-box" data-api="idle" aria-hidden="true">
+                  <span class="api-led"></span>
+                  <code class="api-route">/api/prints</code>
+                  <code class="api-status">200 OK</code>
+                </div>
               </div>
-              <figcaption>
-                <strong>iOS Simulator.</strong> The simulator's screen, view-only.
-              </figcaption>
-            </figure>
-            <figure class="clip frame" data-clip>
-              <div class="clip-media" style="aspect-ratio: 1200 / 834">
-                <img
-                  src="./media/device-screenshots.jpg"
-                  width="1200"
-                  height="834"
-                  loading="lazy"
-                  decoding="async"
-                  alt="With every catalogue request answered 503, two taps leave a row of screenshots of the shop's error. The gallery opens, and picking one shows its request."
-                />
-                <video
-                  muted
-                  playsinline
-                  loop
-                  preload="none"
-                  aria-hidden="true"
-                  data-src="./media/device-screenshots.mp4"
-                ></video>
-              </div>
-              <figcaption>
-                <strong>Screenshots.</strong> With the switch on, the screen after each break, in a
-                gallery.
-              </figcaption>
-            </figure>
-          </div>
-          <a class="more" href="@DOCS@/device-view.md">How the Device view works</a>
-        </div>
-      </section>
-
-      <section class="scenarios wrap" id="scenarios" aria-labelledby="scenarios-title">
-        <div class="scenarios-media">
-          <h2 id="scenarios-title">A bad day, on a timeline</h2>
-          <p class="section-lede">
-            Scenarios switch modules on and off over time. Five come built in, and you write your
-            own in <code>vulna.toml</code>, next to your app.
-          </p>
-          <figure class="clip frame" data-clip data-autoplay>
-            <div class="clip-media" style="aspect-ratio: 1200 / 750">
-              <img
-                src="./media/scenarios-player.jpg"
-                width="1200"
-                height="750"
-                loading="lazy"
-                decoding="async"
-                alt="The subway tunnel preset in the Scenarios tab: Play, a click on the ruler that moves the playhead to the tunnel, the tunnel block turning on, then Pause, the Loop switch and Resume."
-              />
-              <video
-                muted
-                playsinline
-                loop
-                preload="none"
-                aria-hidden="true"
-                data-src="./media/scenarios-player.mp4"
-              ></video>
             </div>
-          </figure>
-        </div>
-        @PRESETS@
-      </section>
-
-      <section class="details wrap" id="details" aria-labelledby="details-title">
-        <h2 id="details-title">What reached the app</h2>
-        <p class="section-lede">
-          Pick a request and Vulna shows the status the API sent next to the one the app got, the
-          rule that fired, the values Mutate changed, and the two bodies side by side.
-        </p>
-        <div class="pair single">
-          <figure class="clip frame" data-clip data-autoplay>
-            <div class="clip-media" style="aspect-ratio: 1200 / 834">
-              <img
-                src="./media/drawer.jpg"
-                width="1200"
-                height="834"
-                loading="lazy"
-                decoding="async"
-                alt="A mutated catalogue request opened from the log: MUTATED, 200 from the upstream and 200 to the app, the rule with the JSON pointers of the values it changed, a still of the shop from the recording, and the upstream's body next to the app's."
-              />
-              <video
-                muted
-                playsinline
-                loop
-                preload="none"
-                aria-hidden="true"
-                data-src="./media/drawer.mp4"
-              ></video>
+            <div class="flow-bar">
+              <div class="flow-modules" role="group" aria-label="Show one module">
+                <button type="button" data-module="latency" aria-pressed="false">
+                  @ICON(clock-hour-4)@<span class="name">Latency</span>
+                </button>
+                <button type="button" data-module="bandwidth" aria-pressed="false">
+                  @ICON(gauge)@<span class="name">Bandwidth</span>
+                </button>
+                <button type="button" data-module="error" aria-pressed="false">
+                  @ICON(alert-triangle)@<span class="name">Error</span>
+                </button>
+                <button type="button" data-module="timeout" aria-pressed="false">
+                  @ICON(hourglass)@<span class="name">Timeout</span>
+                </button>
+                <button type="button" data-module="drop" aria-pressed="false">
+                  @ICON(scissors)@<span class="name">Drop</span>
+                </button>
+                <button type="button" data-module="offline" aria-pressed="false">
+                  @ICON(wifi-off)@<span class="name">Offline</span>
+                </button>
+                <button type="button" data-module="mutate" aria-pressed="false">
+                  @ICON(braces)@<span class="name">Mutate</span>
+                </button>
+              </div>
+              <button
+                class="button small toggle"
+                type="button"
+                data-flow-toggle
+                data-state="playing"
+                aria-label="Pause the illustration"
+              >
+                <span class="face" data-face="playing">@ICON(filled/player-pause)@</span>
+                <span class="face" data-face="paused">@ICON(filled/player-play)@</span>
+              </button>
             </div>
-            <figcaption>
-              <strong>Request details.</strong> With body capture on, the diff of what the API sent
-              and what the app got.
+            <figcaption id="flow-caption" class="sr-only">
+              An illustration of Vulna at work. Requests go from a phone through Vulna to your API
+              and back, and Vulna delays some, fails some, cuts some off and corrupts the JSON of
+              others, while the phone shows what each answer did to the app. The buttons under it
+              pick one module to watch.
             </figcaption>
           </figure>
         </div>
       </section>
 
-      <section class="ci" id="ci" aria-labelledby="ci-title">
-        <div class="wrap ci-inner">
-          <div class="ci-copy">
-            <h2 id="ci-title">The same scenarios in CI</h2>
-            <p>
-              <code>vulna run</code> plays a scenario while your tests run, exits with their exit
-              code and writes a report. A check like <code>--expect 'failed&lt;=20'</code> can fail
-              the build by itself.
-            </p>
-            <a class="more" href="@DOCS@/ci.md">CI and vulna run</a>
-          </div>
-          <figure class="clip frame" data-clip data-autoplay>
-            <div class="clip-media" style="aspect-ratio: 1000 / 564">
-              <img
-                src="./media/ci-run.jpg"
-                width="1000"
-                height="564"
-                loading="lazy"
-                decoding="async"
-                alt="A terminal: vulna run plays a scenario that answers half the orders 503 around a script that retries. The script passes and the run exits 0. With --expect 'failed<=0' the same run exits 69."
-              />
-              <video
-                muted
-                playsinline
-                loop
-                preload="none"
-                aria-hidden="true"
-                data-src="./media/ci-run.mp4"
-              ></video>
+      <section class="how" id="how" aria-labelledby="how-title">
+        <div class="wrap">
+          <header class="section-head" data-reveal>
+            <p class="eyebrow"><span class="idx">01</span>How it works</p>
+            <h2 id="how-title">Your app only needs a new API URL</h2>
+          </header>
+          <ol class="steps" data-reveal-group>
+            <li class="step">
+              <span class="step-icon">@ICON(plug-connected)@</span>
+              <span class="step-num" aria-hidden="true">1</span>
+              <h3>Put Vulna in front of your API</h3>
+              <p>Point your app's API URL at Vulna. It forwards everything to the real API.</p>
+              <code class="step-code">vulna --target http://localhost:3000</code>
+            </li>
+            <li class="step">
+              <span class="step-icon">@ICON(adjustments-horizontal)@</span>
+              <span class="step-num" aria-hidden="true">2</span>
+              <h3>Switch on a rule</h3>
+              <p>Pick a module, a path and how often it fires, or play a whole scenario.</p>
+              <code class="step-code">{ module = "error", status = 500, probability = 30 }</code>
+            </li>
+            <li class="step">
+              <span class="step-icon">@ICON(eye)@</span>
+              <span class="step-num" aria-hidden="true">3</span>
+              <h3>Watch what the app does</h3>
+              <p>The panel shows every request, and your app's screen right next to it.</p>
+              <code class="step-code">http://localhost:8090</code>
+            </li>
+          </ol>
+        </div>
+      </section>
+
+      <section class="modules-section" id="modules" aria-labelledby="modules-title">
+        <div class="wrap">
+          <header class="section-head" data-reveal>
+            <p class="eyebrow"><span class="idx">02</span>Modules</p>
+            <h2 id="modules-title">Seven ways to break a request</h2>
+          </header>
+          <div class="modules" data-tabs data-reveal>
+            <div class="module-list" role="tablist" aria-label="Modules">
+              <button type="button" role="tab" id="tab-latency" aria-controls="panel-latency">
+                <span class="module-icon">@ICON(clock-hour-4)@</span
+                ><span class="module-name">Latency</span><span class="tag">+1500ms</span>
+              </button>
+              <button type="button" role="tab" id="tab-bandwidth" aria-controls="panel-bandwidth">
+                <span class="module-icon">@ICON(gauge)@</span
+                ><span class="module-name">Bandwidth</span><span class="tag">EDGE</span>
+              </button>
+              <button type="button" role="tab" id="tab-error" aria-controls="panel-error">
+                <span class="module-icon">@ICON(alert-triangle)@</span
+                ><span class="module-name">Error</span><span class="tag">500</span>
+              </button>
+              <button type="button" role="tab" id="tab-timeout" aria-controls="panel-timeout">
+                <span class="module-icon">@ICON(hourglass)@</span
+                ><span class="module-name">Timeout</span><span class="tag">504</span>
+              </button>
+              <button type="button" role="tab" id="tab-drop" aria-controls="panel-drop">
+                <span class="module-icon">@ICON(scissors)@</span
+                ><span class="module-name">Drop</span><span class="tag">hung</span>
+              </button>
+              <button type="button" role="tab" id="tab-offline" aria-controls="panel-offline">
+                <span class="module-icon">@ICON(wifi-off)@</span
+                ><span class="module-name">Offline</span><span class="tag">reset</span>
+              </button>
+              <button type="button" role="tab" id="tab-mutate" aria-controls="panel-mutate">
+                <span class="module-icon">@ICON(braces)@</span
+                ><span class="module-name">Mutate</span><span class="tag">null</span>
+              </button>
             </div>
-          </figure>
-          <div class="report">
-            <p>
-              The run behind the chart at the top, six shoppers through
-              <code>preset:subway-tunnel</code>, wrote this report:
-            </p>
+
+            <div
+              class="module-panel"
+              role="tabpanel"
+              id="panel-latency"
+              aria-labelledby="tab-latency"
+            >
+              <h3 class="module-panel-name">Latency</h3>
+              <p>
+                Holds the answer back, with jitter if you like. The shop shows its spinner for 1.5
+                s.
+              </p>
+              <figure class="clip frame" data-clip data-autoplay>
+                <div class="clip-media" style="aspect-ratio: 1200 / 834">
+                  <img
+                    src="./media/module-latency.jpg"
+                    width="1200"
+                    height="834"
+                    loading="lazy"
+                    decoding="async"
+                    alt="A test shop in a phone frame: picking a category shows Loading prints for a second and a half, and the log tags each catalogue request with the delay."
+                  />
+                  <video
+                    muted
+                    playsinline
+                    loop
+                    preload="none"
+                    aria-hidden="true"
+                    data-src="./media/module-latency.mp4"
+                  ></video>
+                </div>
+              </figure>
+            </div>
+            <div
+              class="module-panel"
+              role="tabpanel"
+              id="panel-bandwidth"
+              aria-labelledby="tab-bandwidth"
+            >
+              <h3 class="module-panel-name">Bandwidth</h3>
+              <p>
+                Squeezes downloads to EDGE, 3G, 4G or Wi-Fi speeds. Here an image crawls in over
+                EDGE.
+              </p>
+              <figure class="clip frame" data-clip data-autoplay>
+                <div class="clip-media" style="aspect-ratio: 1200 / 834">
+                  <img
+                    src="./media/module-bandwidth.jpg"
+                    width="1200"
+                    height="834"
+                    loading="lazy"
+                    decoding="async"
+                    alt="A print's page over EDGE: its large image paints slowly from the top while the log tags the image requests throttled EDGE."
+                  />
+                  <video
+                    muted
+                    playsinline
+                    loop
+                    preload="none"
+                    aria-hidden="true"
+                    data-src="./media/module-bandwidth.mp4"
+                  ></video>
+                </div>
+              </figure>
+            </div>
+            <div class="module-panel" role="tabpanel" id="panel-error" aria-labelledby="tab-error">
+              <h3 class="module-panel-name">Error</h3>
+              <p>
+                Swaps the answer for a 500, a 429, a 401 or any other status, after your API has
+                run.
+              </p>
+              <figure class="clip frame" data-clip data-autoplay>
+                <div class="clip-media" style="aspect-ratio: 1200 / 834">
+                  <img
+                    src="./media/module-error.jpg"
+                    width="1200"
+                    height="834"
+                    loading="lazy"
+                    decoding="async"
+                    alt="Picking a category turns into the shop's error with a Try again button, and the log shows the upstream's 200 struck through next to 500 injected."
+                  />
+                  <video
+                    muted
+                    playsinline
+                    loop
+                    preload="none"
+                    aria-hidden="true"
+                    data-src="./media/module-error.mp4"
+                  ></video>
+                </div>
+              </figure>
+            </div>
+            <div
+              class="module-panel"
+              role="tabpanel"
+              id="panel-timeout"
+              aria-labelledby="tab-timeout"
+            >
+              <h3 class="module-panel-name">Timeout</h3>
+              <p>Waits, then answers 504, the way a gateway gives up on a slow backend.</p>
+              <figure class="clip frame" data-clip data-autoplay>
+                <div class="clip-media" style="aspect-ratio: 1200 / 834">
+                  <img
+                    src="./media/module-timeout.jpg"
+                    width="1200"
+                    height="834"
+                    loading="lazy"
+                    decoding="async"
+                    alt="Opening a print: the page waits two seconds, then shows an error, and the log tags the request 504."
+                  />
+                  <video
+                    muted
+                    playsinline
+                    loop
+                    preload="none"
+                    aria-hidden="true"
+                    data-src="./media/module-timeout.mp4"
+                  ></video>
+                </div>
+              </figure>
+            </div>
+            <div class="module-panel" role="tabpanel" id="panel-drop" aria-labelledby="tab-drop">
+              <h3 class="module-panel-name">Drop</h3>
+              <p>Closes the connection, cuts the body off halfway, or never answers at all.</p>
+              <figure class="clip frame" data-clip data-autoplay>
+                <div class="clip-media" style="aspect-ratio: 1200 / 834">
+                  <img
+                    src="./media/module-drop.jpg"
+                    width="1200"
+                    height="834"
+                    loading="lazy"
+                    decoding="async"
+                    alt="A print's page that never gets an answer: the shop shows Loading print, then says it is taking too long to answer, and the log marks the request hung."
+                  />
+                  <video
+                    muted
+                    playsinline
+                    loop
+                    preload="none"
+                    aria-hidden="true"
+                    data-src="./media/module-drop.mp4"
+                  ></video>
+                </div>
+              </figure>
+            </div>
+            <div
+              class="module-panel"
+              role="tabpanel"
+              id="panel-offline"
+              aria-labelledby="tab-offline"
+            >
+              <h3 class="module-panel-name">Offline</h3>
+              <p>
+                Takes the network down, open connections included, like a train entering a tunnel.
+              </p>
+              <figure class="clip frame" data-clip data-autoplay>
+                <div class="clip-media" style="aspect-ratio: 1200 / 834">
+                  <img
+                    src="./media/module-offline.jpg"
+                    width="1200"
+                    height="834"
+                    loading="lazy"
+                    decoding="async"
+                    alt="With the API offline, picking a category ends in Can't reach the shop after the shop's retries, and the log lists the reset connections."
+                  />
+                  <video
+                    muted
+                    playsinline
+                    loop
+                    preload="none"
+                    aria-hidden="true"
+                    data-src="./media/module-offline.mp4"
+                  ></video>
+                </div>
+              </figure>
+            </div>
+            <div
+              class="module-panel"
+              role="tabpanel"
+              id="panel-mutate"
+              aria-labelledby="tab-mutate"
+            >
+              <h3 class="module-panel-name">Mutate</h3>
+              <p>
+                Corrupts the JSON on its way back: nulls, wrong types, missing keys, odd strings.
+              </p>
+              <figure class="clip frame" data-clip data-autoplay>
+                <div class="clip-media" style="aspect-ratio: 1200 / 834">
+                  <img
+                    src="./media/module-mutate.jpg"
+                    width="1200"
+                    height="834"
+                    loading="lazy"
+                    decoding="async"
+                    alt="A Mutate module in the Rack: two more mutations switched on, and the preview showing a sample document before and after, with a seed kept on the module."
+                  />
+                  <video
+                    muted
+                    playsinline
+                    loop
+                    preload="none"
+                    aria-hidden="true"
+                    data-src="./media/module-mutate.mp4"
+                  ></video>
+                </div>
+              </figure>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="panel-section" id="panel" aria-labelledby="panel-title">
+        <div class="wrap">
+          <header class="section-head" data-reveal>
+            <p class="eyebrow"><span class="idx">03</span>The panel</p>
+            <h2 id="panel-title">See every request break, live</h2>
+          </header>
+          <div class="showcase" data-showcase>
+            <div class="feature" data-feature>
+              <div class="feature-copy">
+                <span class="feature-icon">@ICON(activity)@</span>
+                <h3>Every request, live</h3>
+                <p>
+                  Requests flow into the Monitor's sphere as particles. Broken ones flare
+                  red-orange, slow ones drift in.
+                </p>
+              </div>
+              <figure class="clip frame" data-clip data-autoplay>
+                <div class="clip-media" style="aspect-ratio: 960 / 450">
+                  <img
+                    src="./media/hero.jpg"
+                    width="960"
+                    height="450"
+                    loading="lazy"
+                    decoding="async"
+                    alt="The Monitor's sphere of particles with a test shop's traffic flowing into its core, broken requests in red-orange, next to the share of requests a module hit and the p95. The pointer turns the sphere and rests on a request to show its path and status."
+                  />
+                  <video
+                    muted
+                    playsinline
+                    loop
+                    preload="none"
+                    aria-hidden="true"
+                    data-src="./media/hero.mp4"
+                  ></video>
+                </div>
+              </figure>
+            </div>
+            <div class="feature" data-feature>
+              <div class="feature-copy">
+                <span class="feature-icon">@ICON(device-mobile)@</span>
+                <h3>Your app's screen, next to its traffic</h3>
+                <p>
+                  Vulna records the screen, so picking a broken request jumps to the moment it
+                  broke.
+                </p>
+                <ul class="chips" aria-label="Where the app can run">
+                  <li>@ICON(browser)@Chromium</li>
+                  <li>@ICON(brand-android)@Android</li>
+                  <li>@ICON(brand-apple)@iOS Simulator</li>
+                  <li>@ICON(photo)@Screenshots</li>
+                </ul>
+              </div>
+              <figure class="clip frame" data-clip data-autoplay>
+                <div class="clip-media" style="aspect-ratio: 1200 / 834">
+                  <img
+                    src="./media/device-chromium.jpg"
+                    width="1200"
+                    height="834"
+                    loading="lazy"
+                    decoding="async"
+                    alt="Vulna's own Chromium showing a test shop as a phone. A tap loads a category, a rule turned on from the command palette breaks the next one, and picking earlier requests in the log replays those moments on the screen."
+                  />
+                  <video
+                    muted
+                    playsinline
+                    loop
+                    preload="none"
+                    aria-hidden="true"
+                    data-src="./media/device-chromium.mp4"
+                  ></video>
+                </div>
+              </figure>
+            </div>
+            <div class="feature" data-feature>
+              <div class="feature-copy">
+                <span class="feature-icon">@ICON(arrows-exchange)@</span>
+                <h3>What the API sent, and what the app got</h3>
+                <p>
+                  Open a request to see both statuses, the rule that fired and the two bodies side
+                  by side.
+                </p>
+              </div>
+              <figure class="clip frame" data-clip data-autoplay>
+                <div class="clip-media" style="aspect-ratio: 1200 / 834">
+                  <img
+                    src="./media/drawer.jpg"
+                    width="1200"
+                    height="834"
+                    loading="lazy"
+                    decoding="async"
+                    alt="A mutated catalogue request opened from the log: MUTATED, 200 from the upstream and 200 to the app, the rule with the JSON pointers of the values it changed, a still of the shop from the recording, and the upstream's body next to the app's."
+                  />
+                  <video
+                    muted
+                    playsinline
+                    loop
+                    preload="none"
+                    aria-hidden="true"
+                    data-src="./media/drawer.mp4"
+                  ></video>
+                </div>
+              </figure>
+            </div>
+            <div class="feature" data-feature>
+              <div class="feature-copy">
+                <span class="feature-icon">@ICON(timeline)@</span>
+                <h3>A bad day, on a timeline</h3>
+                <p>Scenarios switch modules on and off over time. Five come built in.</p>
+                @PRESETS@
+              </div>
+              <figure class="clip frame" data-clip data-autoplay>
+                <div class="clip-media" style="aspect-ratio: 1200 / 750">
+                  <img
+                    src="./media/scenarios-player.jpg"
+                    width="1200"
+                    height="750"
+                    loading="lazy"
+                    decoding="async"
+                    alt="The subway tunnel preset in the Scenarios tab: Play, a click on the ruler that moves the playhead to the tunnel, the tunnel block turning on, then Pause, the Loop switch and Resume."
+                  />
+                  <video
+                    muted
+                    playsinline
+                    loop
+                    preload="none"
+                    aria-hidden="true"
+                    data-src="./media/scenarios-player.mp4"
+                  ></video>
+                </div>
+              </figure>
+            </div>
+            <div class="feature" data-feature>
+              <div class="feature-copy">
+                <span class="feature-icon">@ICON(file-code)@</span>
+                <h3>Rules live in your repo</h3>
+                <p>
+                  A change in the panel lands in <code>vulna.toml</code> and leaves your comments
+                  alone. Commit the file and the whole team breaks things the same way.
+                </p>
+              </div>
+              <figure class="clip frame" data-clip data-autoplay>
+                <div class="clip-media" style="aspect-ratio: 1130 / 640">
+                  <img
+                    src="./media/rack-save.jpg"
+                    width="1130"
+                    height="640"
+                    loading="lazy"
+                    decoding="async"
+                    alt="The Rack next to vulna.toml on disk: adding an Error module writes a new rule table, and each change in the panel shows up as a changed line in the file."
+                  />
+                  <video
+                    muted
+                    playsinline
+                    loop
+                    preload="none"
+                    aria-hidden="true"
+                    data-src="./media/rack-save.mp4"
+                  ></video>
+                </div>
+              </figure>
+            </div>
+          </div>
+          <a class="more" href="@DOCS@/panel.md">Everything the panel does</a>
+        </div>
+      </section>
+
+      <section class="ci" id="ci" aria-labelledby="ci-title">
+        <div class="wrap">
+          <header class="section-head" data-reveal>
+            <p class="eyebrow"><span class="idx">04</span>CI</p>
+            <h2 id="ci-title">The same scenarios in CI</h2>
+          </header>
+          <div class="ci-grid">
+            <div class="ci-copy" data-reveal>
+              <p>
+                <code>vulna run</code> plays a scenario while your tests run, exits with their code
+                and writes a report. A check like <code>--expect 'failed&lt;=20'</code> fails the
+                build on its own.
+              </p>
+              <div class="terminal frame">
+                <p class="terminal-bar">@ICON(terminal-2)@<span>ci.yml</span></p>
+                <pre><code><span class="prompt">$</span> vulna run -t http://localhost:3000 \
+    -s preset:subway-tunnel \
+    --expect 'failed&lt;=20' -- npx playwright test
+<span class="ok">  42 passed</span>
+<span class="dim">exit 0</span></code></pre>
+              </div>
+              <a class="more" href="@DOCS@/ci.md">CI and vulna run</a>
+            </div>
+
+            <figure class="chart frame glow" aria-labelledby="chart-caption" data-reveal>
+              <span class="chip" aria-hidden="true">Replay</span>
+              <dl class="readouts" aria-hidden="true">
+                <div>
+                  <dt>req/s</dt>
+                  <dd data-readout="rate">-</dd>
+                </div>
+                <div>
+                  <dt>broken</dt>
+                  <dd data-readout="broken">-</dd>
+                </div>
+                <div>
+                  <dt>p95</dt>
+                  <dd data-readout="p95">-</dd>
+                </div>
+                <div class="phase">
+                  <dt>now</dt>
+                  <dd data-readout="phase">-</dd>
+                </div>
+              </dl>
+              <canvas class="chart-canvas" role="img" aria-label="@CHART_SUMMARY@"></canvas>
+              <figcaption>
+                <p id="chart-caption">
+                  A real run, replayed at 3× speed: six shoppers on a test shop through
+                  <code>preset:subway-tunnel</code>. @CHART_TOTALS@
+                </p>
+                <ul class="legend" aria-label="Legend">
+                  <li><span class="key key-ok" aria-hidden="true"></span>untouched</li>
+                  <li><span class="key key-slowed" aria-hidden="true"></span>slowed</li>
+                  <li><span class="key key-broken" aria-hidden="true"></span>broken</li>
+                  <li><span class="key key-reset" aria-hidden="true"></span>reset</li>
+                </ul>
+                <button
+                  class="button small toggle"
+                  type="button"
+                  data-chart-toggle
+                  data-state="playing"
+                >
+                  <span class="face" data-face="playing">@ICON(filled/player-pause)@Pause</span>
+                  <span class="face" data-face="paused">@ICON(filled/player-play)@Play</span>
+                </button>
+              </figcaption>
+              <p class="sr-only" aria-live="polite" data-chart-announcer></p>
+            </figure>
+          </div>
+          <div class="report" data-reveal>
+            <p class="report-title">What that run's report says</p>
             @REPORT@
           </div>
         </div>
       </section>
 
-      <section class="compare wrap" id="compare" aria-labelledby="compare-title">
-        <h2 id="compare-title">Where it fits</h2>
-        <p class="section-lede">
-          You may already use one of these. Here is what each one does, next to Vulna.
-        </p>
-        <div class="table-scroll" data-scroll-label="Comparison table, scrolls sideways">
-          <table>
-            <thead>
-              <tr>
-                <th scope="col"><span class="sr-only">Question</span></th>
-                <th scope="col" class="us">Vulna</th>
-                <th scope="col">Toxiproxy</th>
-                <th scope="col">Charles, Proxyman</th>
-                <th scope="col">MSW</th>
-                <th scope="col">DevTools throttling</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr>
-                <th scope="row">Where it sits</th>
-                <td class="us">HTTP proxy in front of your API</td>
-                <td>TCP proxy</td>
-                <td>HTTP and HTTPS proxy for your whole machine</td>
-                <td>Mocks inside the app or the test</td>
-                <td>Inside the browser</td>
-              </tr>
-              <tr>
-                <th scope="row">Wrong status codes and bad JSON</th>
-                <td class="us">Error, Timeout and Mutate rules</td>
-                <td>No, it works below HTTP</td>
-                <td>With rewrite rules, breakpoints or scripts</td>
-                <td>In handlers you write</td>
-                <td>Blocks requests, overrides responses by hand</td>
-              </tr>
-              <tr>
-                <th scope="row">Slow and flaky network</th>
-                <td class="us">Latency, bandwidth profiles, cut bodies, offline</td>
-                <td>Latency, bandwidth, timeouts, resets, cut streams, packet loss</td>
-                <td>Throttling profiles, and packet loss in Proxyman</td>
-                <td>Delays and network errors in handlers</td>
-                <td>Throttling profiles, offline, blocking by URL</td>
-              </tr>
-              <tr>
-                <th scope="row">Changes over time</th>
-                <td class="us">Scenarios on a timeline</td>
-                <td>Toxics you add and remove through its API</td>
-                <td>Rules switched by hand, or from a CLI or web interface</td>
-                <td>Handlers swapped per test, in code</td>
-                <td>By hand</td>
-              </tr>
-              <tr>
-                <th scope="row">Your real backend</th>
-                <td class="us">Yes</td>
-                <td>Yes</td>
-                <td>Yes</td>
-                <td>Mocked, or passed through</td>
-                <td>Yes</td>
-              </tr>
-              <tr>
-                <th scope="row">Mobile apps</th>
-                <td class="us">
-                  Emulators, simulators and phones, with Android and the iOS Simulator in the Device
-                  view
-                </td>
-                <td>Anything that speaks TCP</td>
-                <td>Devices set to use the proxy, with its certificate</td>
-                <td>React Native, with its own setup</td>
-                <td>Chrome and WebViews on Android, through remote debugging</td>
-              </tr>
-              <tr>
-                <th scope="row">HTTPS without changing the app</th>
-                <td class="us">
-                  No, the app's API URL points at Vulna, which can forward to HTTPS
-                </td>
-                <td>No, the app points at it and TLS passes through</td>
-                <td>Yes, once its certificate is installed</td>
-                <td>Not needed, it mocks inside the app</td>
-                <td>Sees the browser's own traffic</td>
-              </tr>
-              <tr>
-                <th scope="row">Runs in CI</th>
-                <td class="us"><code>vulna run</code>, with a report and checks</td>
-                <td>Yes, through its API</td>
-                <td>Possible headless, but built for the desktop</td>
-                <td>Yes, in your tests</td>
-                <td>Through Playwright or the DevTools protocol</td>
-              </tr>
-              <tr>
-                <th scope="row">Licence</th>
-                <td class="us">MIT or Apache-2.0</td>
-                <td>MIT</td>
-                <td>
-                  Charles is paid, with a 30-day trial. Proxyman has a free tier with fewer tools
-                </td>
-                <td>MIT</td>
-                <td>Built into the browser</td>
-              </tr>
-            </tbody>
-          </table>
+      <section class="compare" id="compare" aria-labelledby="compare-title">
+        <div class="wrap">
+          <header class="section-head" data-reveal>
+            <p class="eyebrow"><span class="idx">05</span>Where it fits</p>
+            <h2 id="compare-title">Next to the tools you know</h2>
+          </header>
+          <div class="table-wrap" data-reveal>
+            <div class="table-scroll" data-scroll-label="Comparison table, scrolls sideways">
+              <table>
+                <thead>
+                  <tr>
+                    <th scope="col"><span class="sr-only">Question</span></th>
+                    <th scope="col" class="us">Vulna</th>
+                    <th scope="col">Toxiproxy</th>
+                    <th scope="col">Charles, Proxyman</th>
+                    <th scope="col">MSW</th>
+                    <th scope="col">DevTools</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <th scope="row">Wrong statuses and bad JSON</th>
+                    <td class="us">
+                      <span class="cell cell-yes"
+                        >@ICON(check)@<span class="sr-only">Yes: </span>Error, Timeout, Mutate</span
+                      >
+                    </td>
+                    <td>
+                      <span class="cell cell-no"
+                        >@ICON(x)@<span class="sr-only">No: </span>Works below HTTP</span
+                      >
+                    </td>
+                    <td>
+                      <span class="cell cell-part"
+                        >@ICON(circle-half-2)@<span class="sr-only">Partly: </span>Rewrite rules,
+                        scripts</span
+                      >
+                    </td>
+                    <td>
+                      <span class="cell cell-yes"
+                        >@ICON(check)@<span class="sr-only">Yes: </span>In handlers you write</span
+                      >
+                    </td>
+                    <td>
+                      <span class="cell cell-part"
+                        >@ICON(circle-half-2)@<span class="sr-only">Partly: </span>Overrides by
+                        hand</span
+                      >
+                    </td>
+                  </tr>
+                  <tr>
+                    <th scope="row">Slow and flaky network</th>
+                    <td class="us">
+                      <span class="cell cell-yes"
+                        >@ICON(check)@<span class="sr-only">Yes: </span>Latency, bandwidth, cuts,
+                        offline</span
+                      >
+                    </td>
+                    <td>
+                      <span class="cell cell-yes"
+                        >@ICON(check)@<span class="sr-only">Yes: </span>Latency, resets, packet
+                        loss</span
+                      >
+                    </td>
+                    <td>
+                      <span class="cell cell-yes"
+                        >@ICON(check)@<span class="sr-only">Yes: </span>Throttling profiles</span
+                      >
+                    </td>
+                    <td>
+                      <span class="cell cell-part"
+                        >@ICON(circle-half-2)@<span class="sr-only">Partly: </span>Delays in
+                        handlers</span
+                      >
+                    </td>
+                    <td>
+                      <span class="cell cell-yes"
+                        >@ICON(check)@<span class="sr-only">Yes: </span>Throttling, offline</span
+                      >
+                    </td>
+                  </tr>
+                  <tr>
+                    <th scope="row">Changes over time</th>
+                    <td class="us">
+                      <span class="cell cell-yes"
+                        >@ICON(check)@<span class="sr-only">Yes: </span>Scenarios on a
+                        timeline</span
+                      >
+                    </td>
+                    <td>
+                      <span class="cell cell-part"
+                        >@ICON(circle-half-2)@<span class="sr-only">Partly: </span>Through its
+                        API</span
+                      >
+                    </td>
+                    <td>
+                      <span class="cell cell-part"
+                        >@ICON(circle-half-2)@<span class="sr-only">Partly: </span>By hand</span
+                      >
+                    </td>
+                    <td>
+                      <span class="cell cell-part"
+                        >@ICON(circle-half-2)@<span class="sr-only">Partly: </span>Per test, in
+                        code</span
+                      >
+                    </td>
+                    <td>
+                      <span class="cell cell-no"
+                        >@ICON(x)@<span class="sr-only">No: </span>By hand</span
+                      >
+                    </td>
+                  </tr>
+                  <tr>
+                    <th scope="row">Your real backend</th>
+                    <td class="us">
+                      <span class="cell cell-yes"
+                        >@ICON(check)@<span class="sr-only">Yes: </span>Yes</span
+                      >
+                    </td>
+                    <td>
+                      <span class="cell cell-yes"
+                        >@ICON(check)@<span class="sr-only">Yes: </span>Yes</span
+                      >
+                    </td>
+                    <td>
+                      <span class="cell cell-yes"
+                        >@ICON(check)@<span class="sr-only">Yes: </span>Yes</span
+                      >
+                    </td>
+                    <td>
+                      <span class="cell cell-part"
+                        >@ICON(circle-half-2)@<span class="sr-only">Partly: </span>Mocked or passed
+                        through</span
+                      >
+                    </td>
+                    <td>
+                      <span class="cell cell-yes"
+                        >@ICON(check)@<span class="sr-only">Yes: </span>Yes</span
+                      >
+                    </td>
+                  </tr>
+                  <tr>
+                    <th scope="row">Mobile apps</th>
+                    <td class="us">
+                      <span class="cell cell-yes"
+                        >@ICON(check)@<span class="sr-only">Yes: </span>Emulators, simulators,
+                        phones</span
+                      >
+                    </td>
+                    <td>
+                      <span class="cell cell-yes"
+                        >@ICON(check)@<span class="sr-only">Yes: </span>Anything on TCP</span
+                      >
+                    </td>
+                    <td>
+                      <span class="cell cell-yes"
+                        >@ICON(check)@<span class="sr-only">Yes: </span>With its certificate</span
+                      >
+                    </td>
+                    <td>
+                      <span class="cell cell-part"
+                        >@ICON(circle-half-2)@<span class="sr-only">Partly: </span>React Native
+                        setup</span
+                      >
+                    </td>
+                    <td>
+                      <span class="cell cell-part"
+                        >@ICON(circle-half-2)@<span class="sr-only">Partly: </span>Android
+                        WebViews</span
+                      >
+                    </td>
+                  </tr>
+                  <tr>
+                    <th scope="row">HTTPS without changing the app</th>
+                    <td class="us">
+                      <span class="cell cell-no"
+                        >@ICON(x)@<span class="sr-only">No: </span>The app points at Vulna</span
+                      >
+                    </td>
+                    <td>
+                      <span class="cell cell-no"
+                        >@ICON(x)@<span class="sr-only">No: </span>The app points at it</span
+                      >
+                    </td>
+                    <td>
+                      <span class="cell cell-yes"
+                        >@ICON(check)@<span class="sr-only">Yes: </span>Once its certificate is
+                        in</span
+                      >
+                    </td>
+                    <td>
+                      <span class="cell cell-na"
+                        >@ICON(minus)@<span class="sr-only">Not needed: </span>Mocks inside the
+                        app</span
+                      >
+                    </td>
+                    <td>
+                      <span class="cell cell-yes"
+                        >@ICON(check)@<span class="sr-only">Yes: </span>The browser's own
+                        traffic</span
+                      >
+                    </td>
+                  </tr>
+                  <tr>
+                    <th scope="row">Runs in CI</th>
+                    <td class="us">
+                      <span class="cell cell-yes"
+                        >@ICON(check)@<span class="sr-only">Yes: </span>vulna run, with checks</span
+                      >
+                    </td>
+                    <td>
+                      <span class="cell cell-yes"
+                        >@ICON(check)@<span class="sr-only">Yes: </span>Through its API</span
+                      >
+                    </td>
+                    <td>
+                      <span class="cell cell-part"
+                        >@ICON(circle-half-2)@<span class="sr-only">Partly: </span>Built for the
+                        desktop</span
+                      >
+                    </td>
+                    <td>
+                      <span class="cell cell-yes"
+                        >@ICON(check)@<span class="sr-only">Yes: </span>In your tests</span
+                      >
+                    </td>
+                    <td>
+                      <span class="cell cell-part"
+                        >@ICON(circle-half-2)@<span class="sr-only">Partly: </span>Through
+                        Playwright</span
+                      >
+                    </td>
+                  </tr>
+                  <tr>
+                    <th scope="row">Free</th>
+                    <td class="us">
+                      <span class="cell cell-yes"
+                        >@ICON(check)@<span class="sr-only">Yes: </span>MIT or Apache-2.0</span
+                      >
+                    </td>
+                    <td>
+                      <span class="cell cell-yes"
+                        >@ICON(check)@<span class="sr-only">Yes: </span>MIT</span
+                      >
+                    </td>
+                    <td>
+                      <span class="cell cell-part"
+                        >@ICON(circle-half-2)@<span class="sr-only">Partly: </span>Charles paid,
+                        Proxyman free tier</span
+                      >
+                    </td>
+                    <td>
+                      <span class="cell cell-yes"
+                        >@ICON(check)@<span class="sr-only">Yes: </span>MIT</span
+                      >
+                    </td>
+                    <td>
+                      <span class="cell cell-yes"
+                        >@ICON(check)@<span class="sr-only">Yes: </span>Built in</span
+                      >
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
         </div>
       </section>
 
-      <section class="start wrap" id="start" aria-labelledby="start-title">
-        <h2 id="start-title">Try it, then put it in front of your API</h2>
-        <div class="start-grid">
-          <div class="commands frame">
-            <pre
-              data-scroll-label="Install commands"
-            ><code id="install-commands">git clone https://github.com/MF-DEEV/vulna
+      <section class="start" id="start" aria-labelledby="start-title">
+        <div class="wrap">
+          <div class="start-card frame glow" data-reveal>
+            <div class="start-copy">
+              <p class="eyebrow"><span class="idx">06</span>Try it</p>
+              <h2 id="start-title">Break a demo app first</h2>
+              <p>
+                <code>vulna --demo</code> starts Vulna with an app of its own to break, and a tour
+                that walks you through the panel.
+              </p>
+              <div class="commands frame one-line">
+                <pre
+                  data-scroll-label="The demo command"
+                ><code id="demo-command">vulna --demo</code></pre>
+                <button
+                  class="button small copy"
+                  type="button"
+                  data-copy="demo-command"
+                  data-state="idle"
+                >
+                  <span class="face" data-face="idle">@ICON(copy)@Copy</span>
+                  <span class="face" data-face="done">@ICON(check)@Copied</span>
+                  <span class="face" data-face="failed">@ICON(select-all)@Selected</span>
+                </button>
+                <p class="sr-only" role="status" data-copy-status></p>
+              </div>
+              <details class="install">
+                <summary>@ICON(terminal-2)@Install from source</summary>
+                <div class="commands frame">
+                  <pre
+                    data-scroll-label="Install commands"
+                  ><code id="install-commands">git clone https://github.com/MF-DEEV/vulna
 cd vulna
 cd panel &amp;&amp; bun install &amp;&amp; bun run build &amp;&amp; cd ..
 cargo install --locked --path crates/vulna-cli
 vulna --demo</code></pre>
-            <button
-              class="button small copy"
-              type="button"
-              data-copy="install-commands"
-              data-state="idle"
-            >
-              <span class="face" data-face="idle">@ICON(copy)@Copy</span>
-              <span class="face" data-face="done">@ICON(check)@Copied</span>
-              <span class="face" data-face="failed">@ICON(select-all)@Selected</span>
-            </button>
-            <p class="sr-only" role="status" data-copy-status></p>
-          </div>
-          <div class="start-copy">
-            <p>
-              Open the panel at <code>http://localhost:8090</code> and the tour starts. For your own
-              app, run <code>vulna --target http://localhost:3000</code> with your API's address and
-              point the app's API URL at <code>http://localhost:8080</code>. Vulna runs on macOS and
-              Linux, and isn't on a package registry yet.
-            </p>
-            <div class="actions">
-              <a class="button primary" href="@DOCS@/getting-started.md">Get started</a>
-              <a class="button" href="@DOCS@/getting-started.md#try-it-without-an-app"
-                >Try the demo app</a
-              >
+                  <button
+                    class="button small copy"
+                    type="button"
+                    data-copy="install-commands"
+                    data-state="idle"
+                  >
+                    <span class="face" data-face="idle">@ICON(copy)@Copy</span>
+                    <span class="face" data-face="done">@ICON(check)@Copied</span>
+                    <span class="face" data-face="failed">@ICON(select-all)@Selected</span>
+                  </button>
+                  <p class="sr-only" role="status" data-copy-status></p>
+                </div>
+                <p class="install-note">macOS and Linux. Not on a package registry yet.</p>
+              </details>
+              <div class="actions">
+                <a class="button primary" href="@DOCS@/getting-started.md"
+                  >Install Vulna@ICON(arrow-right)@</a
+                >
+                <a class="button" href="@DOCS@/README.md">@ICON(book)@Read the docs</a>
+              </div>
             </div>
+            <figure class="clip frame" data-clip data-autoplay>
+              <div class="clip-media" style="aspect-ratio: 960 / 600">
+                <img
+                  src="./media/tour.jpg"
+                  width="960"
+                  height="600"
+                  loading="lazy"
+                  decoding="async"
+                  alt="The panel's first-run tour on vulna --demo. A card next to each control explains the step, and pressing Show me sends a cursor that arms Vulna, switches on the items-500 rule, opens a broken request, starts the demo app as a phone and plays the subway tunnel, before undoing it all."
+                />
+                <video
+                  muted
+                  playsinline
+                  loop
+                  preload="none"
+                  aria-hidden="true"
+                  data-src="./media/tour.mp4"
+                ></video>
+              </div>
+            </figure>
           </div>
         </div>
       </section>
@@ -811,7 +1035,10 @@ vulna --demo</code></pre>
 
     <footer class="footer">
       <div class="wrap footer-inner">
-        <p>Vulna is open source, under MIT or Apache-2.0.</p>
+        <p>
+          <img class="footer-mark" src="./assets/favicon.svg" alt="" width="20" height="20" />Vulna
+          is open source, under MIT or Apache-2.0.
+        </p>
         <nav aria-label="Footer">
           <a href="@DOCS@/README.md">Docs</a>
           <a href="@DOCS@/getting-started.md#try-it-without-an-app">Demo app</a>

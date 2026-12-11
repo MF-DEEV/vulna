@@ -15,11 +15,11 @@ Open issues worth closing first, most important first:
 
 Polish for the landing page (`site/`):
 
-- [ ] Sections below the hero stay hidden until they scroll into view, so a full-page capture, a print, or a crawler that never scrolls sees blank sections. Hide only sections that start below the fold, reveal everything on `beforeprint` and after a short timeout, or move the fade to CSS `animation-timeline: view()`.
-- [ ] At 400 px, the CI totals row and the comparison table are cut off at the right edge of their scroll boxes with nothing to say they scroll. Add an edge fade or a hint.
+- [x] Sections below the hero stay hidden until they scroll into view, so a full-page capture, a print, or a crawler that never scrolls sees blank sections. Only blocks that start below the fold wait now, and printing shows everything.
+- [x] At 400 px, the CI totals row and the comparison table are cut off at the right edge of their scroll boxes with nothing to say they scroll. The totals wrap now, and the table fades at the edge while there is more to see.
 - [ ] Add Open Graph and Twitter card tags with a preview image (a capture of the hero chart works).
 - [ ] Ship the fonts' licence with the site: copy the two OFL texts (Geist Sans and Geist Mono) from `THIRD_PARTY_NOTICES.md` into `dist/` (or link to that file) when deploying.
-- [ ] Re-record the hero session with the released binary: `cd site && VULNA_BIN=<absolute path to the release binary> bun run record`. It also needs Playwright's Chromium (see `site/README.md`).
+- [ ] Re-record the CI section's session with the released binary: `cd site && VULNA_BIN=<absolute path to the release binary> bun run record`. It also needs Playwright's Chromium (see `site/README.md`).
 
 ## 2. Things that assume the repository is private
 

@@ -3,7 +3,6 @@ import type { Session } from "./session.ts";
 
 export const REPO = "https://github.com/MF-DEEV/vulna";
 const DOCS = `${REPO}/blob/main/docs`;
-const TRACKS = ["network", "api", "data"] as const;
 
 export interface Preset {
   id: string;
@@ -28,38 +27,15 @@ export function escape(text: string): string {
 
 const number = (n: number) => n.toLocaleString("en-GB");
 
-/** The presets as timelines, one lane per track they use, on a shared 60 s scale. */
+/** The built-in scenarios, as a row of chips naming each one. */
 export function renderPresets(presets: readonly Preset[]): string {
-  const scale = Math.max(60_000, ...presets.flatMap((p) => p.blocks.map((b) => b.end)));
-  const pct = (ms: number) => `${((ms / scale) * 100).toFixed(3)}%`;
-  const items = presets.map((p) => {
-    const lanes = TRACKS.filter((t) => p.blocks.some((b) => b.track === t)).map((track) => {
-      const blocks = p.blocks
-        .filter((b) => b.track === track)
-        .map(
-          (b) =>
-            `<span class="block" style="left:${pct(b.start)};width:${pct(b.end - b.start)}" title="${escape(
-              `${b.name}, ${String(b.start / 1000)} to ${String(b.end / 1000)} s`,
-            )}"><span>${escape(b.name)}</span></span>`,
-        )
-        .join("");
-      return `<div class="lane"><span class="lane-label">${track}</span>${blocks}</div>`;
-    });
-    const spoken = p.blocks
-      .map(
-        (b) =>
-          `${b.name} on ${b.track} from ${String(b.start / 1000)} to ${String(b.end / 1000)} s`,
-      )
-      .join("; ");
-    return `<li class="preset">
-  <div><h3 class="preset-name">${escape(p.name)}</h3><p class="preset-id">${escape(p.id)}</p><p class="preset-desc">${escape(p.description)}</p></div>
-  <div class="lanes" role="img" aria-label="${escape(spoken)}">${lanes.join("")}<div class="ruler" aria-hidden="true"><span>0 s</span><span>${String(scale / 2000)} s</span><span>${String(scale / 1000)} s</span></div></div>
-</li>`;
-  });
-  return `<ol class="presets">${items.join("\n")}</ol>`;
+  const items = presets.map(
+    (p) => `<li title="${escape(p.description)}"><code>${escape(p.id)}</code></li>`,
+  );
+  return `<ul class="chips presets" aria-label="Built-in scenarios">${items.join("")}</ul>`;
 }
 
-/** The totals table at the top of a Markdown report, as HTML. */
+/** The totals row at the top of a Markdown report, as a row of figures. */
 export function renderReport(markdown: string): string {
   const lines = markdown.split("\n").filter((l) => l.startsWith("|"));
   const [head, , row] = lines;
@@ -75,11 +51,9 @@ export function renderReport(markdown: string): string {
   const picked = keep
     .map((k) => [k, values[names.indexOf(k)]] as const)
     .filter((pair): pair is readonly [string, string] => pair[1] !== undefined);
-  return `<div class="report-scroll" data-scroll-label="The report's totals"><table class="report-table"><thead><tr>${picked
-    .map(([k]) => `<th scope="col">${escape(k)}</th>`)
-    .join("")}</tr></thead><tbody><tr>${picked
-    .map(([, v]) => `<td>${escape(v)}</td>`)
-    .join("")}</tr></tbody></table></div>`;
+  return `<dl class="stats">${picked
+    .map(([k, v]) => `<div><dt>${escape(k)}</dt><dd data-count>${escape(v)}</dd></div>`)
+    .join("")}</dl>`;
 }
 
 /** The files under media/ the page uses: each recording and its poster. */
