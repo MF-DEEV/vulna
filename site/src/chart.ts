@@ -233,7 +233,8 @@ export function mountChart(session: Session, el: ChartElements): void {
   const setPlaying = (value: boolean) => {
     playing = value;
     last = null;
-    el.toggle.textContent = value ? "Pause" : "Play";
+    // Both labels sit in the button and one shows, so its size never changes.
+    el.toggle.dataset["state"] = value ? "playing" : "paused";
     if (value) {
       if (at >= session.lengthMs) {
         at = 0;

@@ -281,6 +281,57 @@ strong {
   font-weight: 400;
 }
 
+.icon {
+  flex: none;
+  width: 1.1em;
+  height: 1.1em;
+}
+
+/* Buttons whose label changes (Copy, Pause) hold every label in one grid
+   cell and show one, so the button is as wide as its longest label and never
+   moves when it switches. */
+.button:has(.face) {
+  display: inline-grid;
+}
+
+.face {
+  grid-area: 1 / 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+  visibility: hidden;
+  opacity: 0;
+  transform: translateY(3px);
+  transition:
+    opacity var(--fast) var(--ease-out),
+    transform var(--fast) var(--ease-out),
+    visibility 0s var(--fast);
+}
+
+[data-state="idle"] > [data-face="idle"],
+[data-state="done"] > [data-face="done"],
+[data-state="failed"] > [data-face="failed"],
+[data-state="playing"] > [data-face="playing"],
+[data-state="paused"] > [data-face="paused"] {
+  visibility: visible;
+  opacity: 1;
+  transform: none;
+  transition:
+    opacity var(--fast) var(--ease-out),
+    transform var(--fast) var(--ease-out);
+}
+
+[data-face="done"] .icon {
+  color: var(--accent);
+}
+
+.toggle .icon {
+  width: 0.9em;
+  height: 0.9em;
+  color: var(--accent);
+}
+
 .actions {
   display: flex;
   flex-wrap: wrap;
@@ -432,6 +483,10 @@ main > section + section {
   max-width: 70ch;
 }
 
+.chart .toggle {
+  margin-left: auto;
+}
+
 .legend {
   display: flex;
   flex-wrap: wrap;
@@ -531,51 +586,56 @@ main > section + section {
   opacity: 1;
 }
 
+/* A square icon button in the corner of a recording. Both icons are in it and
+   one shows, so it never changes size. */
 .clip-toggle {
   position: absolute;
   right: var(--space-3);
   bottom: var(--space-3);
   z-index: 2;
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-2);
-  min-height: var(--target);
-  padding-inline: var(--space-4);
+  display: grid;
+  place-items: center;
+  width: var(--target);
+  height: var(--target);
+  padding: 0;
   border: var(--hairline) solid var(--line-3);
   border-radius: var(--r-1);
   background: var(--tip-bg);
-  color: var(--ink);
-  font: 400 var(--fs-mono) / 1 var(--font-mono);
-  letter-spacing: var(--ls-label);
-  text-transform: uppercase;
+  color: var(--accent);
   cursor: pointer;
-  backdrop-filter: blur(6px);
   transition:
     border-color var(--fast) var(--ease-out),
+    background var(--fast) var(--ease-out),
     transform var(--t-press) var(--ease-out);
 }
 
 .clip-toggle:hover {
   border-color: var(--accent);
+  background: var(--panel-2);
 }
 
 .clip-toggle:active {
-  transform: scale(0.97);
+  transform: scale(0.94);
 }
 
-.clip-toggle::before {
-  content: "";
-  width: 0;
-  height: 0;
-  border-block: 5px solid transparent;
-  border-left: 8px solid var(--accent);
+.clip-toggle .icon {
+  grid-area: 1 / 1;
+  width: 16px;
+  height: 16px;
+  transition:
+    opacity var(--fast) var(--ease-out),
+    transform var(--fast) var(--ease-out);
 }
 
-.clip.is-playing .clip-toggle::before {
-  width: 8px;
-  height: 10px;
-  border: 0;
-  border-inline: 3px solid var(--accent);
+.clip-toggle .pause,
+.clip.is-playing .clip-toggle .play {
+  opacity: 0;
+  transform: scale(0.6);
+}
+
+.clip.is-playing .clip-toggle .pause {
+  opacity: 1;
+  transform: none;
 }
 
 .clip figcaption {
@@ -758,10 +818,6 @@ main > section + section {
 
 .first-run-copy p {
   color: var(--ink-2);
-}
-
-.first-run-copy .commands pre {
-  padding-block: var(--space-4);
 }
 
 @media (min-width: 1000px) {
@@ -1089,15 +1145,26 @@ main > section + section {
   margin-top: var(--space-8);
 }
 
+/* A command and its Copy button side by side: the button sits level with a
+   single line, and at the top of a longer block. */
 .commands {
   position: relative;
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-3);
   min-width: 0;
+  padding: var(--space-3);
+}
+
+.commands.one-line {
+  align-items: center;
 }
 
 .commands pre {
+  flex: 1;
+  min-width: 0;
   margin: 0;
-  padding: var(--space-6);
-  padding-right: 7rem;
+  padding: var(--space-3);
   overflow-x: auto;
   font-size: var(--fs-mono);
   line-height: 1.8;
@@ -1105,10 +1172,7 @@ main > section + section {
 }
 
 .commands .copy {
-  position: absolute;
-  top: var(--space-3);
-  right: var(--space-3);
-  z-index: 2;
+  flex: none;
   background: var(--panel-2);
 }
 
@@ -1235,6 +1299,9 @@ main > section + section {
   }
 
   .button,
+  .face,
+  .clip-toggle,
+  .clip-toggle .icon,
   .more::after,
   .clip-media video {
     transition: none;

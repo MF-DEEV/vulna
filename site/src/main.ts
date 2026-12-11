@@ -23,26 +23,34 @@ mountChart(decode(data as unknown as StoredSession), {
 mountTabs();
 mountClips();
 
+// Copy buttons hold all three of their labels and show one, so the button
+// keeps its size whatever it says. When the clipboard says no, the command is
+// selected instead, ready for the keyboard.
 for (const button of document.querySelectorAll<HTMLButtonElement>("[data-copy]")) {
   const source = document.getElementById(button.dataset["copy"] ?? "");
   const status = button.parentElement?.querySelector("[data-copy-status]");
-  const say = (text: string) => {
-    button.textContent = text;
-    if (status) status.textContent = text;
+  let reset = 0;
+  const show = (state: "idle" | "done" | "failed", said: string) => {
+    button.dataset["state"] = state;
+    if (status) status.textContent = said;
+    clearTimeout(reset);
+    if (state !== "idle") {
+      reset = window.setTimeout(() => {
+        show("idle", "");
+      }, 2000);
+    }
   };
   button.addEventListener("click", () => {
     const text = source?.textContent ?? "";
     navigator.clipboard.writeText(text).then(
       () => {
-        say("Copied");
+        show("done", "Copied");
       },
       () => {
-        say("Couldn't copy. Select the text instead.");
+        if (source) getSelection()?.selectAllChildren(source);
+        show("failed", "Couldn't copy, so the command is selected. Copy it with the keyboard.");
       },
     );
-    setTimeout(() => {
-      button.textContent = "Copy";
-    }, 2000);
   });
 }
 

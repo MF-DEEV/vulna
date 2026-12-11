@@ -10,7 +10,7 @@ bun run build    # dist/ only
 
 The hero chart replays a real session: six shoppers on the [Halftone test shop](../examples/shop/README.md) while `preset:subway-tunnel` plays, recorded with `vulna run`. `bun run record` records a new one into `src/data/` (the session, the report it wrote, and the presets). It needs a release build of Vulna (`VULNA_BIN`, or `../target/release/vulna`) and Playwright's Chromium (or `PLAYWRIGHT_CHROMIUM_PATH`), and uses ports 19240 and 19241 for the shop (`SHOP_WEB_PORT`, `SHOP_API_PORT`). `RECORD_SCENARIO` plays another scenario.
 
-The page wears the panel's look: `src/styles/tokens.css` imports the panel's own tokens (`panel/src/styles/tokens.css`) and adds only page sizes, so restyling the panel restyles the page. The fonts (Geist Sans and Geist Mono, under the SIL Open Font License) come from `@fontsource` and are copied into `dist/fonts/` at build time.
+The page wears the panel's look: `src/styles/tokens.css` imports the panel's own tokens (`panel/src/styles/tokens.css`) and adds only page sizes, so restyling the panel restyles the page. The fonts (Geist Sans and Geist Mono, under the SIL Open Font License) come from `@fontsource` and are copied into `dist/fonts/` at build time. The icons are Tabler's (`@tabler/icons`, MIT), the set the panel uses: `src/page.html` names one as `@ICON(name)@`, or `@ICON(filled/name)@`, and the build inlines its SVG.
 
 To deploy a new build, upload `dist/` as it is. Vercel needs no build step, and the build reads the panel's tokens and `docs/media`, so it runs here rather than on Vercel:
 

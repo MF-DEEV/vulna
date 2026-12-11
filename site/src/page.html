@@ -78,7 +78,15 @@
               <li><span class="key key-broken" aria-hidden="true"></span>broken</li>
               <li><span class="key key-reset" aria-hidden="true"></span>connection reset</li>
             </ul>
-            <button class="button small" type="button" data-chart-toggle>Pause</button>
+            <button
+              class="button small toggle"
+              type="button"
+              data-chart-toggle
+              data-state="playing"
+            >
+              <span class="face" data-face="playing">@ICON(filled/player-pause)@Pause</span>
+              <span class="face" data-face="paused">@ICON(filled/player-play)@Play</span>
+            </button>
           </figcaption>
           <p class="sr-only" aria-live="polite" data-chart-announcer></p>
         </figure>
@@ -92,11 +100,20 @@
             walks you through it. Press Show me and a cursor arms Vulna, switches a rule on, opens a
             broken request, runs the app as a phone and plays a scenario, or do each step yourself.
           </p>
-          <div class="commands frame">
+          <div class="commands frame one-line">
             <pre
               data-scroll-label="The demo command"
             ><code id="demo-command">vulna --demo</code></pre>
-            <button class="button small copy" type="button" data-copy="demo-command">Copy</button>
+            <button
+              class="button small copy"
+              type="button"
+              data-copy="demo-command"
+              data-state="idle"
+            >
+              <span class="face" data-face="idle">@ICON(copy)@Copy</span>
+              <span class="face" data-face="done">@ICON(check)@Copied</span>
+              <span class="face" data-face="failed">@ICON(select-all)@Selected</span>
+            </button>
             <p class="sr-only" role="status" data-copy-status></p>
           </div>
           <a class="more" href="@DOCS@/panel.md#the-tour">What the tour covers</a>
@@ -762,8 +779,15 @@ cd vulna
 cd panel &amp;&amp; bun install &amp;&amp; bun run build &amp;&amp; cd ..
 cargo install --locked --path crates/vulna-cli
 vulna --demo</code></pre>
-            <button class="button small copy" type="button" data-copy="install-commands">
-              Copy
+            <button
+              class="button small copy"
+              type="button"
+              data-copy="install-commands"
+              data-state="idle"
+            >
+              <span class="face" data-face="idle">@ICON(copy)@Copy</span>
+              <span class="face" data-face="done">@ICON(check)@Copied</span>
+              <span class="face" data-face="failed">@ICON(select-all)@Selected</span>
             </button>
             <p class="sr-only" role="status" data-copy-status></p>
           </div>
