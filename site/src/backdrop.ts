@@ -1,8 +1,9 @@
 // The page's moving background, behind everything: an aurora of soft light in
 // the panel's colours that drifts, breathes darker and brighter, and shifts
 // hue with the section in view; a field of drifting particles with a little
-// parallax; and now and then a request streaking across, some of which break
-// apart in red-orange or glitch in lime, the way the Monitor shows them. The
+// parallax; and every few seconds a request crossing on a slow arc like a
+// meteor, now and then one that turns red-orange and fizzles out, the way the
+// Monitor shows a broken request. The
 // aurora is drawn small and scaled up, since it is all blur anyway. Under
 // prefers-reduced-motion it is one still picture.
 //
@@ -54,16 +55,48 @@ interface Particle {
   big: boolean;
 }
 
-interface Streak {
-  y: number;
+/** A point on a quadratic curve from a through c to b, at t from 0 to 1. */
+export function onCurve(a: Point, c: Point, b: Point, t: number): Point {
+  const u = 1 - t;
+  return {
+    x: u * u * a.x + 2 * u * t * c.x + t * t * b.x,
+    y: u * u * a.y + 2 * u * t * c.y + t * t * b.y,
+  };
+}
+
+/** The length of that curve, near enough. */
+export function curveLength(a: Point, c: Point, b: Point): number {
+  let len = 0;
+  let prev = a;
+  for (let i = 1; i <= 24; i++) {
+    const p = onCurve(a, c, b, i / 24);
+    len += Math.hypot(p.x - prev.x, p.y - prev.y);
+    prev = p;
+  }
+  return len;
+}
+
+interface Point {
   x: number;
-  dir: 1 | -1;
+  y: number;
+}
+
+/** A request crossing the sky on a slow arc, like a meteor. */
+interface Meteor {
+  from: Point;
+  bend: Point;
+  to: Point;
+  length: number;
+  /** How far along it is, in px. */
+  gone: number;
+  /** px per ms. */
   speed: number;
+  /** The tail's length, as a share of the path. */
   tail: number;
-  kind: "ok" | "broken" | "mutated";
-  /** Where a broken one breaks, as a share of the width. */
+  broken: boolean;
+  /** Where a broken one fizzles out, as a share of the path. */
   at: number;
-  /** Time since it broke, in ms. */
+  /** Time since it fizzled, in ms. */
   broke: number | null;
 }
 
@@ -81,7 +114,7 @@ export function mountBackdrop(root: HTMLElement): void {
   let dpr = 1;
   const GLOW_SCALE = 0.5;
   let particles: Particle[] = [];
-  const streaks: Streak[] = [];
+  const meteors: Meteor[] = [];
   let pointer: { x: number; y: number } | null = null;
 
   // The section in view sets the mood; the drawn colours ease towards it.
@@ -165,17 +198,35 @@ export function mountBackdrop(root: HTMLElement): void {
     g.globalCompositeOperation = "source-over";
   };
 
+  /** A new meteor: in over the top or a side, out over the far side or the bottom, bent into an arc. */
   const spawn = () => {
-    const roll = Math.random();
-    const dir = Math.random() < 0.5 ? 1 : -1;
-    streaks.push({
-      y: h * (0.08 + Math.random() * 0.84),
-      x: dir === 1 ? -40 : w + 40,
-      dir,
-      speed: 0.45 + Math.random() * 0.6,
-      tail: 120 + Math.random() * 180,
-      kind: roll < 0.2 ? "broken" : roll < 0.3 ? "mutated" : "ok",
-      at: 0.3 + Math.random() * 0.4,
+    const leftToRight = Math.random() < 0.5;
+    const fromTop = Math.random() < 0.55;
+    const from: Point = fromTop
+      ? { x: w * (leftToRight ? 0.05 + Math.random() * 0.45 : 0.5 + Math.random() * 0.45), y: -30 }
+      : { x: leftToRight ? -30 : w + 30, y: h * (0.05 + Math.random() * 0.4) };
+    const to: Point = {
+      x: leftToRight
+        ? from.x + w * (0.45 + Math.random() * 0.5)
+        : from.x - w * (0.45 + Math.random() * 0.5),
+      y: from.y + h * (0.35 + Math.random() * 0.55),
+    };
+    // Bend the path to one side of the straight line by up to a quarter of its length.
+    const mid = { x: (from.x + to.x) / 2, y: (from.y + to.y) / 2 };
+    const dx = to.x - from.x;
+    const dy = to.y - from.y;
+    const bend = (Math.random() < 0.5 ? -1 : 1) * (0.12 + Math.random() * 0.14);
+    const c = { x: mid.x - dy * bend, y: mid.y + dx * bend };
+    meteors.push({
+      from,
+      bend: c,
+      to,
+      length: curveLength(from, c, to),
+      gone: 0,
+      speed: 0.1 + Math.random() * 0.08,
+      tail: 0.1 + Math.random() * 0.08,
+      broken: Math.random() < 0.18,
+      at: 0.45 + Math.random() * 0.35,
       broke: null,
     });
   };
@@ -225,56 +276,76 @@ export function mountBackdrop(root: HTMLElement): void {
     }
     d.globalAlpha = 1;
 
-    for (let i = streaks.length - 1; i >= 0; i--) {
-      const s = streaks[i];
-      if (!s) continue;
-      const color = s.kind === "broken" ? "#ff6d58" : s.kind === "mutated" ? "#e6f86a" : "#72e6ee";
-      if (s.broke === null) {
-        s.x += s.dir * s.speed * dt;
-        const share = s.dir === 1 ? s.x / w : 1 - s.x / w;
-        if (s.kind === "broken" && share >= s.at) s.broke = 0;
-        const jitter = s.kind === "mutated" && Math.random() < 0.25 ? (Math.random() - 0.5) * 6 : 0;
-        const y = s.y + jitter;
-        const tailX = s.x - s.dir * s.tail;
-        const grad = d.createLinearGradient(tailX, y, s.x, y);
-        grad.addColorStop(0, "rgb(0 0 0 / 0)");
-        grad.addColorStop(1, color);
-        d.strokeStyle = grad;
-        d.lineWidth = 1.2;
-        d.globalAlpha = 0.85;
-        d.beginPath();
-        d.moveTo(tailX, y);
-        d.lineTo(s.x, y);
-        d.stroke();
+    for (let i = meteors.length - 1; i >= 0; i--) {
+      const m = meteors[i];
+      if (!m) continue;
+      const color = m.broken && m.broke !== null ? "#ff6d58" : "#8ff0f5";
+      if (m.broke === null) {
+        m.gone += m.speed * dt;
+        const k = m.gone / m.length;
+        if (k >= 1) {
+          meteors.splice(i, 1);
+          continue;
+        }
+        if (m.broken && k >= m.at) m.broke = 0;
+        // The tail: short segments along the curve behind the head, fading out.
+        const steps = 14;
+        for (let j = 0; j < steps; j++) {
+          const t0 = Math.max(0, k - (m.tail * (j + 1)) / steps);
+          const t1 = Math.max(0, k - (m.tail * j) / steps);
+          const p0 = onCurve(m.from, m.bend, m.to, t0);
+          const p1 = onCurve(m.from, m.bend, m.to, t1);
+          d.globalAlpha = 0.55 * (1 - j / steps) * (1 - j / steps);
+          d.strokeStyle = color;
+          d.lineWidth = 1.4 * (1 - j / steps) + 0.3;
+          d.beginPath();
+          d.moveTo(p0.x, p0.y);
+          d.lineTo(p1.x, p1.y);
+          d.stroke();
+        }
+        const head = onCurve(m.from, m.bend, m.to, k);
         d.globalAlpha = 0.9;
+        d.fillStyle = color;
+        d.shadowColor = color;
+        d.shadowBlur = 12;
+        d.beginPath();
+        d.arc(head.x, head.y, 1.7, 0, Math.PI * 2);
+        d.fill();
+        d.shadowBlur = 0;
+        d.globalAlpha = 1;
+      } else {
+        // A broken request: the head turns red-orange, sheds a few sparks and fades.
+        m.broke += dt;
+        const k = Math.min(1, m.broke / 1400);
+        const head = onCurve(m.from, m.bend, m.to, m.at);
+        d.globalAlpha = (1 - k) * 0.85;
         d.fillStyle = color;
         d.shadowColor = color;
         d.shadowBlur = 10;
         d.beginPath();
-        d.arc(s.x, y, 1.8, 0, Math.PI * 2);
+        d.arc(head.x, head.y, 1.8 * (1 - k * 0.6), 0, Math.PI * 2);
         d.fill();
         d.shadowBlur = 0;
-        d.globalAlpha = 1;
-        if (s.x < -s.tail - 60 || s.x > w + s.tail + 60) streaks.splice(i, 1);
-      } else {
-        // A broken request bursts where it broke and fades.
-        s.broke += dt;
-        const k = Math.min(1, s.broke / 700);
-        for (let j = 0; j < 8; j++) {
-          const a = (j / 8) * Math.PI * 2;
-          d.globalAlpha = (1 - k) * 0.8;
-          d.fillStyle = color;
-          d.fillRect(s.x + Math.cos(a) * k * 24 - 1, s.y + Math.sin(a) * k * 24 - 1, 2, 2);
+        for (let j = 0; j < 6; j++) {
+          const a = (j / 6) * Math.PI * 2 + m.at * 9;
+          const r = k * 18;
+          d.globalAlpha = (1 - k) * 0.6;
+          d.fillRect(
+            head.x + Math.cos(a) * r - 0.75,
+            head.y + Math.sin(a) * r + k * 10 - 0.75,
+            1.5,
+            1.5,
+          );
         }
         d.globalAlpha = 1;
-        if (k >= 1) streaks.splice(i, 1);
+        if (k >= 1) meteors.splice(i, 1);
       }
     }
   };
 
   let frame = 0;
   let last: number | null = null;
-  let nextStreak = 600;
+  let nextMeteor = 2500;
 
   const tick = (now: number) => {
     frame = 0;
@@ -288,10 +359,11 @@ export function mountBackdrop(root: HTMLElement): void {
       if (cur) shown[i] = mix(cur, c, ease);
     });
     light += (target.light - light) * ease;
-    nextStreak -= dt;
-    if (nextStreak <= 0) {
-      spawn();
-      nextStreak = 380 + Math.random() * 1100;
+    // Now and then, never a crowd: one every few seconds, at most two at once.
+    nextMeteor -= dt;
+    if (nextMeteor <= 0) {
+      if (meteors.length < 2) spawn();
+      nextMeteor = 4000 + Math.random() * 5000;
     }
     drawGlow();
     drawDots(dt, scrollY);
@@ -308,7 +380,7 @@ export function mountBackdrop(root: HTMLElement): void {
     cancelAnimationFrame(frame);
     frame = 0;
     last = null;
-    streaks.length = 0;
+    meteors.length = 0;
     pointer = null;
     drawGlow();
     drawDots(0, scrollY);

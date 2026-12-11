@@ -515,8 +515,26 @@ main > section {
   color: var(--ink-2);
 }
 
-.hero .eyebrow .icon {
-  color: var(--accent);
+/* The platforms by their own marks, so they read as macOS and Linux and not
+   in capitals. */
+.hero .eyebrow.os {
+  gap: var(--space-2);
+  text-transform: none;
+  letter-spacing: 0.02em;
+  font-size: var(--fs-small);
+}
+
+.eyebrow.os span {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--ink);
+}
+
+.eyebrow.os .icon {
+  width: 15px;
+  height: 15px;
+  color: var(--ink);
 }
 
 .lede {
