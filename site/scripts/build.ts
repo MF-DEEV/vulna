@@ -6,7 +6,7 @@
 import { cp, mkdir, rm } from "node:fs/promises";
 import { join } from "node:path";
 
-import { fillIcons, iconsNamedIn, tidy } from "../src/icons.ts";
+import { fillIcons, iconPath, iconsNamedIn, tidy } from "../src/icons.ts";
 import { type Preset, mediaNamedIn, renderPage } from "../src/render.ts";
 import { type StoredSession, decode } from "../src/session.ts";
 
@@ -23,8 +23,6 @@ const FONTS = [
 ] as const;
 /** The README's recordings, which the page shows from media/. */
 const MEDIA = join(root, "../docs/media");
-/** Tabler's SVG files, outline/ and filled/. */
-const TABLER = join(root, "node_modules/@tabler/icons/icons");
 /** Where the page is hosted; link previews need absolute URLs. */
 const SITE_URL = process.env["SITE_URL"] ?? "https://vulna.vercel.app";
 
@@ -34,12 +32,10 @@ const rendered = renderPage(page, {
   presets: (await Bun.file(join(src, "data/presets.json")).json()) as Preset[],
   report: await Bun.file(join(src, "data/report.md")).text(),
 });
-// The Tabler icons the page names, as inline SVG.
+// The icons the page names (Tabler, and Simple Icons for brands), as inline SVG.
 const icons = new Map<string, string>();
 for (const name of iconsNamedIn(rendered)) {
-  const [style, file] = name.includes("/") ? name.split("/") : ["outline", name];
-  const svg = Bun.file(join(TABLER, style ?? "outline", `${file ?? name}.svg`));
-  icons.set(name, tidy(await svg.text()));
+  icons.set(name, tidy(await Bun.file(join(root, "node_modules", iconPath(name))).text()));
 }
 const html = fillIcons(rendered, icons);
 const entry = join(src, "index.html");

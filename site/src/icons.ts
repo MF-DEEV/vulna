@@ -1,14 +1,26 @@
 // Icons come from Tabler, the set the panel uses, inlined as SVG so they take
 // the text colour and need no requests. The page names them as @ICON(name)@
 // (filled ones as @ICON(filled/name)@), filled in at build time; scripts import
-// the SVG files as text and pass them through tidy() too.
+// the SVG files as text and pass them through tidy() too. Brand marks Tabler
+// draws only as outlines, such as the Apple logo and Tux, come from Simple
+// Icons as @ICON(si/slug)@.
 
-/** An icon's SVG as the page wants it: no size or class of Tabler's, hidden from assistive technology. */
+/** Where an icon's SVG file is, under node_modules. */
+export function iconPath(name: string): string {
+  const [set, file] = name.includes("/") ? name.split("/") : ["outline", name];
+  if (set === "si") return `simple-icons/icons/${file ?? ""}.svg`;
+  return `@tabler/icons/icons/${set ?? "outline"}/${file ?? ""}.svg`;
+}
+
+/** An icon's SVG as the page wants it: no size, class or title of its own, in the text colour, hidden from assistive technology. */
 export function tidy(svg: string): string {
-  return svg
+  const clean = svg
     .replace(/<path stroke="none" d="M0 0h24v24H0z" fill="none"\s*\/>/, "")
-    .replace(/\s(?:width|height|class)="[^"]*"/g, "")
-    .replace("<svg", '<svg class="icon" aria-hidden="true" focusable="false"')
+    .replace(/<title>[^<]*<\/title>/, "")
+    .replace(/\s(?:width|height|class|role)="[^"]*"/g, "");
+  const filled = /<svg[^>]*\sfill=/.test(clean) ? "" : ' fill="currentColor"';
+  return clean
+    .replace("<svg", `<svg class="icon" aria-hidden="true" focusable="false"${filled}`)
     .replace(/\s+/g, " ")
     .replace(/>\s+</g, "><")
     .replace(/\s+(\/?)>/g, "$1>")

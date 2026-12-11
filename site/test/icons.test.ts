@@ -1,21 +1,14 @@
 import { describe, expect, test } from "bun:test";
 
-import { fillIcons, iconsNamedIn, tidy } from "../src/icons.ts";
+import { fillIcons, iconPath, iconsNamedIn, tidy } from "../src/icons.ts";
 
 const page = await Bun.file(new URL("../src/page.html", import.meta.url)).text();
-const tabler = (name: string) => {
-  const [style, file] = name.includes("/") ? name.split("/") : ["outline", name];
-  return Bun.file(
-    new URL(
-      `../node_modules/@tabler/icons/icons/${style ?? ""}/${file ?? ""}.svg`,
-      import.meta.url,
-    ),
-  );
-};
+const file = (name: string) =>
+  Bun.file(new URL(`../node_modules/${iconPath(name)}`, import.meta.url));
 
 describe("icons", () => {
   test("tidies a Tabler SVG into an inline, hidden icon", async () => {
-    const svg = tidy(await tabler("copy").text());
+    const svg = tidy(await file("copy").text());
     expect(svg.startsWith('<svg class="icon" aria-hidden="true" focusable="false"')).toBe(true);
     expect(svg).not.toMatch(/\s(?:width|height)=/);
     expect(svg).not.toContain("icon-tabler");
@@ -36,10 +29,27 @@ describe("icons", () => {
     expect(() => fillIcons("@ICON(nope)@", icons)).toThrow(/no icon named nope/);
   });
 
-  test("every icon the page names is in Tabler", async () => {
+  test("every icon the page names is in Tabler or Simple Icons", async () => {
     const names = iconsNamedIn(page);
     expect(names.length).toBeGreaterThan(0);
-    for (const name of names) expect(await tabler(name).exists()).toBe(true);
+    for (const name of names) expect(await file(name).exists(), name).toBe(true);
+  });
+
+  test("finds each set's files", () => {
+    expect(iconPath("copy")).toBe("@tabler/icons/icons/outline/copy.svg");
+    expect(iconPath("filled/player-play")).toBe("@tabler/icons/icons/filled/player-play.svg");
+    expect(iconPath("si/linux")).toBe("simple-icons/icons/linux.svg");
+  });
+
+  test("gives a Simple Icons mark the text colour and drops its title", async () => {
+    const svg = tidy(await file("si/linux").text());
+    expect(
+      svg.startsWith('<svg class="icon" aria-hidden="true" focusable="false" fill="currentColor"'),
+    ).toBe(true);
+    expect(svg).not.toContain("<title>");
+    expect(svg).not.toContain('role="img"');
+    // Tabler's outline icons keep their own fill="none".
+    expect(tidy(await file("copy").text())).not.toContain('fill="currentColor"');
   });
 
   test("buttons that change their label hold every label from the start", () => {
