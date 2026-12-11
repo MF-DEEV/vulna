@@ -1,3 +1,4 @@
+import { mountBackdrop } from "./backdrop.ts";
 import { mountChart } from "./chart.ts";
 import { mountClips } from "./clips.ts";
 import data from "./data/session.json";
@@ -23,6 +24,8 @@ mountChart(decode(data as unknown as StoredSession), {
   announcer: need("[data-chart-announcer]"),
 });
 
+const backdrop = document.querySelector<HTMLElement>("[data-backdrop]");
+if (backdrop) mountBackdrop(backdrop);
 const flow = document.querySelector<HTMLElement>("[data-flow]");
 if (flow) mountFlow(flow);
 mountTabs();
