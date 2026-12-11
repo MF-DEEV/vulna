@@ -17,6 +17,9 @@ interface Clip {
   auto: boolean;
   /** The visitor pressed Pause, so scrolling doesn't start it again. */
   held: boolean;
+  /** Most of it is on screen. */
+  seen: boolean;
+  /** Seen, and not set aside by the panel section's showcase (data-dormant). */
   inView: boolean;
   name: string;
 }
@@ -88,6 +91,7 @@ export function mountClips(root: ParentNode = document): void {
       button,
       auto: figure.hasAttribute("data-autoplay"),
       held: false,
+      seen: false,
       inView: false,
       name: nameOf(figure),
     };
@@ -116,6 +120,12 @@ export function mountClips(root: ParentNode = document): void {
     clips.push(clip);
   }
 
+  const update = (clip: Clip) => {
+    clip.inView = clip.seen && !clip.figure.hasAttribute("data-dormant");
+    if (clip.inView && clip.auto && !clip.held && !reduced.matches) play(clip);
+    else if (!clip.inView && !clip.video.paused) pause(clip);
+  };
+
   const byFigure = new Map(clips.map((c) => [c.figure, c]));
   // A clip loads and plays once most of it shows; one that leaves the screen
   // pauses, so only what's seen moves.
@@ -124,14 +134,18 @@ export function mountClips(root: ParentNode = document): void {
       for (const entry of entries) {
         const clip = byFigure.get(entry.target as HTMLElement);
         if (!clip) continue;
-        clip.inView = entry.intersectionRatio >= 0.4;
-        if (clip.inView && clip.auto && !clip.held && !reduced.matches) play(clip);
-        else if (!clip.inView && !clip.video.paused) pause(clip);
+        clip.seen = entry.intersectionRatio >= 0.4;
+        update(clip);
       }
     },
     { threshold: [0, 0.4] },
   );
-  for (const clip of clips) observer.observe(clip.figure);
+  for (const clip of clips) {
+    observer.observe(clip.figure);
+    clip.figure.addEventListener("clip:refresh", () => {
+      update(clip);
+    });
+  }
 
   reduced.addEventListener("change", () => {
     for (const clip of clips) {

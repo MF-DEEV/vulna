@@ -1,4 +1,4 @@
-// Records a real session for the hero chart: starts the Halftone shop, runs
+// Records a real session for the CI section's chart: starts the Halftone shop, runs
 // `vulna run` with a scenario around drive.ts, and writes src/data/session.json.
 //
 //   VULNA_BIN=../target/release/vulna bun run record
