@@ -1,3 +1,8 @@
+import pauseIcon from "@tabler/icons/filled/player-pause.svg" with { type: "text" };
+import playIcon from "@tabler/icons/filled/player-play.svg" with { type: "text" };
+
+import { tidy } from "./icons.ts";
+
 // The recordings: each one shows its poster until it scrolls into view, and
 // only then loads its video. Clips marked data-autoplay play while in view;
 // the rest wait for their Play button. Everything waits for the button under
@@ -30,7 +35,6 @@ function nameOf(figure: HTMLElement): string {
 
 function label(clip: Clip): void {
   const playing = !clip.video.paused;
-  clip.button.textContent = playing ? "Pause" : "Play";
   clip.button.setAttribute(
     "aria-label",
     `${playing ? "Pause" : "Play"} the ${clip.name === "" ? "" : `${clip.name} `}recording`,
@@ -73,6 +77,10 @@ export function mountClips(root: ParentNode = document): void {
     const button = document.createElement("button");
     button.type = "button";
     button.className = "clip-toggle";
+    // An icon button of a fixed size: both icons are in it and one shows.
+    button.innerHTML =
+      tidy(pauseIcon).replace('class="icon"', 'class="icon pause"') +
+      tidy(playIcon).replace('class="icon"', 'class="icon play"');
     media.append(button);
     const clip: Clip = {
       figure,
