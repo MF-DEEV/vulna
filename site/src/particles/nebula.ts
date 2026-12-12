@@ -1,5 +1,5 @@
 // The sky behind the page: a dark nebula and faint stars, drawn in a shader
-// at half resolution (it is soft anyway) on a canvas fixed behind everything.
+// at low resolution (it is soft anyway) on a canvas fixed behind everything.
 // Each section has a sky of its own (presets.ts); between two sections the
 // two skies blend as the page scrolls.
 
@@ -45,7 +45,7 @@ float fbm(vec2 p) {
   float v = 0.0;
   float a = 0.5;
   mat2 m = mat2(1.6, 1.2, -1.2, 1.6);
-  for (int i = 0; i < 5; i++) {
+  for (int i = 0; i < 4; i++) {
     v += a * noise(p);
     p = m * p;
     a *= 0.5;
@@ -57,10 +57,9 @@ void main() {
   vec2 uv = gl_FragCoord.xy / uRes;
   float aspect = uRes.x / uRes.y;
   vec2 p = vec2(uv.x * aspect, uv.y) * 2.1 + uSeed + vec2(0.0, uDrift);
-  // Domain-warped noise: noise bent by noise bent by noise.
+  // Domain-warped noise: noise bent by noise.
   vec2 q = vec2(fbm(p + uTime * 0.012), fbm(p + vec2(5.2, 1.3) - uTime * 0.01));
-  vec2 r = vec2(fbm(p + uWarp * q + vec2(1.7, 9.2)), fbm(p + uWarp * q + vec2(8.3, 2.8)));
-  float n = fbm(p + uWarp * r);
+  float n = fbm(p + uWarp * 1.4 * q + vec2(1.7, 9.2));
 
   vec2 focus = vec2(uFocus.x * aspect, 1.0 - uFocus.y);
   float near = 1.0 - smoothstep(0.0, 0.95, distance(vec2(uv.x * aspect, uv.y), focus));
@@ -127,9 +126,18 @@ export interface Nebula {
   destroy(): void;
 }
 
+/** The sky is soft, so it is drawn small and scaled up: at most about 400,000 pixels. */
+export function skyScale(width: number, height: number): number {
+  return Math.min(0.5, Math.sqrt(400_000 / Math.max(1, width * height)));
+}
+
 export function createNebula(canvas: HTMLCanvasElement, base: Rgb): Nebula {
-  const scale = innerWidth < 760 ? 0.35 : 0.5;
-  const renderer = new Renderer({ canvas, dpr: scale, alpha: false, antialias: false });
+  const renderer = new Renderer({
+    canvas,
+    dpr: skyScale(innerWidth, innerHeight),
+    alpha: false,
+    antialias: false,
+  });
   const gl = renderer.gl;
   const u = {
     uRes: { value: [1, 1] },
@@ -147,6 +155,7 @@ export function createNebula(canvas: HTMLCanvasElement, base: Rgb): Nebula {
   const program = new Program(gl, { vertex: VERT, fragment: FRAG, uniforms: u, depthTest: false });
   const mesh = new Mesh(gl, { geometry: new Triangle(gl), program });
   const resize = () => {
+    renderer.dpr = skyScale(innerWidth, innerHeight);
     renderer.setSize(innerWidth, innerHeight);
     u.uRes.value = [gl.canvas.width, gl.canvas.height];
   };

@@ -2,13 +2,17 @@ import pauseIcon from "@tabler/icons/filled/player-pause.svg" with { type: "text
 import playIcon from "@tabler/icons/filled/player-play.svg" with { type: "text" };
 
 import { tidy } from "./icons.ts";
+import { pickSource } from "./sizes.ts";
 
 // The recordings: each one shows its poster until it scrolls into view, and
-// only then loads its video. Clips marked data-autoplay play while in view;
-// the rest wait for their Play button. Everything waits for the button under
-// prefers-reduced-motion, and a clip someone paused stays paused.
+// only then loads its video, at the size the screen needs (pickSource). Clips
+// marked data-autoplay play while in view; the rest wait for their Play
+// button. Everything waits for the button under prefers-reduced-motion, and a
+// clip someone paused stays paused.
 
 const reduced = matchMedia("(prefers-reduced-motion: reduce)");
+/** How long a clip has to stay in view before it loads and plays. */
+const SETTLE_MS = 280;
 
 interface Clip {
   figure: HTMLElement;
@@ -46,7 +50,15 @@ function label(clip: Clip): void {
 }
 
 function load(clip: Clip): void {
-  const src = clip.video.dataset["src"];
+  const poster = clip.figure.querySelector("img");
+  const src = pickSource(
+    clip.video.dataset["src"],
+    // dataset can't name this one: "-2x" keeps its dash as a key.
+    clip.video.getAttribute("data-src-2x") ?? undefined,
+    clip.figure.getBoundingClientRect().width,
+    window.devicePixelRatio || 1,
+    Number(poster?.getAttribute("width") ?? 1200),
+  );
   if (src !== undefined && clip.video.getAttribute("src") === null) {
     // A recording can skip its first seconds the first time it plays (data-start).
     const start = Number(clip.video.dataset["start"] ?? 0);
@@ -138,15 +150,31 @@ export function mountClips(root: ParentNode = document): void {
   };
 
   const byFigure = new Map(clips.map((c) => [c.figure, c]));
-  // A clip loads and plays once most of it shows; one that leaves the screen
-  // pauses, so only what's seen moves.
+  const settling = new Map<Clip, number>();
+  // A clip loads and plays once most of it has stayed on screen for a moment,
+  // so recordings that only fly past during a fast scroll never load or
+  // decode; one that leaves the screen pauses at once.
   const observer = new IntersectionObserver(
     (entries) => {
       for (const entry of entries) {
         const clip = byFigure.get(entry.target as HTMLElement);
         if (!clip) continue;
-        clip.seen = entry.intersectionRatio >= 0.4;
-        update(clip);
+        const seen = entry.intersectionRatio >= 0.4;
+        clearTimeout(settling.get(clip));
+        settling.delete(clip);
+        if (!seen) {
+          clip.seen = false;
+          update(clip);
+          continue;
+        }
+        settling.set(
+          clip,
+          window.setTimeout(() => {
+            settling.delete(clip);
+            clip.seen = true;
+            update(clip);
+          }, SETTLE_MS),
+        );
       }
     },
     { threshold: [0, 0.4] },
@@ -157,6 +185,17 @@ export function mountClips(root: ParentNode = document): void {
       update(clip);
     });
   }
+
+  // A hidden tab plays nothing, and picks up where it was when it comes back.
+  document.addEventListener("visibilitychange", () => {
+    for (const clip of clips) {
+      if (document.hidden) {
+        if (!clip.video.paused) clip.video.pause();
+      } else {
+        update(clip);
+      }
+    }
+  });
 
   reduced.addEventListener("change", () => {
     for (const clip of clips) {

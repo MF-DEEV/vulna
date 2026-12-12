@@ -7,7 +7,7 @@ import { cp, mkdir, rm } from "node:fs/promises";
 import { join } from "node:path";
 
 import { fillIcons, iconPath, iconsNamedIn, tidy } from "../src/icons.ts";
-import { type Preset, mediaNamedIn, renderPage } from "../src/render.ts";
+import { type Preset, jpegSize, mediaNamedIn, renderPage, withLargerMedia } from "../src/render.ts";
 import { type StoredSession, decode } from "../src/session.ts";
 
 const root = join(import.meta.dir, "..");
@@ -38,7 +38,21 @@ const icons = new Map<string, string>();
 for (const name of iconsNamedIn(rendered)) {
   icons.set(name, tidy(await Bun.file(join(root, "node_modules", iconPath(name))).text()));
 }
-const html = fillIcons(rendered, icons);
+// Posters' real widths, so each recording can offer its 2x version.
+const widths = new Map<string, number | null>();
+for (const m of rendered.matchAll(/\.\/media\/([\w.-]+)\.(?:jpg|mp4)/g)) {
+  for (const file of [`${m[1] ?? ""}.jpg`, `${m[1] ?? ""}@2x.jpg`]) {
+    if (widths.has(file)) continue;
+    const poster = Bun.file(join(MEDIA, file));
+    widths.set(
+      file,
+      (await poster.exists())
+        ? (jpegSize(new Uint8Array(await poster.arrayBuffer()))?.width ?? null)
+        : null,
+    );
+  }
+}
+const html = withLargerMedia(fillIcons(rendered, icons), (file) => widths.get(file) ?? null);
 const entry = join(src, "index.html");
 await Bun.write(entry, html);
 

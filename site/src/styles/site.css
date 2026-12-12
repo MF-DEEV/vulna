@@ -206,8 +206,9 @@ kbd {
   position: fixed;
   inset: 0 0 auto;
   z-index: var(--z-nav);
-  background: var(--top-bg);
-  backdrop-filter: blur(10px);
+  /* Opaque enough to read on, without a blur: blurring what scrolls under it
+     costs every frame. */
+  background: color-mix(in srgb, var(--bg) 94%, transparent);
   border-bottom: var(--hairline) solid color-mix(in srgb, var(--fg) 5%, transparent);
 }
 

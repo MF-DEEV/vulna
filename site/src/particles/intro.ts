@@ -36,16 +36,26 @@ function remember(): void {
   }
 }
 
-/** Shows the hero's recording, fading it in over the settled mosaic. */
+/** Keeps the hero's recording from loading and playing while nobody can see it. */
+function holdCover(scene: Scene): void {
+  const cover = scene.covers[0];
+  if (!cover) return;
+  cover.style.opacity = "0";
+  cover.setAttribute("data-dormant", "");
+  cover.dispatchEvent(new Event("clip:refresh"));
+}
+
+/** Shows the hero's recording, fading it in over the settled mosaic, and lets it play. */
 function revealCovers(scene: Scene): void {
   const cover = scene.covers[0];
   if (!cover) return;
+  cover.removeAttribute("data-dormant");
+  cover.dispatchEvent(new Event("clip:refresh"));
   cover.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 420, easing: "ease-out" });
 }
 
 /** The short version: the specks build the recording, nothing else moves. */
 function shortIntro(scene: Scene): void {
-  if (scene.covers[0]) scene.covers[0].style.opacity = "0";
   const start = performance.now() / 1000;
   const from = scene.scatter(0.5);
   let shown = false;
@@ -75,24 +85,31 @@ export async function playIntro(
   const html = document.documentElement;
   const root = document.querySelector<HTMLElement>("[data-intro]");
   const reduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
-  if (reduced || !root || !html.classList.contains("is-intro") || seen()) {
+  if (reduced) {
     html.classList.remove("is-intro");
-    if (!reduced) {
-      await Promise.race([scene.ready, new Promise((r) => setTimeout(r, 1200))]);
-      shortIntro(scene);
-    }
+    return;
+  }
+  // From here the hero's recording waits for the particles to build it.
+  holdCover(scene);
+  const bail = () => {
+    html.classList.remove("is-intro");
+    revealCovers(scene);
+    startScroll();
+  };
+  if (!root || !html.classList.contains("is-intro") || seen()) {
+    html.classList.remove("is-intro");
+    await Promise.race([scene.ready, new Promise((r) => setTimeout(r, 1200))]);
+    shortIntro(scene);
     return;
   }
   remember();
   stopScroll();
-  if (scene.covers[0]) scene.covers[0].style.opacity = "0";
 
   const veil = root.querySelector<HTMLElement>(".intro-veil");
   const holder = root.querySelector<HTMLElement>(".intro-lockup");
   const navLogo = document.querySelector<HTMLElement>(".brand .logo");
   if (!veil || !holder || !navLogo) {
-    html.classList.remove("is-intro");
-    startScroll();
+    bail();
     return;
   }
   holder.innerHTML = lockupSvg.replace(/<title>[^<]*<\/title>/, "");
@@ -100,8 +117,7 @@ export async function playIntro(
   const mark = svg?.querySelector(":scope > g");
   const word = svg?.querySelector<SVGPathElement>("path");
   if (!svg || !mark || !word) {
-    html.classList.remove("is-intro");
-    startScroll();
+    bail();
     return;
   }
   svg.setAttribute("aria-hidden", "true");
@@ -153,6 +169,7 @@ export async function playIntro(
   const finish = () => {
     if (done) return;
     done = true;
+    if (phase < 4) revealCovers(scene);
     scene.takeOver(null);
     html.classList.remove("is-intro");
     root.remove();

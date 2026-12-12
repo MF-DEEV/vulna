@@ -154,8 +154,21 @@ export interface Engine {
   destroy(): void;
 }
 
+/**
+ * Device pixels per CSS pixel for a full-window canvas: up to 1.5, but never
+ * more than about 3.2 million pixels in all, so a big, sharp screen doesn't
+ * cost four times what a laptop does. Never under 1.
+ */
+export function budgetDpr(width: number, height: number, ratio: number, max = 1.5): number {
+  const budget = 3_200_000;
+  const fit = Math.sqrt(budget / Math.max(1, width * height));
+  return Math.max(1, Math.min(max, ratio, fit));
+}
+
 export function createEngine(canvas: HTMLCanvasElement, count: number): Engine {
-  let dpr = sceneDpr(1.5);
+  // The watch on frame times lowers the ceiling; the window's size sets the rest.
+  let ceiling = 1.5;
+  let dpr = budgetDpr(innerWidth, innerHeight, sceneDpr(ceiling));
   const renderer = new Renderer({
     canvas,
     dpr,
@@ -232,6 +245,7 @@ export function createEngine(canvas: HTMLCanvasElement, count: number): Engine {
   };
 
   const resize = () => {
+    dpr = budgetDpr(innerWidth, innerHeight, sceneDpr(ceiling));
     renderer.dpr = dpr;
     renderer.setSize(innerWidth, innerHeight);
     u.uViewport.value = [innerWidth, innerHeight];
@@ -282,7 +296,7 @@ export function createEngine(canvas: HTMLCanvasElement, count: number): Engine {
         if (fps < 24) {
           slow++;
           if (dpr > 1) {
-            dpr = Math.max(1, dpr - 0.25);
+            ceiling = Math.max(1, dpr - 0.25);
             resize();
           } else if (slow >= 5) {
             fail();
