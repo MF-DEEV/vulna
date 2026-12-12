@@ -27,12 +27,13 @@ export function escape(text: string): string {
 
 const number = (n: number) => n.toLocaleString("en-GB");
 
-/** The built-in scenarios, as a row of chips naming each one. */
+/** The built-in scenarios, each with what it plays. */
 export function renderPresets(presets: readonly Preset[]): string {
   const items = presets.map(
-    (p) => `<li title="${escape(p.description)}"><code>${escape(p.id)}</code></li>`,
+    (p) =>
+      `<div><dt>${escape(p.name)} <code>${escape(p.id)}</code></dt><dd>${escape(p.description)}</dd></div>`,
   );
-  return `<ul class="chips presets" aria-label="Built-in scenarios">${items.join("")}</ul>`;
+  return `<div class="presets"><h3>The built-in scenarios</h3><dl>${items.join("")}</dl></div>`;
 }
 
 /** The totals row at the top of a Markdown report, as a row of figures. */
@@ -52,7 +53,7 @@ export function renderReport(markdown: string): string {
     .map((k) => [k, values[names.indexOf(k)]] as const)
     .filter((pair): pair is readonly [string, string] => pair[1] !== undefined);
   return `<dl class="stats">${picked
-    .map(([k, v]) => `<div><dt>${escape(k)}</dt><dd data-count>${escape(v)}</dd></div>`)
+    .map(([k, v]) => `<div><dt>${escape(k)}</dt><dd>${escape(v)}</dd></div>`)
     .join("")}</dl>`;
 }
 

@@ -15,8 +15,9 @@ const src = join(root, "src");
 const dist = join(root, "dist");
 /** The font files fonts.css names, preloaded ones first. */
 const FONTS = [
-  ["geist-sans", "geist-sans-latin-200-normal"],
+  ["unbounded", "unbounded-latin-500-normal"],
   ["geist-sans", "geist-sans-latin-400-normal"],
+  ["geist-sans", "geist-sans-latin-200-normal"],
   ["geist-sans", "geist-sans-latin-300-normal"],
   ["geist-sans", "geist-sans-latin-500-normal"],
   ["geist-mono", "geist-mono-latin-400-normal"],
@@ -73,7 +74,7 @@ const preview = [
   `<meta property="og:type" content="website">`,
   `<meta property="og:url" content="${SITE_URL}/">`,
   `<meta property="og:title" content="Vulna">`,
-  `<meta property="og:description" content="Break the API. Watch your app.">`,
+  `<meta property="og:description" content="See what your app does when its API fails.">`,
   `<meta property="og:image" content="${SITE_URL}/og.png">`,
   `<meta property="og:image:width" content="1200">`,
   `<meta property="og:image:height" content="630">`,

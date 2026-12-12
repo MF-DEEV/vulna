@@ -17,13 +17,15 @@
 
   --font-sans: var(--f-sans);
   --font-mono: var(--f-mono);
+  /* Headlines only: Unbounded, wide and round like the letters of the logo. */
+  --font-display: "Unbounded", var(--f-sans);
 
   --text-xs: 0.8125rem;
   --text-sm: 0.9375rem;
   --text-md: 1.0625rem;
   --text-lg: 1.25rem;
-  --text-xl: clamp(1.75rem, 1.25rem + 2vw, 2.6rem);
-  --text-hero: clamp(2.5rem, 1.5rem + 4.4vw, 4.6rem);
+  --text-xl: clamp(1.6rem, 1.1rem + 1.6vw, 2.4rem);
+  --text-hero: clamp(2.1rem, 1.2rem + 2.4vw, 3.35rem);
 
   --space-1: 0.25rem;
   --space-2: 0.5rem;
@@ -40,6 +42,10 @@
   --hairline: 1px;
   --target: 44px;
   --nav-height: 64px;
+  /* One corner for everything: buttons, recordings, code, the table. */
+  --radius: 4px;
+  --z-nav: 40;
+  --z-intro: 60;
 
   /* The hero chart, read by chart.ts. */
   --chart-text: 11px;
