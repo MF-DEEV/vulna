@@ -109,7 +109,14 @@ export interface Scene {
 export function stillPage(): void {
   document.documentElement.classList.add("no-gl");
   document.documentElement.classList.remove("is-intro");
-  for (const el of document.querySelectorAll<HTMLElement>("[data-cover]")) el.style.opacity = "";
+  document.querySelector("[data-intro]")?.remove();
+  for (const el of document.querySelectorAll<HTMLElement>("[data-cover]")) {
+    el.style.opacity = "";
+    el.removeAttribute("data-dormant");
+    el.dispatchEvent(new Event("clip:refresh"));
+  }
+  // Whatever was holding the page still (the opening) lets go.
+  document.dispatchEvent(new Event("scene:still"));
 }
 
 export function mountScene(root: HTMLElement): Scene | null {
@@ -294,6 +301,8 @@ export function mountScene(root: HTMLElement): Scene | null {
   };
 
   let override: ((time: number) => Frame | null) | null = null;
+  /** Something changed that the next frame must show, scroll or not. */
+  let dirty = true;
   // A module picked while its section holds the screen morphs on its own clock.
   let swap: { from: Shape; start: number } | null = null;
   let clock = 0;
@@ -304,6 +313,7 @@ export function mountScene(root: HTMLElement): Scene | null {
     if (id === moduleId || (!MODULE_ICONS[id] && id !== "error")) return;
     const before = shapeOf("module");
     moduleId = id;
+    dirty = true;
     if (!reduced.matches) swap = { from: before, start: clock };
   });
 
@@ -314,7 +324,11 @@ export function mountScene(root: HTMLElement): Scene | null {
   };
 
   let lastSky = "";
-  let skyTick = 0;
+  let lastSkyAt = 0;
+  let lastY = -1;
+  let lastMove = 0;
+  let frameNo = 0;
+  const opacities = new Map<HTMLElement, string>();
   const tick = (data: FrameData) => {
     if (stopped) return;
     clock = data.timestamp / 1000;
@@ -327,6 +341,7 @@ export function mountScene(root: HTMLElement): Scene | null {
         return;
       }
       override = null;
+      dirty = true;
     }
     if (!drag.on) {
       drag.vyaw *= 0.94;
@@ -337,6 +352,24 @@ export function mountScene(root: HTMLElement): Scene | null {
     if (!drag.on) drag.pitch *= 0.985;
 
     const y = scrollY;
+    if (y !== lastY) {
+      lastY = y;
+      lastMove = time;
+    }
+    // While the page scrolls, a morph runs or the logo is dragged, every
+    // frame is drawn, so the shapes stay pinned to the page. At rest only
+    // the slow idle motion is left, and half the frames are enough for it;
+    // with reduced motion nothing moves at rest, so nothing is drawn.
+    frameNo++;
+    const busy =
+      dirty ||
+      time - lastMove < 0.3 ||
+      swap !== null ||
+      drag.on ||
+      Math.abs(drag.vyaw) + Math.abs(drag.vpitch) > 1e-4;
+    if (!busy && (reduced.matches || frameNo % 2 === 1)) return;
+    dirty = false;
+
     let at = 0;
     while (at < slots.length - 1 && y >= (slots[at + 1]?.anchor ?? Infinity)) at++;
     const a = slots[at];
@@ -373,7 +406,11 @@ export function mountScene(root: HTMLElement): Scene | null {
     engine.draw(frameNow, reduced.matches ? 0 : time);
 
     slots.forEach((slot, i) => {
-      if (slot.cover) slot.cover.style.opacity = coverOpacity(i, at, t).toFixed(3);
+      if (!slot.cover) return;
+      const value = coverOpacity(i, at, t).toFixed(3);
+      if (opacities.get(slot.cover) === value) return;
+      opacities.set(slot.cover, value);
+      slot.cover.style.opacity = value;
     });
     drawSky(a.id, b.id, t, time);
   };
@@ -386,11 +423,13 @@ export function mountScene(root: HTMLElement): Scene | null {
   ) => {
     if (!from || !to) return;
     const key = `${from}:${to}:${t.toFixed(3)}`;
-    skyTick++;
-    // The sky only changes slowly: redraw when the blend moves, and now and then.
-    if (key === lastSky && skyTick % 4 !== 0) return;
-    if (key === lastSky && reduced.matches) return;
+    // The sky changes slowly: when the blend moves it is drawn up to 30 times
+    // a second, otherwise about 7 times, for the drifting clouds and stars.
+    const since = time - lastSkyAt;
+    if (key === lastSky && (reduced.matches || since < 0.15)) return;
+    if (key !== lastSky && since < 1 / 31) return;
     lastSky = key;
+    lastSkyAt = time;
     const sa = skies.get(from);
     const sb = skies.get(to);
     if (!sa || !sb) return;
@@ -408,10 +447,12 @@ export function mountScene(root: HTMLElement): Scene | null {
     }
     measure();
     lastSky = "";
+    dirty = true;
   };
   addEventListener("resize", onResize);
   new ResizeObserver(() => {
     measure();
+    dirty = true;
   }).observe(document.body);
   void document.fonts.ready.then(measure);
   measure();

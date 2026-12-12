@@ -3,6 +3,8 @@
 //   bun run record                 every scene
 //   bun run record rack monitor    the scenes named, or every scene whose name starts so
 //   bun run record --list          the scenes
+//   bun run record --reencode hero  the files again, from the last take's frames
+//   bun run record --reencode --web the same, but only the landing page's MP4s and posters
 //
 // Needs a release build of Vulna with the panel (VULNA_BIN, or
 // ../../target/release/vulna), Playwright's Chromium, ffmpeg, gifski, and vhs
@@ -13,7 +15,14 @@ import { join } from "node:path";
 import { type Browser, chromium } from "playwright-core";
 
 import { Director, installCursor } from "./lib/director.ts";
-import { MEDIA, Recorder, encodeConcat, reencodeTake, sideBySide } from "./lib/record.ts";
+import {
+  MEDIA,
+  Recorder,
+  encodeConcat,
+  reencodeSideBySide,
+  reencodeTake,
+  sideBySide,
+} from "./lib/record.ts";
 import type { PanelScene, Scene, TapeScene } from "./lib/scene.ts";
 import {
   DEFAULT_PORTS,
@@ -33,11 +42,15 @@ import { scenes } from "./scenes/index.ts";
 const argv = process.argv.slice(2);
 // --reencode turns the frames of the last take into media again, for tuning sizes.
 const reencode = argv.includes("--reencode");
+// --web leaves the README's GIFs alone and writes only the landing page's
+// MP4s and posters.
+const web = argv.includes("--web");
+const opts = { gif: !web };
 // --child records the one scene named, in this process. Without it, each scene
 // gets a process of its own, so one that hangs or crashes can't take the
 // browser or the ports of the next one with it.
 const child = argv.includes("--child");
-const FLAGS = ["--reencode", "--child", "--list"];
+const FLAGS = ["--reencode", "--web", "--child", "--list"];
 const unknown = argv.filter((a) => a.startsWith("-") && !FLAGS.includes(a));
 if (unknown.length > 0) {
   console.error(`unknown option ${unknown.join(", ")}; the options are ${FLAGS.join(", ")}`);
@@ -173,7 +186,7 @@ async function panelScene(scene: PanelScene): Promise<void> {
     if (main === undefined) throw new Error(`${scene.name} never started its recording`);
     await Promise.all(recs.map((r) => r.stop()));
     if (scene.panes === undefined) {
-      await main.encode(scene.output);
+      await main.encode(scene.output, opts);
     } else {
       const { clips, height } = scene.panes;
       const panes = recs.map((rec, i) => {
@@ -181,7 +194,7 @@ async function panelScene(scene: PanelScene): Promise<void> {
         if (clip === undefined) throw new Error(`${scene.name}: no clip for page ${String(i)}`);
         return { rec, clip };
       });
-      await sideBySide(scene.name, panes, height, scene.output);
+      await sideBySide(scene.name, panes, height, scene.output, opts);
     }
   } finally {
     await undoAll();
@@ -258,7 +271,15 @@ async function tapeScene(scene: TapeScene): Promise<void> {
       "vhs",
     );
     if ((await proc.exited) !== 0) throw new Error(`vhs ${scene.tape} failed`);
-    await encodeConcat(join(dir, `${scene.name}.mp4`), scene.name, scene.output, 1, true);
+    await encodeConcat(
+      join(dir, `${scene.name}.mp4`),
+      scene.name,
+      scene.output,
+      1,
+      true,
+      undefined,
+      opts,
+    );
   } finally {
     await undoAll();
   }
@@ -307,14 +328,12 @@ for (const scene of picked) {
     if (reencode) {
       if (scene.kind === "tape") {
         const input = join(OUT, "tapes", `${scene.name}.mp4`);
-        await encodeConcat(input, scene.name, scene.output, 1, true);
+        await encodeConcat(input, scene.name, scene.output, 1, true, undefined, opts);
       } else if (scene.panes !== undefined) {
-        const out = { ...scene.output };
-        delete out.clip;
-        const input = join(OUT, "frames", scene.name, "joined.mp4");
-        await encodeConcat(input, scene.name, out, 1, true);
+        const { clips, height } = scene.panes;
+        await reencodeSideBySide(scene.name, clips, height, scene.output, opts);
       } else {
-        await reencodeTake(scene.name, scene.output);
+        await reencodeTake(scene.name, scene.output, opts);
       }
     } else {
       await (scene.kind === "panel" ? panelScene(scene) : tapeScene(scene));

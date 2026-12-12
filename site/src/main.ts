@@ -16,6 +16,10 @@ function need(selector: string): HTMLElement {
 }
 
 const scroller = mountScroll();
+// If the particles give up (no WebGL, or too slow), scrolling never stays stopped.
+document.addEventListener("scene:still", () => {
+  scroller.start();
+});
 const scene = mountScene(document.body);
 if (scene) {
   void playIntro(

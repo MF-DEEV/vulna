@@ -1,6 +1,6 @@
 # The README's recordings
 
-Every GIF in the [README](../../README.md) is a take of the real panel or the real terminal, recorded by a scene in [`scripts/demos`](../../scripts/demos). Each scene writes three files here: `<scene>.gif` for the README, `<scene>.mp4` (H.264) for the landing page, and `<scene>.jpg`, a poster frame.
+Every GIF in the [README](../../README.md) is a take of the real panel or the real terminal, recorded by a scene in [`scripts/demos`](../../scripts/demos). Panel scenes are captured at twice the page's size. Each scene writes these files here: `<scene>.gif` for the README; for the landing page, `<scene>.mp4` (H.264) at the scene's width and `<scene>@2x.mp4` twice as wide, which the page loads only on screens that show the recording bigger than the first one is; and the posters `<scene>.jpg` and `<scene>@2x.jpg`, taken straight from the take.
 
 When a feature changes, update its README section and record its scene again.
 
@@ -25,6 +25,7 @@ bun run record                  # all of them
 bun run record rack-add         # one scene
 bun run record device           # every scene whose name starts with device-
 bun run record --reencode hero  # make the files again from the last take's frames
+bun run record --reencode --web # the same for every scene, but only the MP4s and posters
 ```
 
 Each scene starts the test shop and a fresh Vulna on ports 19400 to 19411 (`tour` starts `vulna --demo` on its own instead, and `ci-playwright` uses 19420 to 19422 and 19430 to 19431), so a Vulna on the default ports keeps running. `DEMO_PORT_BASE=19500` moves the panel scenes to 19500 and up; the terminal scenes type out 19400 and refuse to run with it set. A scene stops when something already answers on its ports, instead of driving it. A scene that needs the shop's traffic sends real requests through the proxy while it records. The Android scene boots the emulator headless on ports 19454 and 19455 with a private adb server on 19437 and shuts both down afterwards, also after Ctrl-C. The iOS scene creates an iPhone simulator and deletes it afterwards, or uses the one `DEMO_IOS_UDID` names, and shuts it down again only if it booted it. Takes and frames go to `scripts/demos/out`, which git ignores.

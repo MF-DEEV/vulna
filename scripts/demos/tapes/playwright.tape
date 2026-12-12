@@ -2,10 +2,10 @@
 # attach to the Vulna that vulna run starts, and the run writes its report.
 Output "ci-playwright.mp4"
 Set Shell zsh
-Set FontSize 15
-Set Width 1240
-Set Height 720
-Set Padding 24
+Set FontSize 30
+Set Width 2480
+Set Height 1440
+Set Padding 48
 Set TypingSpeed 25ms
 Set PlaybackSpeed 1.5
 Set Theme { "background": "#111317", "foreground": "#d7dde5", "cursor": "#5ee6eb", "black": "#1b1e23", "red": "#ff6b4a", "green": "#9be37b", "yellow": "#e6e36b", "blue": "#6bb8ff", "magenta": "#c79bff", "cyan": "#5ee6eb", "white": "#d7dde5", "brightBlack": "#6b7380", "brightRed": "#ff8a6e", "brightGreen": "#b6f09a", "brightYellow": "#f0ee8f", "brightBlue": "#8ccaff", "brightMagenta": "#d7b6ff", "brightCyan": "#8ff0f3", "brightWhite": "#ffffff" }

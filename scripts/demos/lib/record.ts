@@ -1,6 +1,7 @@
 // Records a page with the DevTools screencast (every frame Chromium paints,
-// with its time), then turns the frames into a GIF for the README, an MP4 for
-// the landing page and a poster frame.
+// with its time), then turns the frames into a GIF for the README, MP4s for
+// the landing page (one at the output width and one twice as wide, for big
+// and high-density screens) and poster frames at both sizes.
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
@@ -147,9 +148,9 @@ export class Recorder {
     };
   }
 
-  /** Writes `<name>.gif`, `<name>.mp4` and `<name>.jpg` into docs/media. */
-  async encode(out: Output): Promise<void> {
-    await encodeConcat(await this.list(), this.name, out, this.scale, false, this.frameSize);
+  /** Writes the take's files into docs/media (see encodeConcat). */
+  async encode(out: Output, opts: EncodeOptions = {}): Promise<void> {
+    await encodeConcat(await this.list(), this.name, out, this.scale, false, this.frameSize, opts);
   }
 }
 
@@ -158,27 +159,68 @@ export interface Pane {
   clip: Clip;
 }
 
+/** A take's frames as ffmpeg reads them, with the size they were captured at. */
+interface Take {
+  list: string;
+  scale: number;
+  frame: { width: number; height: number };
+  clip: Clip;
+}
+
+/** What encodeConcat writes besides the MP4s and posters. */
+export interface EncodeOptions {
+  /** The README's GIF. Off leaves the GIF that is there alone. */
+  gif?: boolean;
+}
+
 /**
  * Puts two takes recorded at the same time next to each other, at the same
  * height, and encodes them as one: `<name>.mp4` and the rest.
  */
-export async function sideBySide(name: string, panes: Pane[], height: number, out: Output) {
+export async function sideBySide(
+  name: string,
+  panes: Pane[],
+  height: number,
+  out: Output,
+  opts: EncodeOptions = {},
+) {
+  const takes: Take[] = [];
+  for (const pane of panes) {
+    takes.push({
+      list: await pane.rec.list(),
+      scale: pane.rec.pixelRatio,
+      frame: pane.rec.frameSize,
+      clip: pane.clip,
+    });
+  }
+  await joinTakes(name, takes, height, out, opts);
+}
+
+async function joinTakes(
+  name: string,
+  takes: Take[],
+  height: number,
+  out: Output,
+  opts: EncodeOptions,
+): Promise<void> {
   const dir = join(OUT, "frames", name);
   await mkdir(dir, { recursive: true });
   const inputs: string[] = [];
   const chains: string[] = [];
-  for (const [i, pane] of panes.entries()) {
-    inputs.push("-f", "concat", "-safe", "0", "-i", await pane.rec.list());
-    const c = pane.clip;
-    const px = (n: number) => String(Math.round(n * pane.rec.pixelRatio));
-    const { width, height: tall } = pane.rec.frameSize;
+  // Joined at the takes' own pixel density, so the 2x MP4 has the pixels it needs.
+  const tall = Math.round(height * Math.min(...takes.map((t) => t.scale)));
+  for (const [i, take] of takes.entries()) {
+    inputs.push("-f", "concat", "-safe", "0", "-i", take.list);
+    const c = take.clip;
+    const px = (n: number) => String(Math.round(n * take.scale));
+    const { width, height: frameHeight } = take.frame;
     // A frame Chromium sent mid-resize can have another size; bring it in line.
     chains.push(
-      `[${String(i)}:v]fps=24,scale=${String(width)}:${String(tall)},crop=${px(c.width)}:${px(c.height)}:${px(c.x)}:${px(c.y)},scale=-2:${String(height)}:flags=lanczos[v${String(i)}]`,
+      `[${String(i)}:v]fps=24,scale=${String(width)}:${String(frameHeight)},crop=${px(c.width)}:${px(c.height)}:${px(c.x)}:${px(c.y)},scale=-2:${String(tall)}:flags=lanczos[v${String(i)}]`,
     );
   }
   const joined = join(dir, "joined.mp4");
-  const labels = panes.map((_, i) => `[v${String(i)}]`).join("");
+  const labels = takes.map((_, i) => `[v${String(i)}]`).join("");
   await run([
     "ffmpeg",
     "-y",
@@ -186,7 +228,7 @@ export async function sideBySide(name: string, panes: Pane[], height: number, ou
     "error",
     ...inputs,
     "-filter_complex",
-    `${chains.join(";")};${labels}hstack=inputs=${String(panes.length)}:shortest=1,format=yuv420p[out]`,
+    `${chains.join(";")};${labels}hstack=inputs=${String(takes.length)}:shortest=1,format=yuv420p[out]`,
     "-map",
     "[out]",
     "-c:v",
@@ -199,17 +241,45 @@ export async function sideBySide(name: string, panes: Pane[], height: number, ou
   ]);
   const whole: Output = { ...out };
   delete whole.clip;
-  await encodeConcat(joined, name, whole, 1, true);
+  await encodeConcat(joined, name, whole, 1, true, undefined, opts);
 }
 
-/** Encodes the frames of a scene's last take again, as its recording did. */
-export async function reencodeTake(name: string, out: Output): Promise<void> {
+async function takeOf(name: string, clip: Clip): Promise<Take> {
   const dir = join(OUT, "frames", name);
   const take = JSON.parse(await readFile(join(dir, "take.json"), "utf8")) as {
     scale: number;
     frame: { width: number; height: number };
   };
-  await encodeConcat(join(dir, "list.txt"), name, out, take.scale, false, take.frame);
+  return { list: join(dir, "list.txt"), scale: take.scale, frame: take.frame, clip };
+}
+
+/** Encodes the frames of a scene's last take again, as its recording did. */
+export async function reencodeTake(
+  name: string,
+  out: Output,
+  opts: EncodeOptions = {},
+): Promise<void> {
+  const dir = join(OUT, "frames", name);
+  const take = JSON.parse(await readFile(join(dir, "take.json"), "utf8")) as {
+    scale: number;
+    frame: { width: number; height: number };
+  };
+  await encodeConcat(join(dir, "list.txt"), name, out, take.scale, false, take.frame, opts);
+}
+
+/** Joins and encodes the last take of a side-by-side scene again, from its frames. */
+export async function reencodeSideBySide(
+  name: string,
+  clips: Clip[],
+  height: number,
+  out: Output,
+  opts: EncodeOptions = {},
+): Promise<void> {
+  const takes: Take[] = [];
+  for (const [i, clip] of clips.entries()) {
+    takes.push(await takeOf(i === 0 ? name : `${name}-${String(i)}`, clip));
+  }
+  await joinTakes(name, takes, height, out, opts);
 }
 
 async function run(cmd: string[]): Promise<void> {
@@ -219,6 +289,7 @@ async function run(cmd: string[]): Promise<void> {
   if ((await proc.exited) !== 0) throw new Error(`${cmd[0] ?? ""} failed:\n${err.slice(-2000)}`);
 }
 
+/** Scales every frame to the take's size, then keeps the clip, in pixels of the take. */
 function cropFilter(out: Output, scale: number, frame?: { width: number; height: number }): string {
   const parts: string[] = [];
   if (frame !== undefined) parts.push(`scale=${String(frame.width)}:${String(frame.height)}`);
@@ -227,12 +298,49 @@ function cropFilter(out: Output, scale: number, frame?: { width: number; height:
     const px = (n: number) => String(Math.round(n * scale));
     parts.push(`crop=${px(c.width)}:${px(c.height)}:${px(c.x)}:${px(c.y)}`);
   }
-  parts.push(`scale=${String(out.width)}:-2:flags=lanczos`);
-  if (out.speed !== undefined && out.speed !== 1) parts.push(`setpts=PTS/${String(out.speed)}`);
-  return parts.join(",");
+  return parts.length === 0 ? "null" : parts.join(",");
 }
 
-/** Encodes a concat list (or any video ffmpeg reads) into the three outputs. */
+/** How wide the source is once cropped, in pixels. */
+async function sourceWidth(
+  input: string,
+  out: Output,
+  scale: number,
+  inputIsVideo: boolean,
+  frame?: { width: number; height: number },
+): Promise<number> {
+  if (out.clip !== undefined) return Math.round(out.clip.width * scale);
+  if (frame !== undefined) return frame.width;
+  if (!inputIsVideo) return out.width;
+  const proc = Bun.spawn(
+    [
+      "ffprobe",
+      "-v",
+      "error",
+      "-select_streams",
+      "v:0",
+      "-show_entries",
+      "stream=width",
+      "-of",
+      "csv=p=0",
+      input,
+    ],
+    { stdout: "pipe", stderr: "ignore" },
+  );
+  const text = await new Response(proc.stdout).text();
+  await proc.exited;
+  return Number(text.trim()) || out.width;
+}
+
+/** Even, so H.264 takes it. */
+const even = (n: number) => Math.floor(n / 2) * 2;
+
+/**
+ * Encodes a concat list (or any video ffmpeg reads) into the outputs:
+ * `<name>.mp4` at the output width, `<name>@2x.mp4` twice as wide when the
+ * source has the pixels for it, `<name>.jpg` and `<name>@2x.jpg` posters, and
+ * the README's `<name>.gif` unless `opts.gif` is false.
+ */
 export async function encodeConcat(
   input: string,
   name: string,
@@ -240,83 +348,109 @@ export async function encodeConcat(
   scale = 1,
   inputIsVideo = false,
   frame?: { width: number; height: number },
+  opts: EncodeOptions = {},
 ): Promise<void> {
   await mkdir(MEDIA, { recursive: true });
   const fps = out.fps ?? 12;
   const vfps = Math.min(24, fps * 2);
+  const speed = out.speed ?? 1;
   const work = join(OUT, "encode", name);
   await rm(work, { recursive: true, force: true });
   await mkdir(work, { recursive: true });
   const src = inputIsVideo ? ["-i", input] : ["-f", "concat", "-safe", "0", "-i", input];
   const crop = cropFilter(out, scale, frame);
+  const pace = speed === 1 ? "" : `,setpts=PTS/${String(speed)}`;
+  const wide = even(
+    Math.min(out.width * 2, await sourceWidth(input, out, scale, inputIsVideo, frame)),
+  );
+  // A 2x file only when it has a third more pixels than the 1x one to show.
+  const sizes: [string, number, number][] = [[name, out.width, 22]];
+  if (wide >= out.width * 1.3) sizes.push([`${name}@2x`, wide, 24]);
 
-  await run([
-    "ffmpeg",
-    "-y",
-    "-loglevel",
-    "error",
-    ...src,
-    "-vf",
-    `fps=${String(vfps)},${crop},format=yuv420p`,
-    "-c:v",
-    "libx264",
-    "-preset",
-    "slow",
-    "-crf",
-    "29",
-    "-tune",
-    "animation",
-    "-movflags",
-    "+faststart",
-    "-an",
-    join(work, `${name}.mp4`),
-  ]);
+  for (const [file, width, crf] of sizes) {
+    await run([
+      "ffmpeg",
+      "-y",
+      "-loglevel",
+      "error",
+      ...src,
+      "-vf",
+      `fps=${String(vfps)},${crop},scale=${String(width)}:-2:flags=lanczos${pace},format=yuv420p`,
+      "-c:v",
+      "libx264",
+      "-preset",
+      "slow",
+      "-crf",
+      String(crf),
+      "-tune",
+      "animation",
+      "-movflags",
+      "+faststart",
+      "-an",
+      join(work, `${file}.mp4`),
+    ]);
+  }
 
-  await run([
-    "ffmpeg",
-    "-y",
-    "-loglevel",
-    "error",
-    ...src,
-    "-vf",
-    `fps=${String(fps)},${crop}`,
-    join(work, "f%05d.png"),
-  ]);
-  const glob = new Bun.Glob("f*.png");
-  const pngs = (await Array.fromAsync(glob.scan({ cwd: work, absolute: true }))).sort();
-  await run([
-    "gifski",
-    "--quiet",
-    "--fps",
-    String(fps),
-    "--quality",
-    String(out.quality ?? 80),
-    "--motion-quality",
-    String(out.motion ?? 70),
-    "--lossy-quality",
-    String(out.lossy ?? 50),
-    "--width",
-    String(out.width),
-    "-o",
-    join(work, `${name}.gif`),
-    ...pngs,
-  ]);
+  // The poster comes straight from the source, not from a compressed file,
+  // `out.poster` seconds into the take as it was recorded.
+  const at = Math.max(0, Math.round((out.poster ?? 1) * vfps));
+  for (const [file, width] of sizes) {
+    await run([
+      "ffmpeg",
+      "-y",
+      "-loglevel",
+      "error",
+      ...src,
+      "-vf",
+      `fps=${String(vfps)},select='eq(n,${String(at)})',${crop},scale=${String(width)}:-2:flags=lanczos`,
+      "-frames:v",
+      "1",
+      "-q:v",
+      "3",
+      join(work, `${file}.jpg`),
+    ]);
+  }
 
-  const posterIndex = Math.min(pngs.length - 1, Math.round((out.poster ?? 1) * fps));
-  await run([
-    "ffmpeg",
-    "-y",
-    "-loglevel",
-    "error",
-    "-i",
-    pngs[posterIndex] ?? pngs[0] ?? "",
-    "-q:v",
-    "6",
-    join(work, `${name}.jpg`),
-  ]);
-  // All three land together, so a failed encode leaves the last take whole.
-  for (const ext of ["mp4", "gif", "jpg"]) {
-    await rename(join(work, `${name}.${ext}`), join(MEDIA, `${name}.${ext}`));
+  const gif = opts.gif !== false;
+  if (gif) {
+    await run([
+      "ffmpeg",
+      "-y",
+      "-loglevel",
+      "error",
+      ...src,
+      "-vf",
+      `fps=${String(fps)},${crop},scale=${String(out.width)}:-2:flags=lanczos${pace}`,
+      join(work, "f%05d.png"),
+    ]);
+    const glob = new Bun.Glob("f*.png");
+    const pngs = (await Array.fromAsync(glob.scan({ cwd: work, absolute: true }))).sort();
+    await run([
+      "gifski",
+      "--quiet",
+      "--fps",
+      String(fps),
+      "--quality",
+      String(out.quality ?? 80),
+      "--motion-quality",
+      String(out.motion ?? 70),
+      "--lossy-quality",
+      String(out.lossy ?? 50),
+      "--width",
+      String(out.width),
+      "-o",
+      join(work, `${name}.gif`),
+      ...pngs,
+    ]);
+  }
+  // Everything lands together, so a failed encode leaves the last take whole.
+  const files = sizes.flatMap(([file]) => [`${file}.mp4`, `${file}.jpg`]);
+  if (gif) files.push(`${name}.gif`);
+  for (const file of files) await rename(join(work, file), join(MEDIA, file));
+  // A take too small for a 2x file leaves none behind from an earlier one.
+  if (sizes.length === 1) {
+    await rm(join(MEDIA, `${name}@2x.mp4`), { force: true });
+    await rm(join(MEDIA, `${name}@2x.jpg`), { force: true });
   }
   await rm(work, { recursive: true, force: true });
 }
