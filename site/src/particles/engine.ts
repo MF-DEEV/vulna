@@ -351,6 +351,16 @@ export function rotation(axis: readonly [number, number, number], angle: number)
   ];
 }
 
+/**
+ * How fast a dragged shape turns for a pointer move of `dx`, `dy` CSS pixels:
+ * the side facing the viewer follows the pointer. Screen y grows downwards,
+ * so a turn about x by a positive angle lifts the front, and dragging down
+ * needs a negative one.
+ */
+export function dragTurn(dx: number, dy: number): { yaw: number; pitch: number } {
+  return { yaw: dx * 0.008, pitch: -dy * 0.006 };
+}
+
 /** `a` then `b`: the rotation that applies `a` first. */
 export function multiply(b: Mat3, a: Mat3): Mat3 {
   const out = new Array<number>(9).fill(0) as Mat3;

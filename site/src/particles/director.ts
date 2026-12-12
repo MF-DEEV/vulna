@@ -27,6 +27,7 @@ import {
   type Mat3,
   type Placement,
   createEngine,
+  dragTurn,
   multiply,
   rotation,
 } from "./engine.ts";
@@ -249,8 +250,9 @@ export function mountScene(root: HTMLElement): Scene | null {
     });
     saturnSlot.addEventListener("pointermove", (ev) => {
       if (!drag.on) return;
-      drag.vyaw = (ev.clientX - drag.x) * 0.008;
-      drag.vpitch = (ev.clientY - drag.y) * 0.006;
+      const turn = dragTurn(ev.clientX - drag.x, ev.clientY - drag.y);
+      drag.vyaw = turn.yaw;
+      drag.vpitch = turn.pitch;
       drag.x = ev.clientX;
       drag.y = ev.clientY;
     });
