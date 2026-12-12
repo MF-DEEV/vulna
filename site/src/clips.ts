@@ -48,6 +48,17 @@ function label(clip: Clip): void {
 function load(clip: Clip): void {
   const src = clip.video.dataset["src"];
   if (src !== undefined && clip.video.getAttribute("src") === null) {
+    // A recording can skip its first seconds the first time it plays (data-start).
+    const start = Number(clip.video.dataset["start"] ?? 0);
+    if (start > 0) {
+      clip.video.addEventListener(
+        "loadedmetadata",
+        () => {
+          clip.video.currentTime = start;
+        },
+        { once: true },
+      );
+    }
     clip.video.src = src;
   }
 }

@@ -1,9 +1,10 @@
-import { mountBackdrop } from "./backdrop.ts";
 import { mountChart } from "./chart.ts";
 import { mountClips } from "./clips.ts";
 import data from "./data/session.json";
-import { mountFlow } from "./flow.ts";
 import { mountMotion } from "./motion.ts";
+import { mountScene } from "./particles/director.ts";
+import { playIntro } from "./particles/intro.ts";
+import { mountScroll } from "./scroll.ts";
 import { type StoredSession, decode } from "./session.ts";
 import { mountShowcase } from "./showcase.ts";
 import { mountTabs } from "./tabs.ts";
@@ -12,6 +13,22 @@ function need(selector: string): HTMLElement {
   const el = document.querySelector<HTMLElement>(selector);
   if (!el) throw new Error(`missing ${selector}`);
   return el;
+}
+
+const scroller = mountScroll();
+const scene = mountScene(document.body);
+if (scene) {
+  void playIntro(
+    scene,
+    () => {
+      scroller.stop();
+    },
+    () => {
+      scroller.start();
+    },
+  );
+} else {
+  document.documentElement.classList.remove("is-intro");
 }
 
 mountChart(decode(data as unknown as StoredSession), {
@@ -23,11 +40,6 @@ mountChart(decode(data as unknown as StoredSession), {
   phase: need('[data-readout="phase"]'),
   announcer: need("[data-chart-announcer]"),
 });
-
-const backdrop = document.querySelector<HTMLElement>("[data-backdrop]");
-if (backdrop) mountBackdrop(backdrop);
-const flow = document.querySelector<HTMLElement>("[data-flow]");
-if (flow) mountFlow(flow);
 mountTabs();
 mountShowcase();
 mountClips();
@@ -90,4 +102,23 @@ for (const wrap of document.querySelectorAll<HTMLElement>(".table-wrap")) {
   };
   box.addEventListener("scroll", check, { passive: true });
   new ResizeObserver(check).observe(box);
+}
+
+// The comparison shows its five main rows; the button shows the rest. Without
+// this script every row shows.
+const table = document.querySelector<HTMLElement>("[data-compare]");
+const moreRows = document.querySelector<HTMLButtonElement>("[data-more-rows]");
+if (table && moreRows) {
+  const label = moreRows.querySelector("span");
+  const extra = [...table.querySelectorAll<HTMLElement>("tr.extra")];
+  const set = (open: boolean) => {
+    for (const row of extra) row.hidden = !open;
+    moreRows.setAttribute("aria-expanded", String(open));
+    if (label) label.textContent = open ? "Show fewer rows" : "Show three more rows";
+  };
+  moreRows.hidden = false;
+  set(false);
+  moreRows.addEventListener("click", () => {
+    set(moreRows.getAttribute("aria-expanded") !== "true");
+  });
 }

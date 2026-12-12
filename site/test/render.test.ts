@@ -13,18 +13,18 @@ describe("render", () => {
     expect(escape(`<a href="x">&</a>`)).toBe("&lt;a href=&quot;x&quot;&gt;&amp;&lt;/a&gt;");
   });
 
-  test("names every built-in scenario in a chip, with its description", () => {
+  test("lists every built-in scenario with its name and what it plays", () => {
     const html = renderPresets(presets);
-    expect(html.match(/<li /g)).toHaveLength(5);
-    expect(html).toContain("<code>preset:subway-tunnel</code>");
-    expect(html).toContain('title="');
+    expect(html.match(/<dt>/g)).toHaveLength(5);
+    expect(html).toContain("Subway tunnel <code>preset:subway-tunnel</code>");
+    expect(html).toContain("<dd>30 s of a good connection");
   });
 
   test("takes the totals row from the Markdown report", () => {
     const html = renderReport(report);
     expect(html).toContain("<dt>Requests</dt>");
-    expect(html.match(/<dd data-count>/g)).toHaveLength(6);
-    expect(html).toContain("<dd data-count>1868</dd>");
+    expect(html.match(/<dd>/g)).toHaveLength(6);
+    expect(html).toContain("<dd>1868</dd>");
     expect(renderReport("no table here")).toBe("");
   });
 
