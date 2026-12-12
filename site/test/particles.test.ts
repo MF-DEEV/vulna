@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 
 import presets from "../src/data/presets.json";
-import { IDENTITY, multiply, rotation } from "../src/particles/engine.ts";
+import { IDENTITY, dragTurn, multiply, rotation } from "../src/particles/engine.ts";
 import { blendSky, resolveSky } from "../src/particles/nebula.ts";
 import { LOOKS, SECTIONS } from "../src/particles/presets.ts";
 import {
@@ -242,5 +242,20 @@ describe("rotations", () => {
     // Column-major: the first column is where x goes.
     expect(m[0]).toBeCloseTo(0, 6);
     expect(m[2]).toBeCloseTo(-1, 6);
+  });
+
+  test("dragging the logo moves its front the way the pointer goes", () => {
+    // The point of the sphere facing the viewer, in the page's space (y down).
+    const front = [0, 0, 1] as const;
+    const apply = (m: readonly number[]) => [
+      (m[0] ?? 0) * front[0] + (m[3] ?? 0) * front[1] + (m[6] ?? 0) * front[2],
+      (m[1] ?? 0) * front[0] + (m[4] ?? 0) * front[1] + (m[7] ?? 0) * front[2],
+    ];
+    const down = dragTurn(0, 40);
+    const [, y] = apply(rotation([1, 0, 0], down.pitch));
+    expect(y).toBeGreaterThan(0);
+    const right = dragTurn(40, 0);
+    const [x] = apply(rotation([0, 1, 0], right.yaw));
+    expect(x).toBeGreaterThan(0);
   });
 });
