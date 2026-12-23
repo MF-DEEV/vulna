@@ -71,3 +71,24 @@ Each scene starts the test shop and a fresh Vulna on ports 19400 to 19411 (`tour
 Scenes live in `scripts/demos/scenes/`, one file per part of the panel, and the tapes in `scripts/demos/tapes/`. A scene is a Playwright script that clicks, drags and types like a person, with a pointer drawn into the page, while the DevTools screencast records every frame Chromium paints. `lib/record.ts` turns the frames into the three files: the GIF at 7 to 12 frames a second through gifski, the MP4 at twice that. A scene's `speed` plays a long take faster, so every loop stays around 12 seconds; the files land in `docs/media` only once all three are encoded.
 
 The Detox helper has no scene: it needs a React Native app, which this repo doesn't have yet.
+
+## The film
+
+The film at the top of the README is attached to [issue 71](https://github.com/MF-DEEV/vulna/issues/71), because GitHub plays a video in a README only when it was uploaded as an attachment. It isn't a scene of `scripts/demos`: it was cut together from recordings of the real panel, a real `vulna run` and the real [Jellyfin](https://jellyfin.org) web app behind Vulna, with drawings around them. It has no sound.
+
+It shows a phone with a movie app, and Vulna between the app and its server. Vulna slows the answers down, weakens the signal, makes the server fail, leaves requests unanswered, cuts answers off, takes the network away and garbles the data, and the phone shows what the app does each time. Then come the Monitor, the Rack, the Device view, a subway ride on the Scenarios timeline and `vulna run` around a test command.
+
+Jellyfin isn't affiliated with Vulna, and the logos in the first seconds belong to their projects. The movies on the phone are open movies by the Blender Foundation. Their posters, and a few seconds of Big Buck Bunny, were scaled, cropped and, where the film breaks them, cut up:
+
+| Movie                     | Author                                    | License                                                   | Source                                                                                         |
+| ------------------------- | ----------------------------------------- | --------------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
+| Big Buck Bunny, clip      | Blender Foundation                        | [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/) | [download.blender.org](https://download.blender.org/demo/movies/BBB/)                          |
+| Big Buck Bunny, poster    | Blender Foundation                        | [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/) | [Wikimedia Commons](https://commons.wikimedia.org/wiki/File:Big_buck_bunny_poster_big.jpg)     |
+| Charge, poster            | Blender Studio                            | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) | [Wikimedia Commons](https://commons.wikimedia.org/wiki/File:Charge-movie_poster.jpg)           |
+| Coffee Run, poster        | Hjalti Hjalmarsson                        | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) | [Wikimedia Commons](https://commons.wikimedia.org/wiki/File:Coffee_Run-movie_poster.png)       |
+| Cosmos Laundromat, poster | Andy Goralczyk and the Blender Foundation | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) | [Wikimedia Commons](https://commons.wikimedia.org/wiki/File:CosmosLaundromatPoster.jpg)        |
+| Sintel, poster            | Blender Foundation                        | [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/) | [Wikimedia Commons](https://commons.wikimedia.org/wiki/File:Sintel_poster.jpg)                 |
+| Spring, poster            | Blender Foundation                        | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) | [Wikimedia Commons](https://commons.wikimedia.org/wiki/File:Spring2019AlphaPosterBlender.jpg)  |
+| Sprite Fright, poster     | Blender Studio                            | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) | [Wikimedia Commons](https://commons.wikimedia.org/wiki/File:Sprite_Fright-movie_poster.jpg)    |
+| Tears of Steel, poster    | Blender Foundation                        | [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/) | [Wikimedia Commons](https://commons.wikimedia.org/wiki/File:Tos-poster.png)                    |
+| The Daily Dweebs, poster  | Hjalti Hjalmarsson                        | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) | [Wikimedia Commons](https://commons.wikimedia.org/wiki/File:The_Daily_Dweebs-movie_poster.png) |
