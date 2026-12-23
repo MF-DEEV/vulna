@@ -2,11 +2,17 @@ name: Release
 
 # A `v*` tag builds the binaries and attaches them to a draft GitHub release.
 # Running the workflow by hand builds the same archives as a dry run: they are
-# kept as workflow artifacts and nothing is released.
+# kept as workflow artifacts and nothing is released. Run by hand on a tag with
+# "attach" ticked, it adds the archives that tag's release doesn't have yet.
 on:
   push:
     tags: ["v*"]
   workflow_dispatch:
+    inputs:
+      attach:
+        description: Attach the archives to this tag's release (pick a tag above)
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -17,6 +23,7 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+  RELEASING: ${{ startsWith(github.ref, 'refs/tags/v') && (github.event_name == 'push' || inputs.attach) }}
 
 jobs:
   check:
@@ -25,7 +32,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - name: The tag matches the crates' version
-        if: github.event_name == 'push'
+        if: env.RELEASING == 'true'
         shell: bash
         run: |
           version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
@@ -99,7 +106,7 @@ jobs:
         shell: bash
         run: |
           name="vulna-${GITHUB_REF_NAME#v}-${{ matrix.target }}"
-          if [ "$GITHUB_EVENT_NAME" != push ]; then
+          if [ "$RELEASING" != true ]; then
             name="vulna-dry-run-${GITHUB_SHA::7}-${{ matrix.target }}"
           fi
           mkdir -p "dist/$name"
@@ -124,8 +131,8 @@ jobs:
   release:
     name: Draft the GitHub release
     needs: build
-    # Only a pushed tag releases: a manual run on a tag is still a dry run.
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    # `env` isn't available here, so this repeats RELEASING.
+    if: startsWith(github.ref, 'refs/tags/v') && (github.event_name == 'push' || inputs.attach)
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -145,10 +152,19 @@ jobs:
             on { print }
           ' CHANGELOG.md > notes.md
           test -s notes.md
-      - name: Create the draft release
+      - name: Create the draft release, or add what an existing one is missing
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
-          gh release create "$GITHUB_REF_NAME" dist/*.tar.gz dist/*.sha256 \
-            --draft --verify-tag --title "Vulna ${GITHUB_REF_NAME#v}" --notes-file notes.md
+          if ! attached=$(gh release view "$GITHUB_REF_NAME" --json assets --jq '.assets[].name'); then
+            gh release create "$GITHUB_REF_NAME" dist/*.tar.gz dist/*.sha256 \
+              --draft --verify-tag --title "Vulna ${GITHUB_REF_NAME#v}" --notes-file notes.md
+            exit
+          fi
+          # Published archives stay as they are. An archive and its checksum go together.
+          for archive in dist/*.tar.gz; do
+            if ! grep -qxF "$(basename "$archive")" <<<"$attached"; then
+              gh release upload "$GITHUB_REF_NAME" "$archive" "$archive.sha256"
+            fi
+          done
