@@ -6,7 +6,7 @@ It also has a few bugs that only show up when the network or the API misbehaves.
 
 ## Run it
 
-You need [Bun](https://bun.sh) 1.3 or later and a Vulna build. Vulna isn't released yet, so build it from the root of this repo, panel first so the binary can serve it:
+You need [Bun](https://bun.sh) 1.3 or later and Vulna. If you don't have it [installed](../../docs/getting-started.md#install), build it from the root of this repo, panel first so the binary can serve it:
 
 ```
 cd panel && bun install && bun run build && cd ..
@@ -26,7 +26,7 @@ The shop serves its pages on `http://localhost:5173` and its API on `http://loca
 ../../target/release/vulna
 ```
 
-(Or `vulna`, if you installed it with `cargo install`.) Vulna reads the [`vulna.toml`](vulna.toml) in this folder. It forwards the proxy to the shop's API, serves the shop's pages on `http://localhost:8070` for the Device view, and loads the rules and scenarios below, all switched off. Open the panel at `http://localhost:8090` and go to the Device tab: the shop is on the left and its traffic on the right. You can also open the shop at `http://localhost:8070` or `http://localhost:5173` in a tab of its own. Both send their API calls through the proxy.
+(Or `vulna`, if you installed it.) Vulna reads the [`vulna.toml`](vulna.toml) in this folder. It forwards the proxy to the shop's API, serves the shop's pages on `http://localhost:8070` for the Device view, and loads the rules and scenarios below, all switched off. Open the panel at `http://localhost:8090` and go to the Device tab: the shop is on the left and its traffic on the right. You can also open the shop at `http://localhost:8070` or `http://localhost:5173` in a tab of its own. Both send their API calls through the proxy.
 
 Every rule starts off, and Vulna starts SAFE. Flip ARM in the top bar, then switch a rule on in the Rack and use the shop.
 

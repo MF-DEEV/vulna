@@ -87,7 +87,7 @@ The numbers are `requests`, `disturbed`, `failed`, `no_response`, `bodies_cut`, 
 
 This job runs a Playwright suite on a flaky mobile network, played over and over: 3G, then EDGE, a 5 s outage, and 10% of downloads cut off. It writes the report to the job summary and keeps the report files as an artifact. The `vulna.toml` in your repo holds the rules and scenarios, and Playwright's `webServer` starts your app.
 
-Vulna isn't released yet, so the job builds it from source, without the panel, which CI doesn't need. Until the repository is public, the install step works only with a token that can read it. Add `--rev <commit>` to the install to pin a version, so every run tests against the same Vulna.
+The job builds Vulna from source at a release tag, without the panel, which CI doesn't need. While the repository is private, the install step works only with a token that can read it.
 
 ```yaml
 name: E2E under Vulna
@@ -104,7 +104,7 @@ jobs:
           node-version: 24
       - uses: Swatinem/rust-cache@v2
       - name: Install Vulna
-        run: cargo install --locked --git https://github.com/MF-DEEV/vulna vulna-cli
+        run: cargo install --locked --git https://github.com/MF-DEEV/vulna --tag v0.1.0 vulna-cli
       - run: npm ci
       - run: npx playwright install --with-deps chromium
       - name: Tests on a flaky mobile network
