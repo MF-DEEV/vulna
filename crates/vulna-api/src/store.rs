@@ -19,7 +19,11 @@ use vulna_core::{
     scenario::{self, presets},
 };
 
-use crate::{error::ApiError, types::ServerMessage};
+use crate::{
+    error::ApiError,
+    transfer::{self, Bundle},
+    types::ServerMessage,
+};
 
 /// What Vulna keeps in `vulna.toml`: the Rack's rules and the user's scenarios.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -86,6 +90,21 @@ impl ConfigStore {
         )
     }
 
+    /// The user scenario or preset `id`, with the Rack rules it uses. Waits for
+    /// an edit in progress, so the two belong together.
+    pub async fn bundle(&self, id: &str) -> Result<Bundle, ApiError> {
+        let _edits = self.on_disk.lock().await;
+        Ok(transfer::bundle(&self.find(id)?, &self.rules()))
+    }
+
+    /// The user scenario or preset `id`.
+    pub fn find(&self, id: &str) -> Result<ScenarioConfig, ApiError> {
+        presets::get(id)
+            .cloned()
+            .or_else(|| self.scenarios().iter().find(|s| s.id == id).cloned())
+            .ok_or_else(|| ApiError::not_found(format!("no scenario with id `{id}`")))
+    }
+
     fn saved(&self) -> Saved {
         Saved {
             rules: self.rules(),
@@ -102,10 +121,7 @@ impl ConfigStore {
         looping: Option<bool>,
     ) -> Result<Playback, ApiError> {
         let _edits = self.on_disk.lock().await;
-        let scenario = presets::get(id)
-            .cloned()
-            .or_else(|| self.scenarios().iter().find(|s| s.id == id).cloned())
-            .ok_or_else(|| ApiError::not_found(format!("no scenario with id `{id}`")))?;
+        let scenario = self.find(id)?;
         Ok(self.player.start(scenario, at_ms, looping)?)
     }
 
