@@ -62,6 +62,8 @@ impl Api {
             Arc::clone(&engine),
             ProxyInfo {
                 proxy_url: "http://localhost:8080".into(),
+                proxy_addr: "192.168.1.20:8080".parse().unwrap(),
+                frontend_addr: Some("127.0.0.1:8070".parse().unwrap()),
                 upstreams: vec![UpstreamInfo {
                     name: "api".into(),
                     url: "http://localhost:3000".into(),
@@ -157,6 +159,8 @@ async fn reports_status_and_toggles_arm() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["armed"], false);
     assert_eq!(body["proxy_url"], "http://localhost:8080");
+    assert_eq!(body["proxy_lan_urls"][0], "http://192.168.1.20:8080");
+    assert_eq!(body["frontend_lan_urls"].as_array().unwrap().len(), 0);
     assert_eq!(body["upstreams"][0]["name"], "api");
     assert_eq!(body["frontend"]["upstream"], "http://localhost:5173");
     assert_eq!(body["frontend"]["url"], "http://localhost:8070");

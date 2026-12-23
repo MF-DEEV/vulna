@@ -18,6 +18,7 @@ The first release: a local reverse proxy and web panel for breaking an app's API
 
 - A web panel served by the binary: the Monitor with a live particle sphere of the traffic, cards for the modules that are on, a 60-second chart, throughput and activity, a filterable log, a detail drawer that names what happened to a request, and endpoint health; the Rack for editing rules live, with a particle sphere and a state chip per module and an All, On and Off filter; and a ⌘K command palette.
 - Optional body capture, with the body the upstream sent next to the body the app got, and a Mutate preview on a sample document.
+- The computer's address on the local network, with a QR code, for reaching the proxy or the web app from a phone.
 - HAR export of the request log.
 - A REST and WebSocket control API, with TypeScript types generated from the Rust types. Edits are saved to `vulna.toml`, keeping comments and refusing to overwrite changes made by hand; `--no-save` keeps them in memory.
 

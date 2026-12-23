@@ -41,6 +41,7 @@ pub(crate) fn banner(b: &Banner<'_>, to_stderr: bool) {
     let mut out = String::new();
     let _ = writeln!(out, "vulna {}", env!("CARGO_PKG_VERSION"));
     let _ = writeln!(out, "  proxy     http://{}", display_addr(b.proxy));
+    lan_lines(&mut out, b.proxy);
     let _ = writeln!(
         out,
         "  panel     http://{}{}",
@@ -74,6 +75,7 @@ pub(crate) fn banner(b: &Banner<'_>, to_stderr: bool) {
             display_addr(addr),
             frontend.upstream().url()
         );
+        lan_lines(&mut out, addr);
         if !addr.ip().is_loopback() {
             let _ = writeln!(
                 out,
@@ -129,6 +131,15 @@ pub(crate) fn banner(b: &Banner<'_>, to_stderr: bool) {
         eprint!("{out}");
     } else {
         print!("{out}");
+    }
+}
+
+/// Where another device reaches a listener that takes every address.
+fn lan_lines(out: &mut String, addr: &SocketAddr) {
+    if addr.ip().is_unspecified() {
+        for url in vulna_api::lan_urls(*addr) {
+            let _ = writeln!(out, "            {url} from a phone on your network");
+        }
     }
 }
 

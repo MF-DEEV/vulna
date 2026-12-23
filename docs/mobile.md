@@ -57,13 +57,13 @@ A phone on the same network reaches your computer at its LAN address. Let the pr
 vulna --target http://localhost:3000 --host 0.0.0.0
 ```
 
-Find your computer's address (`ipconfig getifaddr en0` on macOS, `hostname -I` on Linux; the panel doesn't show it yet, [#40](https://github.com/MF-DEEV/vulna/issues/40)) and point the app at `http://<that address>:8080`. The upstream (`--target`) can stay on `localhost`, since Vulna calls it from your computer.
+Vulna prints your computer's address on the network under `proxy` when it starts. The phone button in the panel's top bar shows it too, with a QR code. Point the app at that address, such as `http://192.168.1.20:8080`. The upstream (`--target`) can stay on `localhost`, since Vulna calls it from your computer.
 
 - macOS may ask whether `vulna` may accept incoming connections. Allow it, or the phone gets no answer.
 - iOS 14 and later ask the user before an app talks to devices on the local network. Accept the prompt on the phone.
 - Anyone on the network can reach the proxy while it listens on `0.0.0.0`. The panel and the control API stay on `127.0.0.1` unless you also pass `--panel-host` (or set `[panel] listen`).
 
-For a web app on a phone, also pass `--frontend <your dev server> --frontend-host 0.0.0.0` and open `http://<that address>:8070` on the phone. Its API calls need to go to `http://<that address>:8080` too. The built-in demo app (`vulna --demo`) does this: it calls the proxy on the host name the page was opened on.
+For a web app on a phone, also pass `--frontend <your dev server> --frontend-host 0.0.0.0` and scan the QR code the panel shows for the web app, or open the frontend's address by hand (port 8070). The page's API calls need to go to the proxy's network address too. The built-in demo app (`vulna --demo`) does this: it calls the proxy on the host name the page was opened on.
 
 ## Next
 

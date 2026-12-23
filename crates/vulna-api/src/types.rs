@@ -37,6 +37,12 @@ pub struct Status {
     pub run_id: u64,
     pub armed: bool,
     pub proxy_url: String,
+    /// Where a phone on the same network reaches the proxy, the likeliest
+    /// address first, e.g. `http://192.168.1.20:8080`; empty when it listens on
+    /// this computer only.
+    pub proxy_lan_urls: Vec<String>,
+    /// The same for the frontend.
+    pub frontend_lan_urls: Vec<String>,
     pub upstreams: Vec<UpstreamInfo>,
     /// The frontend the Device view frames; `null` without `--frontend`.
     pub frontend: Option<FrontendInfo>,

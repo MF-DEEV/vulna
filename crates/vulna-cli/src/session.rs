@@ -264,6 +264,8 @@ fn proxy_info(
 ) -> ProxyInfo {
     ProxyInfo {
         proxy_url: format!("http://{}", log::display_addr(proxy_addr)),
+        proxy_addr: *proxy_addr,
+        frontend_addr: frontend.map(|(_, addr)| *addr),
         upstreams: proxy
             .upstreams()
             .iter()
