@@ -210,6 +210,7 @@ export function BlockInspector(props: {
                 />
                 <FieldNote id={errorId("name")} message={errorOn("name")} />
                 <TimeField
+                  owner={`${props.scenario.id}/${String(props.index)}`}
                   id={`${dom()}-start`}
                   label="Starts at"
                   name={`Block ${n()} start, in seconds`}
@@ -225,6 +226,7 @@ export function BlockInspector(props: {
                 />
                 <FieldNote id={errorId("start_ms")} message={errorOn("start_ms")} />
                 <TimeField
+                  owner={`${props.scenario.id}/${String(props.index)}`}
                   id={`${dom()}-duration`}
                   label="Lasts"
                   name={`Block ${n()} duration, in seconds`}

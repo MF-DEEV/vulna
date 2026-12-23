@@ -67,6 +67,25 @@ describe("scenario store", () => {
     dispose();
   });
 
+  test("a flush sends a waiting edit at once and waits for the answer", async () => {
+    handler = async (_m, _u, body) => {
+      await tick(30);
+      return json(200, body);
+    };
+    const { scenarios, dispose } = setup([ride()]);
+    await scenarios.flush("ride");
+    expect(calls).toHaveLength(0);
+    scenarios.edit("ride", (s) => moveBlock(s, 0, 100) ?? s);
+    const flushed = scenarios.flush("ride");
+    expect(calls).toHaveLength(1);
+    // An edit made meanwhile goes out right after, and is waited for too.
+    scenarios.edit("ride", (s) => moveBlock(s, 0, 200) ?? s, true);
+    await flushed;
+    expect(calls).toHaveLength(2);
+    expect((calls[1]?.body as ScenarioConfig).block[0]?.start_ms).toBe(200);
+    dispose();
+  });
+
   test("a refused save goes back to what Vulna runs and says where", async () => {
     handler = () =>
       json(422, {

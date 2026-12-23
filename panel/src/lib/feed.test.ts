@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { EventFeed, firstAfter, type FeedBatch } from "./feed";
-import { testEvent } from "./testing";
+import { testApplied, testEvent } from "./testing";
 
 const ev = (seq: number) => testEvent({ seq, id: seq });
 const seqs = (batches: FeedBatch[]) => batches.map((b) => [b.initial, b.events.map((e) => e.seq)]);
@@ -86,5 +86,31 @@ describe("firstAfter", () => {
     expect(firstAfter(all, 5)).toBe(2);
     expect(firstAfter(all, 6)).toBe(3);
     expect(firstAfter([], 1)).toBe(0);
+  });
+
+  test("rules that fire while a body is on its way are handed over once it ends", () => {
+    const feed = new EventFeed();
+    const batches = watch(feed);
+    const history = { run: 7, upTo: 0 };
+    const fire = (rule_id: string) => testApplied({ rule_id });
+    const body = { state: "streaming" as const, bytes: 0, ms: 0, error: null };
+    const open = testEvent({ seq: 1, total_ms: 40, applied: [fire("LAT-01")], body });
+    const other = testEvent({ seq: 2, body });
+    feed.update([open, other], history);
+    feed.update([open, other], history);
+    expect(batches).toHaveLength(1);
+
+    const cut = {
+      ...open,
+      applied: [fire("LAT-01"), fire("OFF-01")],
+      body: { ...body, state: "failed" as const, ms: 500 },
+    };
+    // The other body ends with no new fires, so there is nothing to tell.
+    const done = { ...other, body: { ...body, state: "complete" as const } };
+    feed.update([cut, done], history);
+    feed.update([cut, done], history);
+    expect(batches).toHaveLength(2);
+    expect(batches[1]).toMatchObject({ initial: false, late: true });
+    expect(batches[1]?.events).toEqual([{ ...cut, applied: [fire("OFF-01")], total_ms: 540 }]);
   });
 });

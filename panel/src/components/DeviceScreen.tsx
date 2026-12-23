@@ -841,11 +841,11 @@ export function DeviceScreen(props: {
                 class="dv-range"
                 aria-label="Moment in the recording"
                 aria-valuetext={formatClock(replayAt() ?? s().to)}
-                min={s().from}
-                max={s().to}
+                min={0}
+                max={s().to - s().from}
                 step={100}
-                value={replayAt() ?? s().to}
-                onInput={(ev) => setReplayAt(Number(ev.currentTarget.value))}
+                value={(replayAt() ?? s().to) - s().from}
+                onInput={(ev) => setReplayAt(s().from + Number(ev.currentTarget.value))}
               />
               <div class="dv-marks" aria-hidden="true">
                 <For each={marksInSpan()}>

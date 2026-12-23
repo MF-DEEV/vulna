@@ -3,6 +3,7 @@ import { animate } from "motion/mini";
 import { createEffect, createSignal, For, on, onCleanup, onMount, Show } from "solid-js";
 import type { Status } from "../bindings/Status";
 import type { Connection } from "../lib/live";
+import { createMedia } from "../lib/media";
 import { reducedMotion } from "../lib/motion";
 import { uiSpring } from "../lib/tokens";
 import { isMac } from "./CommandPalette";
@@ -136,126 +137,144 @@ export function TopBar(props: Props) {
     ),
   );
 
+  // The rows match the breakpoints in app.css.
+  const medium = createMedia("(max-width: 1320px)");
+  const narrow = createMedia("(max-width: 900px)");
+  const route = (
+    <Show when={props.status}>
+      {(s) => (
+        <div class="route mono">
+          <span class="route-l">proxy</span>
+          <b title={s().proxy_url}>{host(s().proxy_url)}</b>
+          <span aria-hidden="true">&rarr;</span>
+          <span class="sr-only">forwards to</span>
+          <b>{upstream()}</b>
+          {/* The clipboard is there on secure pages only, such as localhost. */}
+          <Show when={canCopy}>
+            <button type="button" class="icon-btn route-copy" onClick={copyProxy}>
+              <IconCopy size={15} strokeWidth={1.5} aria-hidden="true" />
+              <span class="sr-only">Copy the proxy address</span>
+            </button>
+          </Show>
+          <span class="route-copied" role="status">
+            {copied() ? "Copied" : ""}
+          </span>
+        </div>
+      )}
+    </Show>
+  );
+  const tabs = (
+    <nav class="tabs">
+      <div role="tablist" aria-label="Views" class="tablist" ref={tablist} onKeyDown={onTabKey}>
+        <For each={VIEWS}>
+          {(v) => (
+            <button
+              type="button"
+              class="tab"
+              role="tab"
+              id={`tab-${v.view}`}
+              aria-selected={props.view === v.view}
+              aria-controls={v.panel}
+              tabIndex={props.view === v.view ? 0 : -1}
+              onClick={() => {
+                props.onView(v.view);
+              }}
+            >
+              {v.label}
+            </button>
+          )}
+        </For>
+        <span class="tab-glow" ref={glow} aria-hidden="true" />
+      </div>
+    </nav>
+  );
+  const status = (
+    <Show when={props.connection !== "open"}>
+      <span class="conn mono" role="status">
+        {props.connection === "connecting" && !props.status
+          ? "connecting…"
+          : "lost connection, retrying"}
+      </span>
+    </Show>
+  );
+  const actions = (
+    <div class="top-actions">
+      {/* The Rack has an Add module slot of its own. */}
+      <Show when={props.view !== "rack"}>
+        <button
+          type="button"
+          class="top-add"
+          disabled={!online()}
+          onClick={() => {
+            props.onAddModule();
+          }}
+        >
+          <IconPlus size={18} strokeWidth={1.6} aria-hidden="true" />
+          <span class="top-add-l">Add module</span>
+          <span class="sr-only"> (opens the command palette)</span>
+        </button>
+      </Show>
+      <button
+        type="button"
+        class="palette-open mono"
+        onClick={() => {
+          props.onPalette();
+        }}
+        aria-keyshortcuts="Meta+K Control+K"
+      >
+        {isMac() ? "⌘K" : "Ctrl K"}
+        <span class="sr-only"> Open the command palette</span>
+      </button>
+      <div class="arm-wrap">
+        <button
+          type="button"
+          class="arm"
+          role="switch"
+          aria-checked={online() && armed()}
+          aria-label="Arm Vulna"
+          aria-describedby={props.armError ? "arm-error" : "arm-sub"}
+          disabled={!online()}
+          aria-busy={arming()}
+          onClick={() => {
+            // Not `disabled` while the request runs: that would drop focus.
+            if (!arming()) void toggleArm();
+          }}
+        >
+          <span class="arm-track" aria-hidden="true">
+            <span class="arm-knob" ref={knob} />
+          </span>
+          <span class="arm-text">
+            <span class="arm-state" aria-hidden="true">
+              {online() ? (armed() ? "ARMED" : "SAFE") : "?"}
+            </span>
+            <span class="lbl" id="arm-sub">
+              {online() ? (armed() ? "breaking traffic" : "traffic untouched") : "state unknown"}
+            </span>
+          </span>
+        </button>
+        <Show when={props.armError}>
+          {(message) => (
+            <p class="field-error arm-error" role="alert" id="arm-error">
+              {message()}
+            </p>
+          )}
+        </Show>
+      </div>
+    </div>
+  );
+
   return (
     <header class="top" ref={header} classList={{ armed: armed() && online(), offline: !online() }}>
       <div class="brand">
         <img class="logo" src={logoUrl} alt="Vulna" width="149" height="36" />
         <Show when={props.status}>{(s) => <span class="ver mono">v{s().version}</span>}</Show>
       </div>
-      <Show when={props.status}>
-        {(s) => (
-          <div class="route mono">
-            <span class="route-l">proxy</span>
-            <b title={s().proxy_url}>{host(s().proxy_url)}</b>
-            <span aria-hidden="true">&rarr;</span>
-            <span class="sr-only">forwards to</span>
-            <b>{upstream()}</b>
-            {/* The clipboard is there on secure pages only, such as localhost. */}
-            <Show when={canCopy}>
-              <button type="button" class="icon-btn route-copy" onClick={copyProxy}>
-                <IconCopy size={15} strokeWidth={1.5} aria-hidden="true" />
-                <span class="sr-only">Copy the proxy address</span>
-              </button>
-            </Show>
-            <span class="route-copied" role="status">
-              {copied() ? "Copied" : ""}
-            </span>
-          </div>
-        )}
-      </Show>
-      <nav class="tabs">
-        <div role="tablist" aria-label="Views" class="tablist" ref={tablist} onKeyDown={onTabKey}>
-          <For each={VIEWS}>
-            {(v) => (
-              <button
-                type="button"
-                class="tab"
-                role="tab"
-                id={`tab-${v.view}`}
-                aria-selected={props.view === v.view}
-                aria-controls={v.panel}
-                tabIndex={props.view === v.view ? 0 : -1}
-                onClick={() => {
-                  props.onView(v.view);
-                }}
-              >
-                {v.label}
-              </button>
-            )}
-          </For>
-          <span class="tab-glow" ref={glow} aria-hidden="true" />
-        </div>
-      </nav>
-      <Show when={props.connection !== "open"}>
-        <span class="conn mono" role="status">
-          {props.connection === "connecting" && !props.status
-            ? "connecting…"
-            : "lost connection, retrying"}
-        </span>
-      </Show>
-      <div class="top-actions">
-        {/* The Rack has an Add module slot of its own. */}
-        <Show when={props.view !== "rack"}>
-          <button
-            type="button"
-            class="top-add"
-            disabled={!online()}
-            onClick={() => {
-              props.onAddModule();
-            }}
-          >
-            <IconPlus size={18} strokeWidth={1.6} aria-hidden="true" />
-            <span class="top-add-l">Add module</span>
-            <span class="sr-only"> (opens the command palette)</span>
-          </button>
-        </Show>
-        <button
-          type="button"
-          class="palette-open mono"
-          onClick={() => {
-            props.onPalette();
-          }}
-          aria-keyshortcuts="Meta+K Control+K"
-        >
-          {isMac() ? "⌘K" : "Ctrl K"}
-          <span class="sr-only"> Open the command palette</span>
-        </button>
-        <div class="arm-wrap">
-          <button
-            type="button"
-            class="arm"
-            role="switch"
-            aria-checked={online() && armed()}
-            aria-label="Arm Vulna"
-            aria-describedby={props.armError ? "arm-error" : "arm-sub"}
-            disabled={!online()}
-            aria-busy={arming()}
-            onClick={() => {
-              // Not `disabled` while the request runs: that would drop focus.
-              if (!arming()) void toggleArm();
-            }}
-          >
-            <span class="arm-track" aria-hidden="true">
-              <span class="arm-knob" ref={knob} />
-            </span>
-            <span class="arm-text">
-              <span class="arm-state" aria-hidden="true">
-                {online() ? (armed() ? "ARMED" : "SAFE") : "?"}
-              </span>
-              <span class="lbl" id="arm-sub">
-                {online() ? (armed() ? "breaking traffic" : "traffic untouched") : "state unknown"}
-              </span>
-            </span>
-          </button>
-          <Show when={props.armError}>
-            {(message) => (
-              <p class="field-error arm-error" role="alert" id="arm-error">
-                {message()}
-              </p>
-            )}
-          </Show>
-        </div>
-      </div>
+      {/* The DOM follows the rows, so Tab does too. The parts move, they aren't rebuilt. */}
+      {narrow()
+        ? [status, actions, tabs, route]
+        : medium()
+          ? [tabs, status, actions, route]
+          : [route, tabs, status, actions]}
     </header>
   );
 }

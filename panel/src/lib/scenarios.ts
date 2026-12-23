@@ -22,6 +22,8 @@ export interface Scenarios {
   pending: (id: string) => boolean;
   /** Edits a scenario locally and saves it; `immediate` skips the wait. */
   edit: (id: string, change: (s: ScenarioConfig) => ScenarioConfig, immediate?: boolean) => void;
+  /** Saves a waiting edit now; resolves once Vulna answered every save of `id`. */
+  flush: (id: string) => Promise<void>;
   /** Saves under a new id. Resolves to whether Vulna took it. */
   rename: (id: string, next: string) => Promise<boolean>;
   remove: (id: string) => Promise<boolean>;
@@ -131,6 +133,15 @@ export function createScenarios(server: Accessor<readonly ScenarioConfig[]>): Sc
       );
   };
 
+  /** Saves that are running, or will run right after them. */
+  const flush = async (id: string) => {
+    if (timers.has(id)) {
+      clearTimeout(timers.get(id));
+      void save(id);
+    }
+    while (id in inFlight()) await new Promise((resolve) => setTimeout(resolve, 20));
+  };
+
   const rename = async (id: string, next: string) => {
     const current = list().find((s) => s.id === id);
     if (!current || next === id) return next === id;
@@ -188,6 +199,7 @@ export function createScenarios(server: Accessor<readonly ScenarioConfig[]>): Sc
     errorFor: (id) => errors()[id],
     pending: (id) => id in inFlight() || (id in drafts() && !settled.has(id)),
     edit,
+    flush,
     rename,
     remove,
     create: () =>
