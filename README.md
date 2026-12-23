@@ -5,6 +5,10 @@
   </picture>
 </h1>
 
+https://github.com/user-attachments/assets/a1ef627c-e164-415f-b1c9-12bb692d78d0
+
+<p align="center"><sub>The app in the film is <a href="https://jellyfin.org">Jellyfin</a>, which isn't affiliated with Vulna. The movies in it are by the <a href="https://studio.blender.org">Blender Foundation</a>, <a href="docs/media/README.md#the-film">CC BY</a>.</sub></p>
+
 <p align="center"><a href="https://vulna.vercel.app">vulna.vercel.app</a></p>
 
 Vulna breaks your app's API traffic on purpose, so you can watch what the app does with slow, failing and garbled responses.
@@ -15,7 +19,7 @@ It works with any app that talks HTTP to an API, web apps and React Native or Ex
 
 ![The Monitor: a sphere of particles where every request of a test shop flows into the core, broken ones in red-orange, next to the share of requests a module hit and the p95. The pointer turns the sphere and rests on a request to show its method, path and status.](docs/media/hero.gif)
 
-Every recording in this README is the real panel and the real binary. The tour's recording runs on the demo app built into Vulna; the others break a small test shop. Scripts in [`scripts/demos`](scripts/demos) record them, so any of them can be recorded again when its feature changes. The longer ones play back a little faster than they happened.
+Every GIF in this README is the real panel and the real binary. The tour's runs on the demo app built into Vulna; the others break a small test shop. Scripts in [`scripts/demos`](scripts/demos) record them, so any of them can be recorded again when its feature changes. The longer ones play back a little faster than they happened.
 
 ## Contents
 
@@ -148,7 +152,7 @@ If someone edits the rules in `vulna.toml` by hand while Vulna runs, the next ed
 
 ### The Monitor
 
-The Monitor's sphere (the first recording in this README) draws every request as a particle flowing into its core: slow ones drift, broken ones flare red-orange, mutated ones glitch. Drag it to turn it, hover a particle to read its request, and click one to open it. Around it are the share of requests a module hit and the p95, throughput, an Activity list of what Vulna did, a card for each module that is on, a 60-second chart where every request is a line, and an endpoint table with how many requests reached the app whole. See [the panel](docs/panel.md#monitor).
+The Monitor's sphere (the first GIF in this README) draws every request as a particle flowing into its core: slow ones drift, broken ones flare red-orange, mutated ones glitch. Drag it to turn it, hover a particle to read its request, and click one to open it. Around it are the share of requests a module hit and the p95, throughput, an Activity list of what Vulna did, a card for each module that is on, a 60-second chart where every request is a line, and an endpoint table with how many requests reached the app whole. See [the panel](docs/panel.md#monitor).
 
 ![The whole Monitor with traffic flowing: the hero card, throughput and Activity, module cards with their small spheres, the 60-second chart, and the endpoint table, where Inspect opens an endpoint's newest broken request.](docs/media/monitor-dashboard.gif)
 
@@ -299,7 +303,7 @@ The packages' tests run the debug binary (`cargo build` first), or the one `VULN
 
 ### Keeping the README current
 
-Each recording above comes from a scene in `scripts/demos`, run against a release build, with the test shop or `vulna --demo`. When you change a feature the README shows, update its section and record its scene again:
+Each GIF above comes from a scene in `scripts/demos`, run against a release build, with the test shop or `vulna --demo`. When you change a feature the README shows, update its section and record its scene again:
 
 ```
 cd panel && bun run build && cd ..

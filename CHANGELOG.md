@@ -57,7 +57,7 @@ The first release: a local reverse proxy and web panel for breaking an app's API
 ### Elsewhere in the repository
 
 - Halftone, a test shop in `examples/shop` with its own `vulna.toml` and five bugs to find, which the end-to-end tests and most recordings break.
-- A README that shows every feature with a recording of it working, and the scripts in `scripts/demos` that record them again.
+- A README that opens with a one-minute film and shows every feature with a recording of it working, and the scripts in `scripts/demos` that make those recordings again.
 - Guides under `docs/`, a landing page in `site/` (live at https://vulna.vercel.app), a logo in `docs/brand/`, third-party notices in `THIRD_PARTY_NOTICES.md`, and a release workflow for `v*` tags.
 
 [0.1.0]: https://github.com/MF-DEEV/vulna/releases/tag/v0.1.0
