@@ -3926,6 +3926,53 @@ kbd {
   cursor: pointer;
 }
 
+.phone {
+  width: min(520px, calc(100vw - 32px));
+}
+.phone .seg {
+  grid-template-columns: repeat(2, 1fr);
+  margin-bottom: 16px;
+}
+.phone code {
+  white-space: nowrap;
+}
+.phone-body {
+  display: grid;
+  grid-template-columns: 200px minmax(0, 1fr);
+  gap: 18px;
+  align-items: start;
+}
+.phone-qr {
+  display: block;
+  width: 100%;
+}
+.phone-info {
+  display: grid;
+  gap: 12px;
+  justify-items: start;
+}
+.phone-url {
+  font-weight: 400;
+  overflow-wrap: anywhere;
+}
+.phone select {
+  max-width: 100%;
+  min-height: var(--touch);
+  padding: 0 10px;
+  color: var(--fg);
+  background: var(--bg);
+  border: 1px solid var(--line-field);
+}
+@media (max-width: 480px) {
+  .phone-body {
+    grid-template-columns: 1fr;
+    justify-items: center;
+  }
+  .phone-qr {
+    width: 220px;
+  }
+}
+
 /* The player and, beside it, the cues and the exports. */
 .sc-stage {
   display: grid;

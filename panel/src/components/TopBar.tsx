@@ -1,4 +1,4 @@
-import { IconCopy, IconPlus } from "@tabler/icons-solidjs";
+import { IconCopy, IconDeviceMobile, IconPlus } from "@tabler/icons-solidjs";
 import { animate } from "motion/mini";
 import { createEffect, createSignal, For, on, onCleanup, onMount, Show } from "solid-js";
 import type { Status } from "../bindings/Status";
@@ -7,6 +7,7 @@ import { createMedia } from "../lib/media";
 import { reducedMotion } from "../lib/motion";
 import { uiSpring } from "../lib/tokens";
 import { isMac } from "./CommandPalette";
+import { PhoneDialog } from "./PhoneDialog";
 import { burst } from "./ui/burst";
 import logoUrl from "../assets/brand/logo.svg";
 
@@ -76,6 +77,7 @@ export function TopBar(props: Props) {
     if (ups.length === 1 && ups[0]) return host(ups[0].url);
     return `${String(ups.length)} upstreams`;
   };
+  let openPhone: () => void = () => undefined;
   const canCopy = typeof navigator !== "undefined" && "clipboard" in navigator;
   const [copied, setCopied] = createSignal(false);
   const copyProxy = () => {
@@ -156,6 +158,16 @@ export function TopBar(props: Props) {
               <span class="sr-only">Copy the proxy address</span>
             </button>
           </Show>
+          <button
+            type="button"
+            class="icon-btn"
+            onClick={() => {
+              openPhone();
+            }}
+          >
+            <IconDeviceMobile size={16} strokeWidth={1.5} aria-hidden="true" />
+            <span class="sr-only">Use a phone</span>
+          </button>
           <span class="route-copied" role="status">
             {copied() ? "Copied" : ""}
           </span>
@@ -275,6 +287,16 @@ export function TopBar(props: Props) {
         : medium()
           ? [tabs, status, actions, route]
           : [route, tabs, status, actions]}
+      <Show when={props.status}>
+        {(s) => (
+          <PhoneDialog
+            status={s()}
+            bindOpen={(open) => {
+              openPhone = open;
+            }}
+          />
+        )}
+      </Show>
     </header>
   );
 }

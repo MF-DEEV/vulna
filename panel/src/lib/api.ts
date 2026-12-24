@@ -95,6 +95,7 @@ export const api = {
   replaceRules: (rules: RuleConfig[]) => call<RuleConfig[]>("PUT", "/api/rules", rules),
   updateRule: (id: string, rule: RuleConfig) => call<RuleConfig>("PUT", ruleUrl(id), rule),
   deleteRule: (id: string) => call<undefined>("DELETE", ruleUrl(id)),
+  status: () => call<Status>("GET", "/api/status"),
   presets: () => call<ScenarioConfig[]>("GET", "/api/presets"),
   /** Adds a scenario file and the Rack rules it uses, all or nothing. */
   importScenario: (request: ImportRequest) => call<ImportResult>("POST", "/api/import", request),

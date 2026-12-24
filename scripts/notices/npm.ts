@@ -18,6 +18,7 @@ const BUNDLED = [
   "motion-utils",
   "ogl",
   "@tabler/icons-solidjs",
+  "uqr",
   "@fontsource/geist-sans",
   "@fontsource/geist-mono",
 ];

@@ -24,7 +24,7 @@ The API has no authentication.
 
 | Method | Path | |
 |---|---|---|
-| GET | `/api/status` | the version, ARM and capture, the proxy and upstream addresses, the frontend for the Device view, whether this is `vulna --demo`, where edits are saved, the player, and the Device view's device |
+| GET | `/api/status` | the version, ARM and capture, the proxy and upstream addresses, the proxy's and the frontend's addresses for a phone on the network (`proxy_lan_urls`, `frontend_lan_urls`), the frontend for the Device view, whether this is `vulna --demo`, where edits are saved, the player, and the Device view's device |
 | PUT | `/api/arm` | `{"armed": true}` or `false` |
 | PUT | `/api/capture` | `{"enabled": true}` or `false` |
 

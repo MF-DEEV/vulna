@@ -13,7 +13,17 @@ export type Status = { version: string,
  * Identifies this run of the process. Event `seq` numbers restart with it,
  * so a panel that sees a new value drops what it had.
  */
-run_id: number, armed: boolean, proxy_url: string, upstreams: Array<UpstreamInfo>, 
+run_id: number, armed: boolean, proxy_url: string, 
+/**
+ * Where a phone on the same network reaches the proxy, the likeliest
+ * address first, e.g. `http://192.168.1.20:8080`; empty when it listens on
+ * this computer only.
+ */
+proxy_lan_urls: Array<string>, 
+/**
+ * The same for the frontend.
+ */
+frontend_lan_urls: Array<string>, upstreams: Array<UpstreamInfo>, 
 /**
  * The frontend the Device view frames; `null` without `--frontend`.
  */

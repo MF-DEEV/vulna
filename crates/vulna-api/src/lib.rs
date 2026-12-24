@@ -40,6 +40,7 @@ mod error;
 mod events;
 mod guard;
 mod har;
+mod lan;
 pub mod report;
 mod routes;
 mod store;
@@ -47,7 +48,7 @@ pub mod transfer;
 pub mod types;
 mod ws;
 
-use std::{future::Future, io, path::PathBuf, sync::Arc};
+use std::{future::Future, io, net::SocketAddr, path::PathBuf, sync::Arc};
 
 use axum::{
     Router, middleware,
@@ -64,6 +65,7 @@ use vulna_device::{Device, DeviceUpdate};
 pub use device::FRAME_AT_HEADER;
 pub use error::ApiError;
 pub use events::{CAPTURE_BUDGET_BYTES, EventLog, MissingExchange};
+pub use lan::lan_urls;
 pub use report::SessionReport;
 pub use store::{ConfigStore, PersistError, Saved, persist};
 pub use types::{
@@ -79,6 +81,9 @@ const HUB_CAPACITY: usize = 4096;
 #[derive(Clone, Debug)]
 pub struct ProxyInfo {
     pub proxy_url: String,
+    /// Where the proxy listens, and the frontend when there is one.
+    pub proxy_addr: SocketAddr,
+    pub frontend_addr: Option<SocketAddr>,
     pub upstreams: Vec<UpstreamInfo>,
     pub frontend: Option<FrontendInfo>,
     /// Whether this is `vulna --demo`, with the built-in demo app as the
@@ -180,6 +185,8 @@ impl AppState {
             run_id: self.run_id,
             armed: self.engine.is_armed(),
             proxy_url: self.info.proxy_url.clone(),
+            proxy_lan_urls: lan_urls(self.info.proxy_addr),
+            frontend_lan_urls: self.info.frontend_addr.map(lan_urls).unwrap_or_default(),
             upstreams: self.info.upstreams.clone(),
             frontend: self.info.frontend.clone(),
             demo: self.info.demo,

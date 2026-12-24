@@ -33,6 +33,7 @@ http-body-util = "0.1.3"
 hyper = { version = "1.7", features = ["http1", "http2", "server", "client"] }
 hyper-rustls = { version = "0.27.7", default-features = false, features = ["http1", "aws-lc-rs", "rustls-platform-verifier", "logging", "tls12"] }
 hyper-util = { version = "0.1.17", features = ["tokio", "server-auto", "server-graceful", "client-legacy", "http1", "http2"] }
+if-addrs = "0.16"
 jiff = "1"
 rust-embed = { version = "8.7", features = ["mime-guess"] }
 rustix = { version = "1.1", default-features = false, features = ["std", "process"] }
