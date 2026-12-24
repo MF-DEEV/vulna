@@ -63,6 +63,11 @@ export function ModuleCard(props: {
   const name = () => MODULE_NAME[props.rule.module];
   /** On in the Rack, or turned on by a playing scenario. */
   const active = () => props.rule.enabled || props.viaScenario;
+  /** The card's name for assistive technology, e.g. "LAT-01 Latency, on". */
+  const spokenName = () => {
+    const on = props.viaScenario ? "turned on by a scenario" : props.rule.enabled ? "on" : "off";
+    return `${id()} ${name()}, ${on}`;
+  };
   /** The chip: what the module is doing right now. */
   const state = () => {
     if (props.rack.pending(id()))
@@ -127,17 +132,11 @@ export function ModuleCard(props: {
           />
         </div>
         <div class="mod-title">
-          <div class="id mono">{id()}</div>
-          <h2 class="name" id={`${id()}-name`}>
-            <span class="sr-only">{id()} </span>
+          <div class="id mono" aria-hidden="true">
+            {id()}
+          </div>
+          <h2 class="name" id={`${id()}-name`} aria-label={spokenName()}>
             {name()}
-            <span class="sr-only">
-              {props.rule.enabled
-                ? ", on"
-                : props.viaScenario
-                  ? ", turned on by a scenario"
-                  : ", off"}
-            </span>
           </h2>
           <p class="mod-does">{ruleEffect(props.rule)}</p>
           <Show when={props.viaScenario}>

@@ -7,6 +7,7 @@ import {
   activeAt,
   activeLabel,
   addBlock,
+  aheadOf,
   copyId,
   cueAt,
   cueList,
@@ -151,6 +152,11 @@ describe("timeline", () => {
     expect(secondsToMs("12.5")).toBe(12_500);
     expect(secondsToMs(" 3 s")).toBe(3000);
     expect(secondsToMs("0,25")).toBe(250);
+    expect(secondsToMs("1,5")).toBe(1500);
+    // 1.5 s or 1500 s: it can't be told.
+    expect(secondsToMs("1,500")).toBeNull();
+    expect(secondsToMs("12,000 s")).toBeNull();
+    expect(secondsToMs("1.2345")).toBeNull();
     expect(secondsToMs("-1")).toBeNull();
     expect(secondsToMs("1e3")).toBeNull();
   });
@@ -246,5 +252,27 @@ describe("cueAt", () => {
 
   test("an empty list has nothing", () => {
     expect(cueAt([], 500)).toBe(-1);
+  });
+});
+
+describe("aheadOf", () => {
+  const at = (at_ms: number): Playback => ({
+    state: "playing",
+    scenario: "ride",
+    position_ms: 0,
+    length_ms: 60_000,
+    loop: false,
+    iteration: 0,
+    active: [],
+    at_ms,
+  });
+
+  test("a seek holds until a message from Vulna's time of the seek or later", () => {
+    const sent = { ms: 5000, at: 0, taken: null };
+    expect(aheadOf(sent, at(2000))).toBe(true);
+    const taken = { ...sent, taken: 1500 };
+    expect(aheadOf(taken, at(1400))).toBe(true);
+    expect(aheadOf(taken, at(1500))).toBe(false);
+    expect(aheadOf(taken, at(1600))).toBe(false);
   });
 });

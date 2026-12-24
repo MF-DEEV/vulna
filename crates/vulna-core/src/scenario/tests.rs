@@ -234,6 +234,19 @@ fn validation_names_the_field() {
         check(&format!("{head}name = \"  \"\n")),
         "scenario `s`: `name` must not be blank"
     );
+    // Joiners alone show nothing; between emoji they are fine.
+    assert_eq!(
+        check(&format!("{head}name = \"\u{200d} \u{200c}\"\n")),
+        "scenario `s`: `name` must not be blank"
+    );
+    assert_eq!(
+        check(&format!("{head}name = \"Bad\u{200b}ride\"\n")),
+        "scenario `s`: `name` must not contain invisible characters (U+200B)"
+    );
+    assert_eq!(
+        check(&format!("{head}name = \"\u{202e}edir\"\n")),
+        "scenario `s`: `name` must not contain invisible characters (U+202E)"
+    );
     assert_eq!(
         check("[[scenario]]\nid = \"preset:mine\"\n"),
         "scenario id `preset:mine` may not start with `preset:`, which is kept for the presets"

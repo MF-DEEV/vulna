@@ -10,7 +10,7 @@
 mod player;
 pub mod presets;
 
-use std::{fmt, sync::Arc};
+use std::{collections::HashSet, fmt, sync::Arc};
 
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
@@ -556,11 +556,12 @@ impl ScenarioConfig {
                         "`rules` must list at least one rule".to_owned(),
                     ));
                 }
-                for (j, rule) in ids.iter().enumerate() {
-                    if ids[..j].contains(rule) {
+                let mut listed = HashSet::with_capacity(ids.len());
+                for rule in ids {
+                    if !listed.insert(rule.as_str()) {
                         return Err(fail(Some("rules"), format!("`rules` lists `{rule}` twice")));
                     }
-                    if !rules.rules().iter().any(|r| &**r.id() == rule) {
+                    if !rules.contains(rule) {
                         return Err(ScenarioError::MissingRule {
                             scenario: self.id.clone(),
                             block: index + 1,
@@ -642,8 +643,28 @@ fn strip_rule_prefix(message: &str, id: &str) -> String {
     message.strip_prefix(&prefix).unwrap_or(message).to_owned()
 }
 
+/// Characters that don't show, or turn the text after them around. The two
+/// joiners (U+200C, U+200D) are not among them: emoji and some scripts need
+/// them between letters.
+fn is_invisible(c: char) -> bool {
+    matches!(
+        c,
+        '\u{ad}'
+            | '\u{61c}'
+            | '\u{180e}'
+            | '\u{200b}'
+            | '\u{200e}'
+            | '\u{200f}'
+            | '\u{2028}'..='\u{202e}'
+            | '\u{2060}'..='\u{206f}'
+            | '\u{feff}'
+            | '\u{fff9}'..='\u{fffb}'
+    )
+}
+
 fn check_name(name: &str) -> Result<(), String> {
-    if name.trim().is_empty() {
+    let blank = |c: char| c.is_whitespace() || matches!(c, '\u{200c}' | '\u{200d}');
+    if name.chars().all(blank) {
         return Err("`name` must not be blank".to_owned());
     }
     if name.chars().count() > MAX_NAME_CHARS {
@@ -654,18 +675,25 @@ fn check_name(name: &str) -> Result<(), String> {
     if name.chars().any(char::is_control) {
         return Err("`name` must not contain control characters".to_owned());
     }
+    if let Some(c) = name.chars().find(|&c| is_invisible(c)) {
+        return Err(format!(
+            "`name` must not contain invisible characters (U+{:04X})",
+            u32::from(c)
+        ));
+    }
     Ok(())
 }
 
 /// Checks user scenarios: each one on its own, unique ids, and no id that
 /// belongs to the presets.
 pub fn validate_all(scenarios: &[ScenarioConfig], rules: &RuleSet) -> Result<(), ScenarioError> {
-    for (i, scenario) in scenarios.iter().enumerate() {
+    let mut ids = HashSet::with_capacity(scenarios.len());
+    for scenario in scenarios {
         scenario.validate(rules)?;
         if scenario.is_preset() {
             return Err(ScenarioError::ReservedId(scenario.id.clone()));
         }
-        if scenarios[..i].iter().any(|s| s.id == scenario.id) {
+        if !ids.insert(scenario.id.as_str()) {
             return Err(ScenarioError::DuplicateId(scenario.id.clone()));
         }
     }

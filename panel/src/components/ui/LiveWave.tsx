@@ -62,10 +62,10 @@ export function LiveWave(props: { feed: EventFeed; live: boolean }) {
   };
 
   onMount(() => {
-    const off = props.feed.subscribe(({ events, initial }) => {
+    const off = props.feed.subscribe(({ events, initial, late }) => {
       // While hidden or standing still the wave doesn't move, so traffic from
-      // then would pile into one bar.
-      if (initial || !visible() || !moving) return;
+      // then would pile into one bar. Late fires are on requests counted before.
+      if (initial || late || !visible() || !moving) return;
       total[BUCKETS - 1] = (total[BUCKETS - 1] ?? 0) + events.length;
       broken[BUCKETS - 1] = (broken[BUCKETS - 1] ?? 0) + events.filter(isBroken).length;
     });

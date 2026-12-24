@@ -27,9 +27,11 @@ import { focusById, onRequest, OPEN_SCENARIO } from "../lib/focus";
 import type { Scenarios } from "../lib/scenarios";
 import {
   addBlock,
+  aheadOf,
   formatClock,
   isPreset,
   MAX_SCENARIO_MS,
+  type PendingSeek,
   playheadAt,
   removeBlock,
   scenarioEnd,
@@ -95,11 +97,14 @@ export function ScenariosView(props: {
     if (p && all().some((s) => s.id === p.to)) setPending(null);
   });
 
-  // Pick something to show: the playing scenario, else the first one.
+  // Pick something to show: the playing scenario, else the first one. The
+  // presets can arrive before Vulna's first message, which brings the user's
+  // own scenarios and what is playing, so wait for that.
   createEffect(() => {
+    if (!props.playback) return;
     const id = selectedId();
     if (pending() || (id && all().some((s) => s.id === id))) return;
-    const playing = props.playback?.scenario;
+    const playing = props.playback.scenario;
     setSelectedId(playing ?? all()[0]?.id ?? null);
     setSelectedBlock(null);
   });
@@ -167,14 +172,16 @@ export function ScenariosView(props: {
   });
   /**
    * A seek on its way to Vulna: the playhead shows it right away, so arrow
-   * keys pressed in a row each move on from the last one.
+   * keys pressed in a row each move on from the last one. `taken` is Vulna's
+   * time of the seek once it answered: a message from before that was already
+   * on its way and doesn't move the playhead back.
    */
-  const [seeking, setSeeking] = createSignal<{ ms: number; at: number } | null>(null);
+  const [seeking, setSeeking] = createSignal<PendingSeek | null>(null);
   const playhead = () => {
     const p = props.playback;
     if (!loaded() || !p) return cue();
     const sent = seeking();
-    if (sent && sent.at > props.playbackAt) {
+    if (sent && aheadOf(sent, p)) {
       const moved = p.state === "playing" ? now() - sent.at : 0;
       const at = sent.ms + Math.max(moved, 0);
       return p.loop && p.length_ms > 0 ? at % p.length_ms : Math.min(at, p.length_ms);
@@ -227,10 +234,14 @@ export function ScenariosView(props: {
       setCue(ms);
       return;
     }
-    setSeeking({ ms, at: performance.now() });
+    const sent = { ms, at: performance.now(), taken: null };
+    setSeeking(sent);
     void api.seek(ms).then((r) => {
-      if (!r.ok) {
-        setSeeking(null);
+      if (r.ok) {
+        // Unless another seek went out since.
+        setSeeking((s) => (s === sent ? { ...sent, taken: r.value.at_ms } : s));
+      } else {
+        setSeeking((s) => (s === sent ? null : s));
         setPlayError(r.message);
       }
     });
@@ -348,6 +359,19 @@ export function ScenariosView(props: {
     ];
     setImportNote(parts.filter(Boolean).join(" "));
     focusById("sc-title");
+  };
+  /** Vulna exports what it saved, so not while a rename is on its way. */
+  const canExport = () => props.online && pending() === null;
+  /** An edit that isn't saved yet goes out first, so the file has it. */
+  const exportSaved = (ev: MouseEvent & { currentTarget: HTMLAnchorElement }) => {
+    const id = selectedId();
+    if (!id || !props.scenarios.pending(id)) return;
+    ev.preventDefault();
+    const link = ev.currentTarget;
+    void props.scenarios.flush(id).then(() => {
+      // Refused: the error says so, and the file would be missing the edit.
+      if (!props.scenarios.errorFor(id)) link.click();
+    });
   };
   const deleteScenario = async () => {
     const id = selectedId();
@@ -599,9 +623,10 @@ export function ScenariosView(props: {
                 <div class="sc-actions">
                   <a
                     class="xfile"
-                    href={props.online ? exportUrl(s().id, "toml") : undefined}
-                    aria-disabled={props.online ? undefined : "true"}
+                    href={canExport() ? exportUrl(s().id, "toml") : undefined}
+                    aria-disabled={canExport() ? undefined : "true"}
                     download=""
+                    onClick={exportSaved}
                     title="The scenario and the Rack rules it uses, as vulna.toml tables"
                   >
                     <FileTile kind="TOML" />
@@ -612,9 +637,10 @@ export function ScenariosView(props: {
                   </a>
                   <a
                     class="xfile"
-                    href={props.online ? exportUrl(s().id, "json") : undefined}
-                    aria-disabled={props.online ? undefined : "true"}
+                    href={canExport() ? exportUrl(s().id, "json") : undefined}
+                    aria-disabled={canExport() ? undefined : "true"}
                     download=""
+                    onClick={exportSaved}
                     title="The same, as JSON for the control API"
                   >
                     <FileTile kind="JSON" />
@@ -852,6 +878,7 @@ export function ScenariosView(props: {
                     <Note id="sc-desc-error" message={settingError("description")} />
                     <TimeField
                       id="sc-length"
+                      owner={s().id}
                       label="Length"
                       name="Scenario length, in seconds"
                       placeholder={`${String(scenarioEnd(s()) / 1000)} (the last block's end)`}
@@ -872,6 +899,7 @@ export function ScenariosView(props: {
                     <Note id="sc-length-error" message={settingError("length_ms")} />
                     <WholeNumberField
                       id="sc-seed"
+                      owner={s().id}
                       label="Seed"
                       name="Scenario seed"
                       placeholder="global seed"

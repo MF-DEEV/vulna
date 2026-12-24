@@ -14,6 +14,9 @@ export interface Snapshot {
   on: string;
   /** Vulna's clock, like `RequestEvent.started_at_ms`. */
   at_ms: number;
+  /** The playhead, and the passes completed before it. */
+  position_ms: number;
+  iteration: number;
 }
 
 /** A moment the playing scenario's blocks changed, for the chart. */
@@ -32,9 +35,31 @@ const MARK_WINDOW_MS = 70_000;
 /** At most this many are kept, however fast blocks change. */
 const MAX_MARKS = 100;
 
+const playing = (s: Snapshot | undefined) => s !== undefined && s.state !== "stopped";
+
+/** The playing scenario's old id, when `now` differs from `before` only by a rename. */
+export function renamedFrom(before: Snapshot | undefined, now: Snapshot): string | null {
+  const renamed =
+    playing(before) &&
+    playing(now) &&
+    before?.scenario &&
+    now.scenario &&
+    before.scenario !== now.scenario &&
+    before.on === now.on;
+  return renamed ? before.scenario : null;
+}
+
+/** The scenario that was playing began again, from the very start. */
+const restarted = (before: Snapshot | undefined, now: Snapshot) =>
+  before !== undefined &&
+  before.at_ms !== now.at_ms &&
+  now.state === "playing" &&
+  now.position_ms === 0 &&
+  now.iteration === 0;
+
 /**
  * `marks` with one more when `now` starts or stops a scenario, or changes
- * which blocks are on. Pausing, resuming, seeking within the same blocks and
+ * which blocks are on. Playing it again from the start is a start. Pausing, resuming, seeking within the same blocks and
  * edits that only renumber blocks are not boundaries. A rename while playing
  * carries the earlier marks over to the new id.
  */
@@ -43,22 +68,16 @@ export function addMark(
   before: Snapshot | undefined,
   now: Snapshot,
 ): readonly ScenarioMark[] {
-  const playing = (s: Snapshot | undefined) => s !== undefined && s.state !== "stopped";
-  if (
-    playing(before) &&
-    playing(now) &&
-    before?.scenario &&
-    now.scenario &&
-    before.scenario !== now.scenario &&
-    before.on === now.on
-  ) {
+  const old = renamedFrom(before, now);
+  if (old !== null && now.scenario) {
     const renamed = { scenario: now.scenario, name: now.name };
-    return marks.map((m) => (m.scenario === before.scenario ? { ...m, ...renamed } : m));
+    return marks.map((m) => (m.scenario === old ? { ...m, ...renamed } : m));
   }
   const scenario = now.scenario ?? before?.scenario;
   if (!scenario) return marks;
   const stopped = !playing(now);
-  const started = !stopped && (!playing(before) || now.scenario !== before?.scenario);
+  const started =
+    !stopped && (!playing(before) || now.scenario !== before?.scenario || restarted(before, now));
   const changed = started || (stopped && playing(before)) || (!stopped && now.on !== before?.on);
   if (!changed) return marks;
   return [

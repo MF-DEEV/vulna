@@ -1,6 +1,6 @@
 //! Rule definitions (as written in `vulna.toml`) and their compiled form.
 
-use std::{fmt, sync::Arc, time::Duration};
+use std::{collections::HashSet, fmt, sync::Arc, time::Duration};
 
 use globset::{GlobBuilder, GlobMatcher};
 
@@ -1000,6 +1000,8 @@ pub(crate) fn default_error_body(status: StatusCode) -> String {
 pub struct RuleSet {
     configs: Vec<RuleConfig>,
     rules: Vec<Rule>,
+    /// The ids of `rules`.
+    ids: HashSet<Arc<str>>,
 }
 
 impl RuleSet {
@@ -1034,14 +1036,19 @@ pub(crate) fn keep_links(rules: &mut [Rule], old: &[Rule]) {
 impl RuleSet {
     pub fn new(configs: Vec<RuleConfig>) -> Result<Self, RuleError> {
         let mut rules = Vec::with_capacity(configs.len());
+        let mut ids = HashSet::with_capacity(configs.len());
         for config in &configs {
             let rule = Rule::compile(config)?;
-            if rules.iter().any(|r: &Rule| r.id == rule.id) {
+            if !ids.insert(Arc::clone(&rule.id)) {
                 return Err(RuleError::DuplicateId(rule.id.to_string()));
             }
             rules.push(rule);
         }
-        Ok(Self { configs, rules })
+        Ok(Self {
+            configs,
+            rules,
+            ids,
+        })
     }
 
     #[must_use]
@@ -1053,6 +1060,12 @@ impl RuleSet {
     #[must_use]
     pub fn configs(&self) -> &[RuleConfig] {
         &self.configs
+    }
+
+    /// Whether a rule has the id `id`.
+    #[must_use]
+    pub fn contains(&self, id: &str) -> bool {
+        self.ids.contains(id)
     }
 
     #[must_use]

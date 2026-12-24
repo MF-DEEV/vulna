@@ -1,4 +1,4 @@
-import { createSignal, Show } from "solid-js";
+import { createEffect, createSignal, on, Show } from "solid-js";
 import { msToSeconds, secondsToMs } from "../lib/timeline";
 
 /**
@@ -18,11 +18,20 @@ export function TimeField(props: {
   min?: number;
   max: number;
   disabled: boolean;
+  /** What the field belongs to; a refused input's message goes when it changes. */
+  owner?: string;
   /** Id of the server's error for this field, when there is one. */
   serverError?: string | undefined;
   onCommit: (ms: number | undefined) => void;
 }) {
   const [error, setError] = createSignal<string | null>(null);
+  createEffect(
+    on(
+      () => props.owner,
+      () => setError(null),
+      { defer: true },
+    ),
+  );
   const shown = () => (props.value === undefined ? "" : msToSeconds(props.value));
   const commit = (input: HTMLInputElement) => {
     setError(null);
@@ -36,7 +45,7 @@ export function TimeField(props: {
     if (ms === null || ms < min || ms > props.max) {
       input.value = shown();
       setError(
-        `A time in seconds from ${msToSeconds(min)} to ${msToSeconds(props.max)}, like 12.5.`,
+        `A time in seconds from ${msToSeconds(min)} to ${msToSeconds(props.max)}, like 12.5, with up to three decimals.`,
       );
       return;
     }

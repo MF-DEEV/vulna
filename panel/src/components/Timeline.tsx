@@ -375,7 +375,7 @@ export function Timeline(props: TimelineProps) {
                   type="button"
                   class="blk-body"
                   id={`timeline@${String(index)}`}
-                  aria-pressed={props.selected === index}
+                  aria-current={props.selected === index ? "true" : undefined}
                   aria-label={`Block ${String(index + 1)}${block().name ? `, ${block().name ?? ""}` : ""}: ${describeBlock(block())}, ${where(shown(), index)}${live() ? ", on now" : ""}${props.invalid === index ? ", not saved" : ""}`}
                   onPointerDown={(ev) => {
                     startDrag(ev, index, "move");

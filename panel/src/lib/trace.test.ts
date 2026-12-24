@@ -141,6 +141,15 @@ describe("countFires", () => {
     expect(counts.has(scenarioKey("ride", "api"))).toBe(false);
   });
 
+  test("fires from before a rename count under the scenario's new id", () => {
+    const from = (scenario: string) =>
+      testApplied({ scenario: { scenario, block: 0, track: "network" } });
+    const events = [at(50_000, 10, [from("ride")]), at(50_100, 10, [from("commute")])];
+    const counts = countFires(events, 40_000, new Map([["ride", "commute"]]));
+    expect(counts.get(scenarioKey("commute", "network"))).toBe(2);
+    expect(counts.has(scenarioKey("ride", "network"))).toBe(false);
+  });
+
   test("no events, no counts", () => {
     expect(countFires([], 0).size).toBe(0);
   });

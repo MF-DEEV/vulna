@@ -1,4 +1,4 @@
-import { createSignal, Show } from "solid-js";
+import { createEffect, createSignal, on, Show } from "solid-js";
 
 /**
  * A label, a text input for a whole number (empty means "not set") and a hint,
@@ -20,11 +20,20 @@ export function WholeNumberField(props: {
   max: number;
   value: number | undefined;
   disabled: boolean;
+  /** What the field belongs to; a refused input's message goes when it changes. */
+  owner?: string;
   /** Id of the server's error for this field, when there is one. */
   serverError?: string | undefined;
   onCommit: (value: number | undefined) => void;
 }) {
   const [error, setError] = createSignal<string | null>(null);
+  createEffect(
+    on(
+      () => props.owner,
+      () => setError(null),
+      { defer: true },
+    ),
+  );
   const commit = (input: HTMLInputElement) => {
     const text = input.value.trim();
     setError(null);

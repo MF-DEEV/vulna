@@ -2499,7 +2499,6 @@ a.chip {
     gap: 0 var(--s-6);
   }
   .route {
-    order: 5;
     width: 100%;
     padding: 0 0 8px;
   }
@@ -2511,7 +2510,6 @@ a.chip {
     padding-top: 10px;
   }
   .tabs {
-    order: 4;
     width: calc(100% + var(--gutter) * 2);
     margin: 4px calc(var(--gutter) * -1) 0;
     padding: 0 calc(var(--gutter) - 12px);
@@ -2740,6 +2738,16 @@ a.chip {
 @media (max-width: 480px) {
   .brand .logo {
     height: 30px;
+  }
+  /* The logo and the buttons share a row down to 390 px. */
+  .top {
+    column-gap: 4px;
+  }
+  .top-actions {
+    gap: 2px;
+  }
+  .palette-open {
+    padding: 0 6px;
   }
 }
 @media (prefers-reduced-motion: reduce) {
@@ -4405,6 +4413,13 @@ kbd {
 }
 .blk.live .blk-name {
   color: var(--fg-2);
+}
+/* The name ends before the state tag in the corner. */
+.blk-body:has(.blk-state) .blk-name {
+  max-width: calc(100% - 26px);
+}
+.blk.bad .blk-body:has(.blk-state) .blk-name {
+  max-width: calc(100% - 78px);
 }
 .blk-state {
   position: absolute;

@@ -181,19 +181,11 @@ pub(crate) async fn list_presets() -> Json<&'static [ScenarioConfig]> {
     Json(presets::all())
 }
 
-/// A user scenario or a preset.
-fn find_scenario(state: &AppState, id: &str) -> Result<ScenarioConfig, ApiError> {
-    presets::get(id)
-        .cloned()
-        .or_else(|| state.store.scenarios().iter().find(|s| s.id == id).cloned())
-        .ok_or_else(|| ApiError::not_found(format!("no scenario with id `{id}`")))
-}
-
 pub(crate) async fn get_scenario(
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<ScenarioConfig>, ApiError> {
-    find_scenario(&state, &id).map(Json)
+    state.store.find(&id).map(Json)
 }
 
 pub(crate) async fn create_scenario(
@@ -278,11 +270,7 @@ pub(crate) async fn export_scenario(
     ApiPath(id): ApiPath<String>,
     ApiQuery(query): ApiQuery<ExportQuery>,
 ) -> Result<impl IntoResponse, ApiError> {
-    let scenario = find_scenario(&state, &id)?;
-    let text = transfer::render(
-        &transfer::bundle(&scenario, &state.store.rules()),
-        query.format,
-    )?;
+    let text = transfer::render(&state.store.bundle(&id).await?, query.format)?;
     let content_type = match query.format {
         transfer::Format::Toml => "application/toml; charset=utf-8",
         transfer::Format::Json => "application/json",

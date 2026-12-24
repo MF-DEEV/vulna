@@ -140,9 +140,14 @@ export function ruleChanges(
  * How often each rule fired among the requests that finished after `cutoff`,
  * and each scenario's tracks under `scenarioKey(id, track)`. Events are in
  * arrival order, so the walk goes back from the newest and stops well past the
- * cutoff (a slow old request can still have finished after it).
+ * cutoff (a slow old request can still have finished after it). `renamed` maps
+ * the old ids of scenarios renamed while playing to their current ones.
  */
-export function countFires(events: readonly RequestEvent[], cutoff: number): Map<string, number> {
+export function countFires(
+  events: readonly RequestEvent[],
+  cutoff: number,
+  renamed: ReadonlyMap<string, string> = new Map(),
+): Map<string, number> {
   const counts = new Map<string, number>();
   for (let i = events.length - 1; i >= 0; i--) {
     const e = events[i];
@@ -154,7 +159,8 @@ export function countFires(events: readonly RequestEvent[], cutoff: number): Map
     for (const a of e.applied) {
       counts.set(a.rule_id, (counts.get(a.rule_id) ?? 0) + 1);
       if (a.scenario) {
-        const key = scenarioKey(a.scenario.scenario, a.scenario.track);
+        const id = a.scenario.scenario;
+        const key = scenarioKey(renamed.get(id) ?? id, a.scenario.track);
         counts.set(key, (counts.get(key) ?? 0) + 1);
       }
     }

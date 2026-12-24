@@ -180,7 +180,7 @@ export function ModuleBody(props: ControlsProps) {
             />
             <div class="ctl">
               <Choice
-                label={`${props.label} status code`}
+                label={`${props.label} answers with status code`}
                 options={statusChoices(TIMEOUT_STATUSES, r().status)}
                 value={r().status}
                 disabled={!props.online}

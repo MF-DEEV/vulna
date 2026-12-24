@@ -2,6 +2,7 @@ import { createEffect, createMemo, on, onCleanup, onMount } from "solid-js";
 import uPlot from "uplot";
 import "uplot/dist/uPlot.min.css";
 import type { RequestEvent } from "../bindings/RequestEvent";
+import { columns } from "../lib/columns";
 import { chaosLabel, formatMs, isBroken, statusText } from "../lib/events";
 import { token } from "../lib/tokens";
 
@@ -10,6 +11,16 @@ const Y_MIN = 10;
 const Y_MAX = 10_000;
 /** How close the pointer has to be to a stick to pick it, in CSS pixels. */
 const PICK_PX = 8;
+/** Width of a broken request's stick, in CSS pixels. */
+const STICK_PX = 4;
+/** Busy traffic: one column per this many CSS pixels, a pixel of it a gap. */
+const COLUMN_PX = 5;
+
+/** How tall a request is drawn, in ms: injected errors reach the top. */
+const heightMs = (e: RequestEvent) =>
+  e.applied.some((a) => a.module === "error")
+    ? Y_MAX
+    : Math.min(Y_MAX, Math.max(Y_MIN, e.total_ms));
 
 interface Props {
   events: readonly RequestEvent[];
@@ -43,7 +54,9 @@ function hatchPattern(ctx: CanvasRenderingContext2D, color: string): CanvasPatte
 /**
  * The 60 s "seismograph": one stick per request, height is total time on a log
  * scale. Requests a module touched are wider, hatched and capped; injected
- * errors reach the top. The log below is the accessible view of the same data.
+ * errors reach the top. With more requests than pixels, each column stands for
+ * several: as tall as the slowest one, stronger with more of them. The log
+ * below is the accessible view of the same data.
  */
 export function Scope(props: Props) {
   let host!: HTMLDivElement;
@@ -130,18 +143,46 @@ export function Scope(props: Props) {
       // skyline of caps instead of a solid wall; the hatch, the width and the
       // cap tell them from passed ones without colour. The caps go on last so
       // a slower passed request next to one can't hide it.
-      const w = 4 * px;
+      const w = STICK_PX * px;
+      const stick = (ms: number) => Math.max(base - u.valToPos(ms, "y", true), 2 * px);
+      const drawColumns = () => {
+        const sliceMs = (WINDOW_S * 1000 * COLUMN_PX * px) / width;
+        const all = columns(points, sliceMs, heightMs);
+        const most = all.reduce((max, c) => Math.max(max, c.passed), 1);
+        for (const c of all) {
+          const x = Math.round(u.valToPos(c.atMs / 1000, "x", true)) - 2 * px;
+          if (x < left - w || x > left + width) continue;
+          // The hatch goes behind, stronger with the share that broke, and the
+          // cap on top, so a slow passed request can't hide it.
+          if (c.broken > 0) {
+            const h = stick(c.brokenMs);
+            ctx.globalAlpha = 0.15 + 0.5 * (c.broken / (c.passed + c.broken));
+            ctx.fillStyle = hatch ?? broken;
+            ctx.fillRect(x, base - h, w, h);
+          }
+          if (c.passed > 0) {
+            const h = stick(c.passedMs);
+            ctx.globalAlpha = 0.35 + 0.65 * (c.passed / most);
+            ctx.fillStyle = passed;
+            ctx.fillRect(x, base - h, w, h);
+          }
+          if (c.broken > 0) {
+            ctx.globalAlpha = 1;
+            ctx.fillStyle = broken;
+            ctx.fillRect(x, base - stick(c.brokenMs), w, 2 * px);
+          }
+        }
+        ctx.globalAlpha = 1;
+      };
       const caps: [number, number][] = [];
       const passes: [number, number][] = [];
+      const dense = points.length > width / px;
+      if (dense) drawColumns();
       ctx.beginPath();
-      for (const e of points) {
+      for (const e of dense ? [] : points) {
         const x = Math.round(u.valToPos(e.started_at_ms / 1000, "x", true));
         if (x < left - 4 * px || x > left + width + 4 * px) continue;
-        const injectedError = e.applied.some((a) => a.module === "error");
-        const y = injectedError
-          ? top
-          : u.valToPos(Math.min(Y_MAX, Math.max(Y_MIN, e.total_ms)), "y", true);
-        const h = Math.max(base - y, 2 * px);
+        const h = stick(heightMs(e));
         if (!isBroken(e)) {
           passes.push([x, h]);
           continue;
@@ -162,10 +203,7 @@ export function Scope(props: Props) {
       const sel = props.selected;
       if (sel) {
         const x = Math.round(u.valToPos(sel.started_at_ms / 1000, "x", true)) + 0.5;
-        const injectedError = sel.applied.some((a) => a.module === "error");
-        const y = injectedError
-          ? top
-          : u.valToPos(Math.min(Y_MAX, Math.max(Y_MIN, sel.total_ms)), "y", true);
+        const y = u.valToPos(heightMs(sel), "y", true);
         ctx.strokeStyle = pick;
         ctx.lineWidth = px;
         ctx.setLineDash([3 * px, 3 * px]);
@@ -332,7 +370,7 @@ export function Scope(props: Props) {
     <div
       class="scope"
       role="img"
-      aria-label="Requests over the last 60 seconds. Each line is one request; taller means slower. Requests a module touched are wide and hatched. Dashed lines mark when a scenario's blocks changed."
+      aria-label="Requests over the last 60 seconds. Each line is one request; taller means slower. In busy traffic each column stands for several. Requests a module touched are wide and hatched. Dashed lines mark when a scenario's blocks changed."
     >
       <div class="scope-plot" ref={host} aria-hidden="true" />
       <div class="tip" ref={tip} aria-hidden="true" />

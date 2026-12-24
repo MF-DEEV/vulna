@@ -45,7 +45,7 @@ import { frameUrl, momentOf, screenshotFor, screenshotUrl, SETTLE_MS } from "./l
 import { createLive } from "./lib/live";
 import { focusById, focusModule, OPEN_SCENARIO, SHOW_SOURCE, START_DEVICE } from "./lib/focus";
 import { createRack } from "./lib/rack";
-import { addMark, markLabel, type ScenarioMark, type Snapshot } from "./lib/marks";
+import { addMark, markLabel, renamedFrom, type ScenarioMark, type Snapshot } from "./lib/marks";
 import { createScenarios } from "./lib/scenarios";
 import {
   activeLabel,
@@ -150,6 +150,8 @@ export function App() {
    */
   const [marks, setMarks] = createSignal<readonly ScenarioMark[]>([]);
   let lastSnapshot: Snapshot | undefined;
+  /** Old ids of scenarios renamed while playing, to the id they have now. */
+  const renames = new Map<string, string>();
   createEffect(
     on(
       () => live.status()?.playback,
@@ -162,7 +164,16 @@ export function App() {
           state: p.state,
           on: activeLabel(s, p.active),
           at_ms: p.at_ms,
+          position_ms: p.position_ms,
+          iteration: p.iteration,
         };
+        const old = renamedFrom(lastSnapshot, now);
+        const id = now.scenario;
+        if (id !== null) {
+          for (const [from, to] of renames) if (to === old) renames.set(from, id);
+          if (old !== null) renames.set(old, id);
+          renames.delete(id);
+        }
         // The first snapshot after loading is where things stand, not a change.
         if (lastSnapshot) setMarks((all) => addMark(all, lastSnapshot, now));
         lastSnapshot = now;
@@ -329,7 +340,7 @@ export function App() {
    * How often each rule fired in the last 10 s, and each playing scenario's
    * tracks under `scenarioKey(id, track)`.
    */
-  const firesByRule = createMemo(() => countFires(untrack(live.events), now() - 10_000));
+  const firesByRule = createMemo(() => countFires(untrack(live.events), now() - 10_000, renames));
   /** Rack rules the playing scenario's active blocks turned on. */
   const scenarioRules = createMemo(() => {
     const p = live.status()?.playback;

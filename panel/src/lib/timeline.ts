@@ -241,9 +241,15 @@ export function formatClock(ms: number): string {
 /** `12.5`: milliseconds as seconds, for editing. */
 export const msToSeconds = (ms: number): string => String(Math.round(ms) / 1000);
 
-/** Seconds typed by a person, as whole milliseconds; `null` when it isn't a time. */
+/**
+ * Seconds typed by a person, as whole milliseconds; `null` when it isn't a
+ * time. A comma works as the decimal separator, except where it could also
+ * separate thousands: `1,500` is refused rather than read as 1.5.
+ */
 export function secondsToMs(text: string): number | null {
-  const t = text.trim().replace(",", ".").replace(/\s*s$/, "");
+  const typed = text.trim().replace(/\s*s$/, "");
+  if (/^[1-9]\d*,\d{3}$/.test(typed)) return null;
+  const t = typed.replace(",", ".");
   if (!/^\d+(\.\d{0,3})?$/.test(t)) return null;
   return Math.round(Number(t) * 1000);
 }
@@ -346,3 +352,17 @@ export function cueAt(cues: readonly Cue[], ms: number): number {
  */
 export const scenarioKey = (id: string, track?: Track): string =>
   track ? `scenario ${id} ${track}` : `scenario ${id}`;
+
+/** A seek the panel sent and shows before Vulna's own message about it. */
+export interface PendingSeek {
+  ms: number;
+  /** `performance.now()` when it was sent. */
+  at: number;
+  /** Vulna's time (`Playback.at_ms`) at which it took the seek; `null` until it answers. */
+  taken: number | null;
+}
+
+/** Whether `playback` is from before `seek`, so the seek's position still holds. */
+export function aheadOf(seek: PendingSeek, playback: Playback): boolean {
+  return seek.taken === null || playback.at_ms < seek.taken;
+}
