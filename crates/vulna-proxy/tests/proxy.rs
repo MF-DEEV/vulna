@@ -33,9 +33,23 @@ fn full(s: impl Into<Bytes>) -> TestBody {
     Full::new(s.into()).boxed_unsync()
 }
 
+/// Every request target the HTTP upstreams got. Tests run side by side, so one
+/// that waits for its request gives it a query of its own.
+static SEEN: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// Waits until an upstream has `target`, so the request is surely in flight.
+async fn upstream_has(target: &str) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !SEEN.lock().unwrap().iter().any(|t| t == target) {
+        assert!(Instant::now() < deadline, "{target} never got there");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
 /// Echoes the request as `METHOD path host xff body`, and streams three SSE events
 /// 200 ms apart on `/sse` (the same as plain text on `/stream`).
 async fn upstream_handler(req: Request<Incoming>) -> Result<Response<TestBody>, Infallible> {
+    SEEN.lock().unwrap().push(req.uri().to_string());
     if req.uri().path() == "/sse" || req.uri().path() == "/stream" {
         let content_type = if req.uri().path() == "/sse" {
             "text/event-stream"
@@ -1170,18 +1184,30 @@ async fn a_large_cut_delivers_every_byte_up_to_the_cut() {
 
 #[tokio::test]
 async fn shutdown_lets_go_of_held_connections() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
     let h = Harness::with_http_upstream(vec![drop_rule(vulna_core::DropMode::Hang, None)], 0).await;
-    let addr = h.addr;
-    let held = tokio::spawn(async move { raw_get(addr, "/api/x", Duration::from_secs(10)).await });
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    let mut stream = tokio::net::TcpStream::connect(h.addr).await.unwrap();
+    // An answered request first: the proxy has the connection by then.
+    stream
+        .write_all(b"GET /ready HTTP/1.1\r\nhost: x\r\n\r\n")
+        .await
+        .unwrap();
+    let mut answer = Vec::new();
+    while !answer.ends_with(b" 127.0.0.1 - ") {
+        assert_ne!(stream.read_buf(&mut answer).await.unwrap(), 0);
+    }
+    stream
+        .write_all(b"GET /api/x HTTP/1.1\r\nhost: x\r\n\r\n")
+        .await
+        .unwrap();
+    let mut written = Vec::new();
+    let held = tokio::time::timeout(Duration::from_millis(200), stream.read_to_end(&mut written));
+    assert!(held.await.is_err(), "the rule holds the connection");
     let started = Instant::now();
     drop(h);
-    let written = held.await.unwrap();
-    assert_eq!(
-        written.as_deref(),
-        Some(&b""[..]),
-        "closed without an answer"
-    );
+    stream.read_to_end(&mut written).await.unwrap();
+    assert!(written.is_empty(), "closed without an answer");
     assert!(
         started.elapsed() < Duration::from_secs(2),
         "{:?}",
@@ -1428,7 +1454,7 @@ async fn requests_in_flight_when_offline_resets_name_the_rule() {
     let h = Harness::with_http_upstream(vec![], 0).await;
     // `/slow` answers after two seconds; the network goes down meanwhile.
     let slow = tokio::spawn({
-        let url = h.url("/slow");
+        let url = h.url("/slow?in-flight");
         async move {
             Client::builder(TokioExecutor::new())
                 .build_http::<Full<Bytes>>()
@@ -1436,12 +1462,17 @@ async fn requests_in_flight_when_offline_resets_name_the_rule() {
                 .await
         }
     });
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    upstream_has("/slow?in-flight").await;
     h.engine
         .replace_rules(RuleSet::new(vec![rule("net-down", "**", 100.0, Module::Offline)]).unwrap());
     assert!(slow.await.unwrap().is_err());
-    let events = h.wait_for(|e| e.iter().any(|e| e.path == "/slow")).await;
-    let slow = events.iter().find(|e| e.path == "/slow").unwrap();
+    let events = h
+        .wait_for(|e| {
+            let has = |path: &str| e.iter().any(|e| e.path == path);
+            has("/slow?in-flight") && has("(open connection)")
+        })
+        .await;
+    let slow = events.iter().find(|e| e.path == "/slow?in-flight").unwrap();
     assert_eq!(slow.status, None);
     assert_eq!(
         slow.error.as_deref(),
@@ -1464,9 +1495,13 @@ async fn an_offline_request_takes_its_http2_siblings_down_with_it() {
     let client = Client::builder(TokioExecutor::new())
         .http2_only(true)
         .build_http::<Full<Bytes>>();
-    let slow = client.request(Request::get(h.url("/slow")).body(Full::default()).unwrap());
+    let slow = client.request(
+        Request::get(h.url("/slow?sibling"))
+            .body(Full::default())
+            .unwrap(),
+    );
     let offline = async {
-        tokio::time::sleep(Duration::from_millis(200)).await;
+        upstream_has("/slow?sibling").await;
         client
             .request(Request::get(h.url("/api/x")).body(Full::default()).unwrap())
             .await
@@ -1476,7 +1511,7 @@ async fn an_offline_request_takes_its_http2_siblings_down_with_it() {
     let events = h
         .wait_for(|e| e.iter().filter(|e| e.status.is_none()).count() == 2)
         .await;
-    let slow = events.iter().find(|e| e.path == "/slow").unwrap();
+    let slow = events.iter().find(|e| e.path == "/slow?sibling").unwrap();
     assert_eq!(slow.applied.len(), 1, "{slow:?}");
     assert_eq!(slow.applied[0].rule_id, "down");
 }

@@ -2,8 +2,19 @@ name: CI
 
 on:
   pull_request:
+    # Text alone changes nothing the jobs check, except the generated notices.
+    paths: &paths
+      - "**"
+      - "!**/*.md"
+      - THIRD_PARTY_NOTICES.md
+      - "site/**"
   push:
     branches: [main]
+    paths: *paths
+  # Mondays, on Linux and macOS.
+  schedule:
+    - cron: "17 5 * * 1"
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -22,9 +33,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # macOS minutes are billed at 10x in private repos, so PRs only run on Ubuntu.
-        os: ${{ github.event_name == 'push' && fromJSON('["ubuntu-latest", "macos-latest"]') || fromJSON('["ubuntu-latest"]') }}
+        # A macOS minute costs ten Linux ones in a private repository, so there
+        # macOS runs weekly or by hand. In a public one it runs every time.
+        os: ${{ fromJSON(github.event.repository.private && contains(fromJSON('["pull_request", "push"]'), github.event_name) && '["ubuntu-latest"]' || '["ubuntu-latest", "macos-latest"]') }}
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
       - name: Install toolchain
@@ -104,8 +117,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ github.event_name == 'push' && fromJSON('["ubuntu-latest", "macos-latest"]') || fromJSON('["ubuntu-latest"]') }}
+        os: ${{ fromJSON(github.event.repository.private && contains(fromJSON('["pull_request", "push"]'), github.event_name) && '["ubuntu-latest"]' || '["ubuntu-latest", "macos-latest"]') }}
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
     defaults:
       run:
         working-directory: panel
@@ -124,6 +138,7 @@ jobs:
   shop:
     name: Demo shop
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     defaults:
       run:
         working-directory: examples/shop
@@ -141,6 +156,7 @@ jobs:
   site:
     name: Landing page
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     defaults:
       run:
         working-directory: site
@@ -159,6 +175,7 @@ jobs:
   demos:
     name: Demo scripts
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     defaults:
       run:
         working-directory: scripts/demos
@@ -175,6 +192,7 @@ jobs:
   notices:
     name: Third-party notices
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
       - uses: oven-sh/setup-bun@v2
