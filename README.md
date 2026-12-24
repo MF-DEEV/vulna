@@ -43,7 +43,9 @@ Every GIF in this README is the real panel and the real binary. The tour's runs 
 
 ## Quickstart
 
-Vulna runs on macOS and Linux and isn't released yet, so build it from source with [Rust](https://rustup.rs) and [Bun](https://bun.sh):
+On Linux, download the archive for your machine from the [releases](https://github.com/MF-DEEV/vulna/releases), unpack it and put `vulna` on your `PATH`.
+
+On macOS, build it from source with [Rust](https://rustup.rs) and [Bun](https://bun.sh). The same works on Linux:
 
 ```
 git clone https://github.com/MF-DEEV/vulna
@@ -263,9 +265,11 @@ The [docs](docs/README.md) have a guide for each part:
 
 ## Status
 
-Early development. Nothing is released yet, and the CLI, the config format and the API can still change. The [plan](docs/PLAN.md) has the roadmap.
+Early development. Until 1.0, a minor version can change the CLI, the config format or the API, and the [changelog](CHANGELOG.md) says what changed. The [plan](docs/PLAN.md) has the roadmap.
 
 ## Development
+
+[CONTRIBUTING.md](CONTRIBUTING.md) says how to send a change, and [SECURITY.md](SECURITY.md) how to report a vulnerability.
 
 The Rust workspace lives in `crates/`, the panel (SolidJS, managed with bun) in `panel/`, the test helpers (a bun workspace) in `packages/`, a test shop in `examples/shop` that the end-to-end tests and most recordings break ([Halftone](examples/shop/README.md), with five bugs to find), the landing page in `site/`, the scripts that record this README's demos in `scripts/demos`, and the logo with the script that draws it in `docs/brand` and `scripts/brand`.
 

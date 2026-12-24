@@ -1,0 +1,15 @@
+name: Idea
+description: Something Vulna should do
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What you're trying to test
+      description: The app, and the kind of failure you want to see it handle.
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would help

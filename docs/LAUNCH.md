@@ -8,10 +8,10 @@ Open issues worth closing first, most important first:
 
 - [x] [#42](https://github.com/MF-DEEV/vulna/issues/42): `rust-version` now says 1.88, which the code needs.
 - [x] [#29](https://github.com/MF-DEEV/vulna/issues/29): a Chromium left running by a killed Vulna is now stopped, and its profile removed, when Vulna next starts.
-- [ ] [#40](https://github.com/MF-DEEV/vulna/issues/40): the panel doesn't show the LAN address and QR code for a phone, which the plan promises. The mobile guide works around it for now.
+- [x] [#40](https://github.com/MF-DEEV/vulna/issues/40): the panel shows the address for a phone, with a QR code.
 - [x] [#41](https://github.com/MF-DEEV/vulna/issues/41): Chromium now records a phone at twice its CSS size.
-- [ ] [#8](https://github.com/MF-DEEV/vulna/issues/8) and [#7](https://github.com/MF-DEEV/vulna/issues/7): log rows under 44 px, and reduced motion that needs a reload. Both are small.
-- [ ] [#6](https://github.com/MF-DEEV/vulna/issues/6): the Monitor chart above about 85 requests a second, which a busy app reaches.
+- [x] [#8](https://github.com/MF-DEEV/vulna/issues/8) and [#7](https://github.com/MF-DEEV/vulna/issues/7): log rows are 44 px on touch screens, and the panel follows a change of the reduced motion setting.
+- [x] [#6](https://github.com/MF-DEEV/vulna/issues/6): the Monitor chart groups requests when there are too many to draw one by one.
 
 Polish for the landing page (`site/`):
 
@@ -23,12 +23,13 @@ Polish for the landing page (`site/`):
 
 ## 2. Things that assume the repository is private
 
-- [ ] `docs/ci.md` (GitHub Actions) builds Vulna with `cargo install --git`, which gives a binary without the panel, and says the install needs a token while the repository is private. After the release, download the release archive in that job instead (it has the panel, is faster and pins a version).
-- [ ] "Isn't released yet" and "Nothing is released yet" in `README.md` (the quickstart and Status), `docs/getting-started.md`, `docs/ci.md` and `examples/shop/README.md`, and "isn't on a package registry yet" on the landing page: change them once the binaries are out, and put the download (or `npx vulna`, see section 6) first.
+- [ ] `docs/ci.md` (GitHub Actions) installs Vulna with `cargo install --git --tag`, and says that needs a token while the repository is private. Once it's public, download the release archive in that job instead, which is faster and has the panel.
+- [x] The README and the guides put the Linux download first.
+- [ ] The landing page only shows how to build from source. Add the download there, and the macOS one to the README and Getting started once it exists.
 - [ ] The landing page's GitHub, docs and `git clone` links, and its "open source" line, only work for visitors once the repository is public.
 - [ ] The film at the top of `README.md` was uploaded while the repository was private, so only people with access can play it. Once the repository is public, open the README signed out: if the film doesn't play, attach it to an issue again and swap the link ([where it lives](media/README.md#the-film)).
-- [ ] `docs/PLAN.md` becomes public with the repository. Sections 10 and 11 hold internal notes (the working agreement, local paths, notes about the reviewer). Trim them before flipping the visibility.
-- [ ] CI runs macOS only on `main`, because macOS minutes cost about ten times as much as Linux ones in a private repository. Standard runners are free for public repositories, so after going public, run macOS on PRs too and update the comment in `ci.yml` and the CI line in `docs/PLAN.md`.
+- [x] `docs/PLAN.md` holds no internal notes any more. Older versions of it stay in the git history.
+- [x] CI runs macOS once a week or by hand while the repository is private, because a macOS minute costs ten Linux ones. In a public repository, where standard runners are free, `ci.yml` runs macOS every time by itself.
 
 ## 3. Make the repository public
 
@@ -36,7 +37,7 @@ Polish for the landing page (`site/`):
 - [ ] Settings: a description ("Break your app's API traffic on purpose and watch how it copes"), the website once it's deployed, and topics such as `chaos-engineering`, `proxy`, `testing`, `rust`, `react-native`, `playwright`.
 - [ ] A social preview image (Settings > General).
 - [ ] Protect `main`: require the CI checks and a pull request.
-- [ ] Add `CONTRIBUTING.md` (the checks in README's Development section, Conventional Commits) and `SECURITY.md` (how to report, and that the control API has no authentication by design and should stay on `127.0.0.1`).
+- [x] `CONTRIBUTING.md`, `SECURITY.md` and issue templates.
 - [ ] Turn on private vulnerability reporting, and Discussions if you want questions out of issues.
 - [ ] Flip the visibility.
 
