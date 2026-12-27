@@ -10,17 +10,17 @@ Download the archive for your machine from the [latest release](https://github.c
 
 | Machine             | Archive                                       |
 | ------------------- | --------------------------------------------- |
-| Mac, Apple silicon  | `vulna-0.1.0-aarch64-apple-darwin.tar.gz`      |
-| Mac, Intel          | `vulna-0.1.0-x86_64-apple-darwin.tar.gz`       |
-| Linux, x86_64       | `vulna-0.1.0-x86_64-unknown-linux-gnu.tar.gz`  |
-| Linux, arm64        | `vulna-0.1.0-aarch64-unknown-linux-gnu.tar.gz` |
+| Mac, Apple silicon  | `vulna-0.1.1-aarch64-apple-darwin.tar.gz`      |
+| Mac, Intel          | `vulna-0.1.1-x86_64-apple-darwin.tar.gz`       |
+| Linux, x86_64       | `vulna-0.1.1-x86_64-unknown-linux-gnu.tar.gz`  |
+| Linux, arm64        | `vulna-0.1.1-aarch64-unknown-linux-gnu.tar.gz` |
 
 Then unpack it and put the binary on your `PATH`, for example on an Apple silicon Mac:
 
 ```
-tar xzf vulna-0.1.0-aarch64-apple-darwin.tar.gz
+tar xzf vulna-0.1.1-aarch64-apple-darwin.tar.gz
 sudo mkdir -p /usr/local/bin
-sudo install vulna-0.1.0-aarch64-apple-darwin/vulna /usr/local/bin/
+sudo install vulna-0.1.1-aarch64-apple-darwin/vulna /usr/local/bin/
 ```
 
 The macOS binary isn't notarized. If you downloaded it with a browser, macOS blocks it until you run `sudo xattr -d com.apple.quarantine /usr/local/bin/vulna`.
@@ -66,7 +66,7 @@ vulna --target http://localhost:3000
 It prints where everything is (and, below this, the Device view's tools it found):
 
 ```
-vulna 0.1.0
+vulna 0.1.1
   proxy     http://localhost:8080
   panel     http://localhost:8090
   upstream  / -> http://localhost:3000 (target)

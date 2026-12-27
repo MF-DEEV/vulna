@@ -577,7 +577,7 @@ fn stdout_belongs_to_the_command() {
     .unwrap();
     assert_eq!(output.status.code(), Some(0));
     assert_eq!(String::from_utf8_lossy(&output.stdout), "{\"ok\":true}\n");
-    assert!(String::from_utf8_lossy(&output.stderr).contains("vulna 0.1.0"));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("vulna 0.1.1"));
 }
 
 #[test]
