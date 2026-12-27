@@ -101,7 +101,7 @@ The file is written a request at a time as it downloads. A second export waits f
 
 ## Working on the panel
 
-The layout started from a static mockup, [docs/mockup/index.html](mockup/index.html), which you can open in a browser. The look (colours, glows, fonts, spacing, durations and easing) lives in one file, `panel/src/styles/tokens.css`, which the canvas chart and the WebGL scenes read too. The landing page in `site/` imports it as well, so a renamed or removed token changes the page too. The particle scenes use [OGL](https://github.com/oframe/ogl) and load as separate chunks when the Monitor shows them.
+The look (colours, glows, fonts, spacing, durations and easing) lives in one file, `panel/src/styles/tokens.css`, which the canvas chart and the WebGL scenes read too. The landing page in `site/` imports it as well, so a renamed or removed token changes the page too. The particle scenes use [OGL](https://github.com/oframe/ogl) and load as separate chunks when the Monitor shows them.
 
 The panel is a SolidJS app in `panel/`. Build it before you build Vulna, or the binary serves only the API (and says so at `/`):
 

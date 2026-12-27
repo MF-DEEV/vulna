@@ -2,7 +2,7 @@
 
 ## Report a vulnerability
 
-Please don't describe it in a public issue. If the repository's Security tab has a "Report a vulnerability" button, use that. Otherwise open an issue that only asks for a private contact.
+Please don't describe it in a public issue. Use "Report a vulnerability" in the repository's Security tab.
 
 Say which version you run (`vulna --version`), how to reproduce the problem and what someone could do with it. Fixes go into the latest release.
 
