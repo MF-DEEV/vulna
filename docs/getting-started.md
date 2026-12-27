@@ -6,14 +6,26 @@ Vulna is a proxy you put between your app and its API. Your app talks to Vulna, 
 
 Vulna runs on macOS and Linux.
 
-On Linux, download the archive for your machine (`x86_64` or `aarch64`) from the [releases](https://github.com/MF-DEEV/vulna/releases), then unpack it and put the binary on your `PATH`:
+Download the archive for your machine from the [latest release](https://github.com/MF-DEEV/vulna/releases/latest):
+
+| Machine             | Archive                                       |
+| ------------------- | --------------------------------------------- |
+| Mac, Apple silicon  | `vulna-0.1.0-aarch64-apple-darwin.tar.gz`      |
+| Mac, Intel          | `vulna-0.1.0-x86_64-apple-darwin.tar.gz`       |
+| Linux, x86_64       | `vulna-0.1.0-x86_64-unknown-linux-gnu.tar.gz`  |
+| Linux, arm64        | `vulna-0.1.0-aarch64-unknown-linux-gnu.tar.gz` |
+
+Then unpack it and put the binary on your `PATH`, for example on an Apple silicon Mac:
 
 ```
-tar xzf vulna-0.1.0-x86_64-unknown-linux-gnu.tar.gz
-sudo install vulna-0.1.0-x86_64-unknown-linux-gnu/vulna /usr/local/bin/
+tar xzf vulna-0.1.0-aarch64-apple-darwin.tar.gz
+sudo mkdir -p /usr/local/bin
+sudo install vulna-0.1.0-aarch64-apple-darwin/vulna /usr/local/bin/
 ```
 
-There is no macOS download for 0.1.0 yet, so build it from source there. That works on Linux too. You need [Rust](https://rustup.rs) 1.88 or later and [Bun](https://bun.sh) 1.3 or later, for the panel.
+The macOS binary isn't notarized. If you downloaded it with a browser, macOS blocks it until you run `sudo xattr -d com.apple.quarantine /usr/local/bin/vulna`.
+
+You can also build it from source. You need [Rust](https://rustup.rs) 1.88 or later and [Bun](https://bun.sh) 1.3 or later, for the panel.
 
 ```
 git clone https://github.com/MF-DEEV/vulna

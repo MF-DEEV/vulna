@@ -49,9 +49,9 @@ Every GIF in this README is the real panel and the real binary. The tour's runs 
 
 ## Quickstart
 
-On Linux, download the archive for your machine from the [releases](https://github.com/MF-DEEV/vulna/releases), unpack it and put `vulna` on your `PATH`.
+Download the archive for your Mac or Linux machine from the [latest release](https://github.com/MF-DEEV/vulna/releases/latest), unpack it and put `vulna` on your `PATH`. The macOS binary isn't notarized, so if a browser downloaded it, run `xattr -d com.apple.quarantine vulna` once.
 
-On macOS, build it from source with [Rust](https://rustup.rs) and [Bun](https://bun.sh). The same works on Linux:
+Or build it from source with [Rust](https://rustup.rs) and [Bun](https://bun.sh):
 
 ```
 git clone https://github.com/MF-DEEV/vulna
