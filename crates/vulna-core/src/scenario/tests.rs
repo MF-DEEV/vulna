@@ -147,6 +147,7 @@ fn block_keys_are_strict() {
 }
 
 #[test]
+#[allow(clippy::too_many_lines)] // one check per field
 fn validation_names_the_field() {
     let check = |src: &str| match parse(src) {
         Err(ConfigError::Scenario(e)) => e.to_string(),
