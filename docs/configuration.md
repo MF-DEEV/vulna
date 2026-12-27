@@ -136,7 +136,7 @@ A port of `0` lets the system pick a free one. A host of `0.0.0.0` (or `::`) lis
 Vulna prints a banner with its addresses, then one line per request, on stdout (on stderr under `vulna run`, so the command's stdout stays its own). The banner also lists the Device view's tools it found:
 
 ```
-vulna 0.1.0
+vulna 0.1.1
   proxy     http://localhost:8080
   panel     http://localhost:8090
   upstream  / -> http://localhost:3000 (target)

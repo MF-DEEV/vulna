@@ -104,9 +104,9 @@ jobs:
           node-version: 24
       - name: Install Vulna
         run: |
-          name=vulna-0.1.0-x86_64-unknown-linux-gnu
-          curl -fsSLO "https://github.com/MF-DEEV/vulna/releases/download/v0.1.0/$name.tar.gz"
-          curl -fsSLO "https://github.com/MF-DEEV/vulna/releases/download/v0.1.0/$name.tar.gz.sha256"
+          name=vulna-0.1.1-x86_64-unknown-linux-gnu
+          curl -fsSLO "https://github.com/MF-DEEV/vulna/releases/download/v0.1.1/$name.tar.gz"
+          curl -fsSLO "https://github.com/MF-DEEV/vulna/releases/download/v0.1.1/$name.tar.gz.sha256"
           sha256sum -c "$name.tar.gz.sha256"
           tar xzf "$name.tar.gz"
           sudo install "$name/vulna" /usr/local/bin/

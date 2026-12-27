@@ -2,7 +2,7 @@
 
 All notable changes to Vulna are listed here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/). Until 1.0, a minor version can change the CLI, `vulna.toml` or the control API.
 
-## [Unreleased]
+## [0.1.1] - 2026-12-27
 
 ### Fixed
 
@@ -67,5 +67,5 @@ The first release: a local reverse proxy and web panel for breaking an app's API
 - A README that opens with a one-minute film and shows every feature with a recording of it working, and the scripts in `scripts/demos` that make those recordings again.
 - Guides under `docs/`, a landing page in `site/` (live at https://vulna.vercel.app), a logo in `docs/brand/`, third-party notices in `THIRD_PARTY_NOTICES.md`, and a release workflow for `v*` tags.
 
-[Unreleased]: https://github.com/MF-DEEV/vulna/compare/v0.1.0...main
+[0.1.1]: https://github.com/MF-DEEV/vulna/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/MF-DEEV/vulna/releases/tag/v0.1.0
