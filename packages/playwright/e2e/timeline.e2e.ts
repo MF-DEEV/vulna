@@ -49,6 +49,11 @@ const block = async (vulna: VulnaFixture, index: number, scenario = id) => {
 async function box(of: Locator) {
   // The mouse works in the window, so what it touches has to be in it.
   await of.scrollIntoViewIfNeeded();
+  // Blocks glide to a new size and place, so measure them once they've arrived.
+  await of.evaluate(async (el) => {
+    const moving = el.closest(".blk")?.getAnimations() ?? [];
+    await Promise.allSettled(moving.map((a) => a.finished));
+  });
   const found = await of.boundingBox();
   if (!found) throw new Error("not on the page");
   return found;
@@ -110,6 +115,11 @@ test("the inspector sets times and refuses what it can't read", async ({ page, v
   await start.press("Enter");
   await expect(page.getByRole("alert")).toContainText("up to three decimals");
   await expect(start).toHaveValue("9.5");
+  // News about the scenario, like an earlier edit being saved, leaves it up.
+  const saved = await vulna.client.scenario(id);
+  await vulna.client.putScenario(id, { ...saved, name: "Renamed" });
+  await expect(page.locator("#sc-title")).toHaveText("Renamed");
+  await expect(page.getByRole("alert")).toContainText("up to three decimals");
   // The message belongs to this scenario, so it goes with it.
   await page.locator('[data-tour="scenario-other"]').click();
   await expect(page.locator("#sc-title")).toHaveText("Other");

@@ -1,4 +1,4 @@
-import { createEffect, createSignal, on, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, on, Show } from "solid-js";
 import { msToSeconds, secondsToMs } from "../lib/timeline";
 
 /**
@@ -25,13 +25,9 @@ export function TimeField(props: {
   onCommit: (ms: number | undefined) => void;
 }) {
   const [error, setError] = createSignal<string | null>(null);
-  createEffect(
-    on(
-      () => props.owner,
-      () => setError(null),
-      { defer: true },
-    ),
-  );
+  // A memo, so an update that leaves the owner as it was keeps the message.
+  const owner = createMemo(() => props.owner);
+  createEffect(on(owner, () => setError(null), { defer: true }));
   const shown = () => (props.value === undefined ? "" : msToSeconds(props.value));
   const commit = (input: HTMLInputElement) => {
     setError(null);
