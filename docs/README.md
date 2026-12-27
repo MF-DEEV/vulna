@@ -30,6 +30,4 @@ Start with [Getting started](getting-started.md). It takes you from building Vul
 ## Elsewhere
 
 - [Halftone](../examples/shop/README.md), the test shop the end-to-end tests and most recordings break.
-- [The plan](PLAN.md): what Vulna is for, how it's built, and the roadmap.
-- [Launch checklist](LAUNCH.md): what's left to do by hand for the first release.
 - [The README's recordings](media/README.md): which scene records each feature, and how to record it again.

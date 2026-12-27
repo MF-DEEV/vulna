@@ -1,3 +1,4 @@
 [toolchain]
-channel = "stable"
+# Pinned, so a new Rust release with new lints can't break CI by itself.
+channel = "1.100.0"
 components = ["rustfmt", "clippy"]

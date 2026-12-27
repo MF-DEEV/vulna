@@ -73,14 +73,14 @@ mod tests {
             ]),
             ["192.168.1.20", "10.0.0.5", "100.101.102.103"]
         );
-        assert!(picked(&[]).is_empty());
+        assert_eq!(picked(&[]), [""; 0]);
     }
 
     #[test]
     fn a_listener_on_one_address_is_reached_there() {
         let urls = |addr: &str| lan_urls(addr.parse().unwrap());
-        assert!(urls("127.0.0.1:8080").is_empty());
-        assert!(urls("[::1]:8080").is_empty());
+        assert_eq!(urls("127.0.0.1:8080"), [""; 0]);
+        assert_eq!(urls("[::1]:8080"), [""; 0]);
         assert_eq!(urls("192.168.1.20:8080"), ["http://192.168.1.20:8080"]);
         for url in urls("0.0.0.0:8080") {
             assert!(url.ends_with(":8080") && !url.contains("0.0.0.0"), "{url}");

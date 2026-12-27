@@ -9,6 +9,12 @@ https://github.com/user-attachments/assets/a1ef627c-e164-415f-b1c9-12bb692d78d0
 
 <p align="center"><sub>The app in the film is <a href="https://jellyfin.org">Jellyfin</a>, which isn't affiliated with Vulna. The movies in it are by the <a href="https://studio.blender.org">Blender Foundation</a>, <a href="docs/media/README.md#the-film">CC BY</a>.</sub></p>
 
+<p align="center">
+  <a href="https://github.com/MF-DEEV/vulna/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/MF-DEEV/vulna?style=flat-square&labelColor=0b0f14&color=2b7f94"></a>
+  <a href="https://github.com/MF-DEEV/vulna/actions/workflows/ci.yml"><img alt="CI" src="https://img.shields.io/github/actions/workflow/status/MF-DEEV/vulna/ci.yml?branch=main&style=flat-square&labelColor=0b0f14&label=CI"></a>
+  <a href="#license"><img alt="License: MIT or Apache-2.0" src="https://img.shields.io/badge/license-MIT%20or%20Apache--2.0-2b7f94?style=flat-square&labelColor=0b0f14"></a>
+</p>
+
 <p align="center"><a href="https://vulna.vercel.app">vulna.vercel.app</a></p>
 
 Vulna breaks your app's API traffic on purpose, so you can watch what the app does with slow, failing and garbled responses.
@@ -43,9 +49,9 @@ Every GIF in this README is the real panel and the real binary. The tour's runs 
 
 ## Quickstart
 
-On Linux, download the archive for your machine from the [releases](https://github.com/MF-DEEV/vulna/releases), unpack it and put `vulna` on your `PATH`.
+Download the archive for your Mac or Linux machine from the [latest release](https://github.com/MF-DEEV/vulna/releases/latest), unpack it and put `vulna` on your `PATH`. The macOS binary isn't notarized, so if a browser downloaded it, run `xattr -d com.apple.quarantine vulna` once.
 
-On macOS, build it from source with [Rust](https://rustup.rs) and [Bun](https://bun.sh). The same works on Linux:
+Or build it from source with [Rust](https://rustup.rs) and [Bun](https://bun.sh):
 
 ```
 git clone https://github.com/MF-DEEV/vulna
@@ -265,7 +271,7 @@ The [docs](docs/README.md) have a guide for each part:
 
 ## Status
 
-Early development. Until 1.0, a minor version can change the CLI, the config format or the API, and the [changelog](CHANGELOG.md) says what changed. The [plan](docs/PLAN.md) has the roadmap.
+Early development. Until 1.0, a minor version can change the CLI, the config format or the API, and the [changelog](CHANGELOG.md) says what changed. What comes next is in the [milestones](https://github.com/MF-DEEV/vulna/milestones).
 
 ## Development
 

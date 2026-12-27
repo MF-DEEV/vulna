@@ -46,7 +46,7 @@ The first release: a local reverse proxy and web panel for breaking an app's API
 ### Known limitations
 
 - No HTTPS interception: the app talks to Vulna over HTTP, and Vulna can forward to HTTPS upstreams.
-- macOS and Linux only, and the downloads are for Linux. On macOS, [build it from source](https://github.com/MF-DEEV/vulna/blob/main/docs/getting-started.md#install).
+- macOS and Linux only. The macOS binaries aren't notarized ([how to run them](https://github.com/MF-DEEV/vulna/blob/main/docs/getting-started.md#install)).
 - The iOS Simulator is view-only, and a physical iPhone isn't supported.
 - The control API has no authentication. Keep it on `127.0.0.1`.
 
